@@ -876,13 +876,17 @@ struct Row {
     enabled: bool,
 }
 
-fn rows(ctx: &Context, state: &AppState, items: &Items) -> Vec<Row> {
+fn rows(state: &AppState, items: &Items) -> Vec<Row> {
     match items {
         Items::Commands(items) => items
             .iter()
             .map(|item| {
                 let right = match item.command.shortcut {
-                    Some(shortcut) => format!("{}  {}", item.menu, ctx.format_shortcut(&shortcut)),
+                    Some(shortcut) => format!(
+                        "{}  {}",
+                        item.menu,
+                        crate::commands::shortcut_label(&shortcut)
+                    ),
                     None => item.menu.clone(),
                 };
                 Row {
@@ -1078,7 +1082,7 @@ pub fn show(
             items = build_items(state, lang, mode, &query, recent);
         }
         let selected_now = clamp_selection(selected, items.len());
-        let rows = rows(ctx, state, &items);
+        let rows = rows(state, &items);
         ui.add_space(4.0);
         let mut clicked = None;
         if rows.is_empty() {

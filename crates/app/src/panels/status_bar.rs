@@ -110,10 +110,10 @@ impl ZoomChoice {
     }
 
     /// The displayed shortcut, from the command table.
-    pub fn shortcut(self, ctx: &egui::Context) -> Option<String> {
+    pub fn shortcut(self) -> Option<String> {
         self.command()
             .and_then(|c| c.shortcut)
-            .map(|s| ctx.format_shortcut(&s))
+            .map(|s| commands::shortcut_label(&s))
     }
 
     /// The action of choosing it for the focused view.
@@ -170,9 +170,13 @@ pub fn parse_page_input(text: &str, count: u32, labels: &[String]) -> Option<u32
 }
 
 /// A command's name with its shortcut: "Zoom In (Ctrl+=)".
-fn command_hint(ctx: &egui::Context, command: &Command) -> String {
+fn command_hint(command: &Command) -> String {
     match command.shortcut {
-        Some(s) => format!("{} ({})", tr(command.name_key), ctx.format_shortcut(&s)),
+        Some(s) => format!(
+            "{} ({})",
+            tr(command.name_key),
+            commands::shortcut_label(&s)
+        ),
         None => tr(command.name_key).to_owned(),
     }
 }
@@ -264,7 +268,7 @@ fn history_buttons(ui: &mut Ui, state: &AppState, tab_id: TabId, queue: &mut Vec
         let Some(command) = commands::command(id) else {
             continue;
         };
-        let hint = command_hint(ui.ctx(), command);
+        let hint = command_hint(command);
         let response = ui
             .add_enabled(enabled, egui::Button::new(symbol))
             .on_hover_text(hint.clone())
@@ -314,7 +318,7 @@ fn page_number(
         None => {
             if ready {
                 let text = page_text(tab.ui.current_page, count, labels);
-                let hint = match commands::shortcut_text(ui.ctx(), "view.goto_page") {
+                let hint = match commands::shortcut_text("view.goto_page") {
                     Some(keys) => format!("{} ({keys})", tr("cmd.view.goto_page")),
                     None => tr("cmd.view.goto_page").to_owned(),
                 };
@@ -342,7 +346,7 @@ fn zoom_controls(ui: &mut Ui, state: &AppState, tab_id: TabId, queue: &mut Vec<A
             };
             let mut button =
                 egui::Button::new(choice.label()).selected(choice.is_current(effective, mode));
-            if let Some(keys) = choice.shortcut(ui.ctx()) {
+            if let Some(keys) = choice.shortcut() {
                 button = button.shortcut_text(keys);
             }
             if ui.add(button).clicked() {
@@ -363,7 +367,7 @@ fn command_button(ui: &mut Ui, state: &AppState, id: &str, symbol: &str, queue: 
     let Some(command) = commands::command(id) else {
         return;
     };
-    let hint = command_hint(ui.ctx(), command);
+    let hint = command_hint(command);
     let response = ui
         .add_enabled((command.enabled)(state), egui::Button::new(symbol))
         .on_hover_text(hint.clone())
@@ -476,7 +480,6 @@ mod tests {
             ]
         );
         // Names and shortcuts come from the command table.
-        let ctx = egui::Context::default();
         let lang = crate::i18n::current_lang();
         assert_eq!(
             ZoomChoice::FitWidth.label(),
@@ -488,12 +491,12 @@ mod tests {
         );
         assert_eq!(ZoomChoice::Percent(75).label(), "75%");
         assert_eq!(
-            ZoomChoice::Percent(100).shortcut(&ctx),
-            commands::shortcut_text(&ctx, "view.zoom_reset")
+            ZoomChoice::Percent(100).shortcut(),
+            commands::shortcut_text("view.zoom_reset")
         );
-        assert!(ZoomChoice::Percent(100).shortcut(&ctx).is_some());
-        assert_eq!(ZoomChoice::Percent(50).shortcut(&ctx), None);
-        assert_eq!(ZoomChoice::FitWidth.shortcut(&ctx), None);
+        assert!(ZoomChoice::Percent(100).shortcut().is_some());
+        assert_eq!(ZoomChoice::Percent(50).shortcut(), None);
+        assert_eq!(ZoomChoice::FitWidth.shortcut(), None);
     }
 
     #[test]

@@ -967,10 +967,7 @@ fn menu_entries(
 ) {
     for entry in table {
         let mut button = egui::Button::new(tr(entry.name_key));
-        if let Some(keys) = entry
-            .command_id
-            .and_then(|id| commands::shortcut_text(ui.ctx(), id))
-        {
+        if let Some(keys) = entry.command_id.and_then(commands::shortcut_text) {
             button = button.shortcut_text(keys);
         }
         if ui.add_enabled((entry.enabled)(tab), button).clicked() {

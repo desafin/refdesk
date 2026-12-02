@@ -9,7 +9,9 @@
 
 use std::sync::{Arc, Mutex, PoisonError};
 
-use egui::{Key, KeyboardShortcut, ModifierNames, RichText, Ui, WidgetInfo};
+use egui::{Key, RichText, Ui, WidgetInfo};
+
+pub use crate::commands::shortcut_label;
 
 use crate::action::Action;
 use crate::commands::{self, COMMANDS, MenuGroup};
@@ -199,41 +201,6 @@ pub fn tick(state: &mut AppState) {
 // ---------------------------------------------------------------------------------------------
 // The shortcut list
 // ---------------------------------------------------------------------------------------------
-
-/// How a key is written in the shortcut list and in the guide. Punctuation and arrows are shown
-/// as the character on the key, everything else with egui's name for it.
-pub fn key_label(key: Key) -> &'static str {
-    match key {
-        Key::ArrowLeft => "←",
-        Key::ArrowRight => "→",
-        Key::ArrowUp => "↑",
-        Key::ArrowDown => "↓",
-        Key::Equals => "=",
-        Key::Minus => "-",
-        Key::Plus => "+",
-        Key::Backslash => "\\",
-        Key::Slash => "/",
-        Key::Quote => "'",
-        Key::Comma => ",",
-        Key::Period => ".",
-        Key::Semicolon => ";",
-        Key::OpenBracket => "[",
-        Key::CloseBracket => "]",
-        Key::Backtick => "`",
-        other => other.name(),
-    }
-}
-
-/// A shortcut as the shortcut list and the guide write it: `Ctrl+Shift+O`, `Alt+←`, `F1`.
-pub fn shortcut_label(shortcut: &KeyboardShortcut) -> String {
-    let modifiers = ModifierNames::NAMES.format(&shortcut.modifiers, false);
-    let key = key_label(shortcut.logical_key);
-    if modifiers.is_empty() {
-        key.to_owned()
-    } else {
-        format!("{modifiers}+{key}")
-    }
-}
 
 /// One command in the shortcut list.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -614,7 +581,7 @@ mod tests {
     use crate::action::{OpenTarget, dispatch};
     use crate::panels::explorer::OpenDone;
     use egui::accesskit::Role;
-    use egui::{Modifiers, Pos2, Rect, vec2};
+    use egui::{KeyboardShortcut, Modifiers, Pos2, Rect, vec2};
     use std::collections::BTreeSet;
     use std::path::{Path, PathBuf};
 

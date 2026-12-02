@@ -18,6 +18,9 @@ All notable changes to refdesk are listed here. The format follows
   included in the release bundles under `share/doc/refdesk/guide/` (`/usr/share/doc/refdesk/guide/`
   in the `.deb`).
 - The README now covers the quick start and the first five minutes and links to the guide.
+- Shortcuts are written the same way everywhere (menus, command palette, tooltips, start screen,
+  help pages and guide): `Alt+←`, `Ctrl+=`, `Ctrl+\` instead of `Alt+Left`, `Ctrl+Equals`,
+  `Ctrl+Backslash` in the menus.
 
 ## [0.2.0] - 2026-11-28
 

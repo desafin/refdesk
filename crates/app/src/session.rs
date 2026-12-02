@@ -943,13 +943,17 @@ pub fn recent_projects(state: &mut AppState) -> Arc<Vec<RecentProject>> {
 }
 
 /// Everything the start page shows.
-pub fn start_page(state: &mut AppState, ctx: &egui::Context) -> StartPage {
+pub fn start_page(state: &mut AppState) -> StartPage {
     let shortcuts = START_PAGE_COMMANDS
         .iter()
         .filter_map(|id| crate::commands::command(id))
         .filter_map(|c| {
-            c.shortcut
-                .map(|s| (tr(c.name_key).to_owned(), ctx.format_shortcut(&s)))
+            c.shortcut.map(|s| {
+                (
+                    tr(c.name_key).to_owned(),
+                    crate::commands::shortcut_label(&s),
+                )
+            })
         })
         .collect();
     let recent = recent_entries(state);
@@ -2201,7 +2205,7 @@ mod tests {
         for _ in 0..3 {
             assert!(frame(&ctx, &mut state).is_empty(), "nothing was clicked");
         }
-        let page = start_page(&mut state, &ctx);
+        let page = start_page(&mut state);
         assert_eq!(page.recent.len(), 2);
         assert!(page.recent[0].exists && !page.recent[1].exists);
         assert_eq!(page.now, NOW);
@@ -2396,11 +2400,10 @@ mod tests {
     #[test]
     fn the_start_page_lists_the_recent_folders_and_opens_one() {
         use egui_kittest::kittest::Queryable;
-        let ctx = egui::Context::default();
         let mut state = new_state();
         record_folder(&mut state, Path::new("/refdesk-test/older/specs"));
         record_folder(&mut state, Path::new("/refdesk-test/newer/guides"));
-        let page = start_page(&mut state, &ctx);
+        let page = start_page(&mut state);
         assert_eq!(
             page.recent_folders,
             [

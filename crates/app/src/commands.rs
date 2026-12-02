@@ -5,7 +5,7 @@
 //! shortcut handling read this table and nothing else; there are no shortcuts or menu entries
 //! written down elsewhere.
 
-use egui::{Key, KeyboardShortcut, Modifiers};
+use egui::{Key, KeyboardShortcut, ModifierNames, Modifiers};
 use refdesk_core::{ItemKind, ZoomMode};
 
 use crate::action::Action;
@@ -1353,13 +1353,50 @@ pub fn zoom_out(zoom: ZoomMode, actual: Option<f32>) -> ZoomMode {
     ZoomMode::Custom(next)
 }
 
-/// The displayed shortcut of a command, formatted for this platform.
-pub fn shortcut_text(ctx: &egui::Context, id: &str) -> Option<String> {
+/// How a key is written wherever a shortcut is shown (menus, palette, tooltips, the shortcut
+/// list, the guide). Punctuation and arrows are shown as the character on the key, everything
+/// else with egui's name for it.
+pub fn key_label(key: Key) -> &'static str {
+    match key {
+        Key::ArrowLeft => "←",
+        Key::ArrowRight => "→",
+        Key::ArrowUp => "↑",
+        Key::ArrowDown => "↓",
+        Key::Equals => "=",
+        Key::Minus => "-",
+        Key::Plus => "+",
+        Key::Backslash => "\\",
+        Key::Slash => "/",
+        Key::Quote => "'",
+        Key::Comma => ",",
+        Key::Period => ".",
+        Key::Semicolon => ";",
+        Key::OpenBracket => "[",
+        Key::CloseBracket => "]",
+        Key::Backtick => "`",
+        other => other.name(),
+    }
+}
+
+/// A shortcut as every part of the app shows it: `Ctrl+Shift+O`, `Alt+←`, `F1`. The one
+/// formatter for shortcuts; egui's `Context::format_shortcut` (`Alt+Left`) is not used.
+pub fn shortcut_label(shortcut: &KeyboardShortcut) -> String {
+    let modifiers = ModifierNames::NAMES.format(&shortcut.modifiers, false);
+    let key = key_label(shortcut.logical_key);
+    if modifiers.is_empty() {
+        key.to_owned()
+    } else {
+        format!("{modifiers}+{key}")
+    }
+}
+
+/// The displayed shortcut of a command ([`shortcut_label`]).
+pub fn shortcut_text(id: &str) -> Option<String> {
     COMMANDS
         .iter()
         .find(|c| c.id == id)
         .and_then(|c| c.shortcut)
-        .map(|s| ctx.format_shortcut(&s))
+        .map(|s| shortcut_label(&s))
 }
 
 /// How many modifier keys a combination needs beyond the primary one. Shortcuts are matched most
