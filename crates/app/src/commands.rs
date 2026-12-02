@@ -14,6 +14,7 @@ use crate::panels::marks::MarksAction;
 use crate::panels::project::{self, ProjectAction};
 use crate::panels::sidebar::SidebarSection;
 use crate::state::{AppState, PdfTab, Tab, TabId};
+use crate::views::help::{HelpAction, HelpPage};
 use crate::windows::dock::SplitDir;
 
 /// The menu a command appears in.
@@ -31,17 +32,20 @@ pub enum MenuGroup {
     Tab,
     /// The "Window" menu. It also lists the open windows (see `windows::menu_bar`).
     Window,
+    /// The "Help" menu, last in the menu bar (WP-97).
+    Help,
 }
 
 impl MenuGroup {
     /// The menus in the order they appear in the menu bar.
-    pub const ALL: [MenuGroup; 6] = [
+    pub const ALL: [MenuGroup; 7] = [
         MenuGroup::File,
         MenuGroup::Edit,
         MenuGroup::View,
         MenuGroup::Go,
         MenuGroup::Tab,
         MenuGroup::Window,
+        MenuGroup::Help,
     ];
 
     /// The i18n key of the menu title.
@@ -53,6 +57,7 @@ impl MenuGroup {
             MenuGroup::Go => "menu.go",
             MenuGroup::Tab => "menu.tab",
             MenuGroup::Window => "menu.window",
+            MenuGroup::Help => "menu.help",
         }
     }
 }
@@ -137,7 +142,7 @@ fn focused_zoom(state: &AppState) -> Option<(TabId, ZoomMode, Option<f32>)> {
     let pdf = match state.tabs.get(id)? {
         Tab::Pdf(pdf) => pdf,
         Tab::Diff(diff) => diff.side(diff.active),
-        Tab::Start => return None,
+        Tab::Start | Tab::Help(_) => return None,
     };
     Some((id, pdf.view.zoom, pdf.ui.effective_zoom))
 }
@@ -222,7 +227,7 @@ fn split_focused(state: &AppState, dir: SplitDir) -> Option<Action> {
 }
 
 fn can_close_tab(state: &AppState) -> bool {
-    state.focus.is_some_and(|tab| is_document_tab(state, tab))
+    state.focus.is_some_and(|tab| is_closable_tab(state, tab))
 }
 
 fn has_ready_pdf_focus(state: &AppState) -> bool {
@@ -1078,6 +1083,51 @@ pub static COMMANDS: &[Command] = &[
         enabled: always,
         action: |s| Some(Action::CloseWindow(s.focused_window().id)),
     },
+    Command {
+        id: "help.getting_started",
+        name_key: "cmd.help.getting_started",
+        menu: MenuGroup::Help,
+        shortcut: None,
+        aliases: &[],
+        enabled: always,
+        action: |_| Some(Action::Help(HelpAction::Show(HelpPage::GettingStarted))),
+    },
+    Command {
+        id: "help.shortcuts",
+        name_key: "cmd.help.shortcuts",
+        menu: MenuGroup::Help,
+        shortcut: Some(KeyboardShortcut::new(Modifiers::NONE, Key::F1)),
+        aliases: &[],
+        enabled: always,
+        action: |_| Some(Action::Help(HelpAction::Show(HelpPage::Shortcuts))),
+    },
+    Command {
+        id: "help.user_guide",
+        name_key: "cmd.help.user_guide",
+        menu: MenuGroup::Help,
+        shortcut: None,
+        aliases: &[],
+        enabled: always,
+        action: |_| Some(Action::Help(HelpAction::OpenUserGuide)),
+    },
+    Command {
+        id: "help.report_issue",
+        name_key: "cmd.help.report_issue",
+        menu: MenuGroup::Help,
+        shortcut: None,
+        aliases: &[],
+        enabled: always,
+        action: |_| Some(Action::Help(HelpAction::ReportIssue)),
+    },
+    Command {
+        id: "help.about",
+        name_key: "cmd.help.about",
+        menu: MenuGroup::Help,
+        shortcut: None,
+        aliases: &[],
+        enabled: always,
+        action: |_| Some(Action::Help(HelpAction::ShowAbout)),
+    },
 ];
 
 /// One entry of the menu shown on a right click on a tab. Unlike [`Command`] it acts on the
@@ -1102,6 +1152,14 @@ fn is_document_tab(state: &AppState, tab: TabId) -> bool {
     matches!(state.tabs.get(tab), Some(Tab::Pdf(_) | Tab::Diff(_)))
 }
 
+/// A tab that can be closed: a document tab or a help tab, not the start page.
+pub fn is_closable_tab(state: &AppState, tab: TabId) -> bool {
+    matches!(
+        state.tabs.get(tab),
+        Some(Tab::Pdf(_) | Tab::Diff(_) | Tab::Help(_))
+    )
+}
+
 /// A preview tab, which the next file opened from the explorer replaces (WS-3).
 fn is_preview_tab(state: &AppState, tab: TabId) -> bool {
     state.tabs.pdf(tab).is_some_and(|p| p.preview)
@@ -1119,7 +1177,7 @@ pub static TAB_MENU: &[TabMenuEntry] = &[
     TabMenuEntry {
         name_key: "cmd.tab.close",
         command_id: Some("tab.close"),
-        enabled: is_document_tab,
+        enabled: is_closable_tab,
         action: Action::CloseTab,
     },
     TabMenuEntry {

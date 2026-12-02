@@ -4,6 +4,21 @@ All notable changes to refdesk are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Help
+
+- Added a **Help** menu: **Getting Started** opens an in-app page with the first steps, each with a
+  button that does it; **Keyboard Shortcuts** (F1) lists every command with its shortcut, by menu,
+  with a filter; **User Guide (online)** opens the guide in the interface language; **Report an
+  Issue** and **About refdesk** (version and licence).
+- The start screen links to **Getting Started**, and on the first run it shows a "New to refdesk?"
+  line at the top.
+- Added a user guide in English and Korean (`docs/guide/`), from download to every feature. It is
+  included in the release bundles under `share/doc/refdesk/guide/` (`/usr/share/doc/refdesk/guide/`
+  in the `.deb`).
+- The README now covers the quick start and the first five minutes and links to the guide.
+
 ## [0.2.0] - 2026-11-28
 
 ### Translation

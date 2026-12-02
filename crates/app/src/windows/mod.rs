@@ -31,6 +31,7 @@ use crate::panels::toc;
 use crate::session;
 use crate::state::{AppState, DocStore, PdfTab, Tab, TabId, TabStore, WindowId};
 use crate::views::diff_view;
+use crate::views::help::{self, GettingStarted, HelpPage};
 use crate::views::pdf_view::{self, ViewContext};
 use crate::views::start_page::{self, StartPage};
 use crate::views::textures::TextureCache;
@@ -300,6 +301,7 @@ pub fn show_window(
     );
     if window_index == 0 {
         crate::overlays::pretranslate::show_confirm(ui.ctx(), state, queue);
+        help::show_about(ui.ctx(), state, queue);
     }
     let Some(window) = state.windows.get(window_index) else {
         return;
@@ -342,6 +344,12 @@ pub fn show_window(
         .iter()
         .any(|t| matches!(state.tabs.get(*t), Some(Tab::Start)))
         .then(|| session::start_page(state, ui.ctx()));
+    let getting_started = shown
+        .iter()
+        .any(|t| {
+            matches!(state.tabs.get(*t), Some(Tab::Help(h)) if h.page == HelpPage::GettingStarted)
+        })
+        .then(|| help::getting_started(state));
 
     let bar = Panel::bottom(Id::unique(("status_bar", window_id))).show(ui, |ui| {
         // The status bar describes the focused tab of this window.
@@ -395,6 +403,7 @@ pub fn show_window(
         titles,
         menus,
         start,
+        getting_started,
         show_breadcrumb,
         overlay_open,
         search_history,
@@ -545,6 +554,7 @@ pub fn tab_title(state: &AppState, tab: TabId) -> String {
         }
         Some(Tab::Diff(diff)) => diff_view::tab_title(diff, &state.docs),
         Some(Tab::Start) => tr("tab.start").to_owned(),
+        Some(Tab::Help(help)) => tr(help.page.title_key()).to_owned(),
         None => tr("tab.unknown").to_owned(),
     }
 }
@@ -600,6 +610,8 @@ struct WindowHost<'a> {
     menus: HashMap<TabId, Vec<MenuItem>>,
     /// What the start page shows; `None` when this window has no start page.
     start: Option<StartPage>,
+    /// What the "Getting Started" page shows; `None` when this window does not show it.
+    getting_started: Option<GettingStarted>,
     /// The section path line above PDF views is shown (TOC-6).
     show_breadcrumb: bool,
     /// The command palette is open: link previews stay closed (LINK-8).
@@ -666,6 +678,16 @@ impl DockHost for WindowHost<'_> {
                 diff_view::show(ui, diff, self.docs, cx);
             }
             Some(Tab::Start) => draw_start_page(ui, self.start.as_ref(), self.queue),
+            Some(Tab::Help(help)) => match help.page {
+                HelpPage::GettingStarted => help::show_getting_started(
+                    ui,
+                    self.getting_started
+                        .as_ref()
+                        .unwrap_or(&GettingStarted::default()),
+                    self.queue,
+                ),
+                HelpPage::Shortcuts => help::show_shortcuts(ui, help),
+            },
             None => {}
         }
     }
@@ -691,7 +713,10 @@ impl DockHost for WindowHost<'_> {
 
     fn is_closeable(&self, tab: TabId) -> bool {
         // The start page has no close button; it goes away by itself when a document opens.
-        matches!(self.tabs.get(tab), Some(Tab::Pdf(_) | Tab::Diff(_)))
+        matches!(
+            self.tabs.get(tab),
+            Some(Tab::Pdf(_) | Tab::Diff(_) | Tab::Help(_))
+        )
     }
 
     fn close_requested(&mut self, tab: TabId) {

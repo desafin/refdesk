@@ -457,7 +457,7 @@ impl DocMarks<'_> {
 pub fn marks_for_tab<'a>(search: &'a GlobalSearch, tab: &Tab) -> Option<DocMarks<'a>> {
     match tab {
         Tab::Pdf(pdf) => search.marks(pdf.doc),
-        Tab::Diff(_) | Tab::Start => None,
+        Tab::Diff(_) | Tab::Start | Tab::Help(_) => None,
     }
 }
 

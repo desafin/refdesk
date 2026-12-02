@@ -133,6 +133,8 @@ pub enum Action {
     SetPageColors(refdesk_core::PageColorsPref),
     /// Show a short message at the right end of the status bar for a few seconds.
     ShowNotice(String),
+    /// The Help menu: help tabs, the online guide, the issue tracker, "About" (WP-97).
+    Help(crate::views::help::HelpAction),
     /// Copy the selected text of a PDF tab (of the side in use for a comparison tab) to the
     /// clipboard (SEL-2).
     CopySelection(TabId),
@@ -513,6 +515,7 @@ pub fn dispatch(state: &mut AppState, action: Action, ctx: &egui::Context) {
         }
         Action::CopySelection(tab) => copy_selection(state, tab, ctx),
         Action::Marks(action) => crate::panels::marks::dispatch(state, action, ctx),
+        Action::Help(action) => crate::views::help::dispatch(state, action, ctx),
         Action::RecordSearch { query, replaces } => {
             crate::panels::search_history::record(state, &query, replaces.as_ref())
         }
@@ -1211,7 +1214,7 @@ fn close_tab(state: &mut AppState, tab: TabId) {
                 }
             }
         }
-        Some(Tab::Start) | None => {}
+        Some(Tab::Start | Tab::Help(_)) | None => {}
     }
     if state.windows[w].dock.is_empty() {
         let start = state.tabs.insert(Tab::Start);

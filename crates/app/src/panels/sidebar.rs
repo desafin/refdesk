@@ -160,7 +160,7 @@ fn current_document(tabs: &TabStore, docs: &DocStore, tab: Option<TabId>) -> Opt
     let doc = match tabs.get(tab?)? {
         Tab::Pdf(pdf) => pdf.doc,
         Tab::Diff(diff) => diff.side(diff.active).doc,
-        Tab::Start => return None,
+        Tab::Start | Tab::Help(_) => return None,
     };
     // Document paths are normalized when they are opened; this only copies.
     docs.get(doc).map(|d| d.path().to_path_buf())

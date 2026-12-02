@@ -140,6 +140,8 @@ impl eframe::App for RefdeskApp {
         crate::overlays::pretranslate::tick(&mut self.state, ctx);
         // WP-74: highlights for the views, the mark letter's wait, the delayed save of marks.
         crate::panels::marks::tick(&mut self.state, ctx);
+        // WP-97: web pages the Help menu could not open are reported with their address.
+        crate::views::help::tick(&mut self.state);
         // WP-41: save the session two seconds after it last changed.
         self.tick_saver(ctx);
     }

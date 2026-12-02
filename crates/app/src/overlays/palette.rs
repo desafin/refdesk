@@ -689,7 +689,9 @@ pub fn quick_items(state: &AppState, query: &str, recent: &[PathBuf]) -> Vec<Qui
             crate::state::Tab::Pdf(pdf) => state.docs.get(pdf.doc).map(|d| d.path()),
             // A document that is open only inside a comparison stays in the other parts, so it
             // can still be opened as a tab of its own.
-            crate::state::Tab::Diff(_) | crate::state::Tab::Start => None,
+            crate::state::Tab::Diff(_) | crate::state::Tab::Start | crate::state::Tab::Help(_) => {
+                None
+            }
         })
         .collect();
     items.extend(folder_items(state, query, &open_paths));
