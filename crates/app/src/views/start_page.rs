@@ -7,12 +7,13 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use egui::{RichText, Ui};
+use egui::{RichText, Ui, WidgetInfo};
 
 use crate::action::{Action, OpenTarget};
 use crate::i18n::tr;
 use crate::panels::project::ProjectAction;
 use crate::state::TabId;
+use crate::views::help::{HelpAction, HelpPage};
 
 /// Width of the column the start page is laid out in, in points.
 const COLUMN_WIDTH: f32 = 560.0;
@@ -75,6 +76,8 @@ pub struct StartPage {
     pub shortcuts: Vec<(String, String)>,
     /// Unix seconds now, for the "3 days ago" texts.
     pub now: i64,
+    /// Nothing was ever opened: an invitation to "Getting Started" is shown on top (WP-97).
+    pub first_run: bool,
 }
 
 /// "just now", "5 min ago", "3 days ago", … for a time `then` seen at `now` (Unix seconds).
@@ -115,6 +118,10 @@ pub fn show(ui: &mut Ui, page: &StartPage, queue: &mut Vec<Action>) {
         .auto_shrink(false)
         .show(ui, |ui| {
             ui.add_space(32.0);
+            if page.first_run {
+                first_run_banner(ui, queue);
+                ui.add_space(16.0);
+            }
             ui.vertical_centered(|ui| {
                 ui.heading("refdesk");
                 ui.label(tr("start.hint"));
@@ -133,6 +140,14 @@ pub fn show(ui: &mut Ui, page: &StartPage, queue: &mut Vec<Action>) {
                         queue.push(Action::Project(ProjectAction::NewDialog));
                     }
                 });
+                ui.add_space(4.0);
+                let link = ui.link(tr("start.getting_started"));
+                link.widget_info(|| {
+                    WidgetInfo::labeled(egui::Role::Link, true, tr("start.getting_started"))
+                });
+                if link.clicked() {
+                    queue.push(getting_started_action());
+                }
             });
             ui.add_space(24.0);
             let width = ui.available_width();
@@ -167,6 +182,44 @@ pub fn show(ui: &mut Ui, page: &StartPage, queue: &mut Vec<Action>) {
                 });
             });
         });
+}
+
+/// What the start page's "Getting Started" link and invitation do.
+fn getting_started_action() -> Action {
+    Action::Help(HelpAction::Show(HelpPage::GettingStarted))
+}
+
+/// The line shown on top of the start page the first time: "New to refdesk?" and a button, in
+/// the column the lists below are laid out in.
+fn first_run_banner(ui: &mut Ui, queue: &mut Vec<Action>) {
+    let width = ui.available_width();
+    let column = width.min(COLUMN_WIDTH);
+    ui.horizontal(|ui| {
+        ui.add_space((width - column) / 2.0);
+        ui.vertical(|ui| {
+            ui.set_width(column);
+            egui::Frame::group(ui.style())
+                .fill(ui.visuals().selection.bg_fill.gamma_multiply(0.35))
+                .inner_margin(egui::Margin::symmetric(16, 10))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(tr("start.first_run")).strong());
+                        let button = ui.button(tr("start.first_run_button"));
+                        button.widget_info(|| {
+                            WidgetInfo::labeled(
+                                egui::Role::Button,
+                                true,
+                                tr("start.first_run_button"),
+                            )
+                        });
+                        if button.clicked() {
+                            queue.push(getting_started_action());
+                        }
+                    });
+                });
+        });
+    });
 }
 
 /// The name and the parent folder a recent folder is listed with.

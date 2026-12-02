@@ -689,7 +689,9 @@ pub fn quick_items(state: &AppState, query: &str, recent: &[PathBuf]) -> Vec<Qui
             crate::state::Tab::Pdf(pdf) => state.docs.get(pdf.doc).map(|d| d.path()),
             // A document that is open only inside a comparison stays in the other parts, so it
             // can still be opened as a tab of its own.
-            crate::state::Tab::Diff(_) | crate::state::Tab::Start => None,
+            crate::state::Tab::Diff(_) | crate::state::Tab::Start | crate::state::Tab::Help(_) => {
+                None
+            }
         })
         .collect();
     items.extend(folder_items(state, query, &open_paths));
@@ -874,13 +876,17 @@ struct Row {
     enabled: bool,
 }
 
-fn rows(ctx: &Context, state: &AppState, items: &Items) -> Vec<Row> {
+fn rows(state: &AppState, items: &Items) -> Vec<Row> {
     match items {
         Items::Commands(items) => items
             .iter()
             .map(|item| {
                 let right = match item.command.shortcut {
-                    Some(shortcut) => format!("{}  {}", item.menu, ctx.format_shortcut(&shortcut)),
+                    Some(shortcut) => format!(
+                        "{}  {}",
+                        item.menu,
+                        crate::commands::shortcut_label(&shortcut)
+                    ),
                     None => item.menu.clone(),
                 };
                 Row {
@@ -1076,7 +1082,7 @@ pub fn show(
             items = build_items(state, lang, mode, &query, recent);
         }
         let selected_now = clamp_selection(selected, items.len());
-        let rows = rows(ctx, state, &items);
+        let rows = rows(state, &items);
         ui.add_space(4.0);
         let mut clicked = None;
         if rows.is_empty() {

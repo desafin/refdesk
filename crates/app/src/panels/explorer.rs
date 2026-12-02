@@ -820,10 +820,17 @@ pub trait TextClipboard: Send + Sync {
 /// Called with the outcome of [`FolderOpener::open_folder`], possibly on another thread.
 pub type OpenDone = Box<dyn FnOnce(Result<(), String>) + Send>;
 
-/// Shows a folder in the file manager. Tests use a fake that records instead.
+/// Shows a folder in the file manager, or a web address in the browser (both go to the
+/// desktop's default program). Tests use a fake that records instead.
 pub trait FolderOpener: Send + Sync {
     /// Opens `dir` without blocking the caller; `done` gets the outcome.
     fn open_folder(&self, dir: &Path, done: OpenDone);
+
+    /// Opens a web address without blocking the caller; `done` gets the outcome. `xdg-open`
+    /// takes addresses and folders alike.
+    fn open_url(&self, url: &str, done: OpenDone) {
+        self.open_folder(Path::new(url), done);
+    }
 }
 
 /// The clipboard of the windowing system, through egui.
@@ -836,7 +843,7 @@ impl TextClipboard for EguiClipboard {
 }
 
 /// `xdg-open DIR` on a thread of its own: it may take a moment to start the file manager.
-struct XdgOpen;
+pub(crate) struct XdgOpen;
 
 impl FolderOpener for XdgOpen {
     fn open_folder(&self, dir: &Path, done: OpenDone) {

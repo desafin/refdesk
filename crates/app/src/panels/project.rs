@@ -3493,7 +3493,7 @@ mod tests {
             crate::windows::window_title(&env.state, 0),
             tr("window.title").replace("{title}", "New Name")
         );
-        let page = crate::session::start_page(&mut env.state, &env.ctx);
+        let page = crate::session::start_page(&mut env.state);
         assert_eq!(
             page.recent_projects
                 .iter()
@@ -3645,7 +3645,7 @@ mod tests {
         write(&plain.join("a.pdf"), &pdf("a"));
         std::fs::remove_file(gone.join(core_project::PROJECT_FILE)).expect("remove");
         env.run(Action::OpenFolder(plain.clone()));
-        let page = crate::session::start_page(&mut env.state, &env.ctx);
+        let page = crate::session::start_page(&mut env.state);
         assert_eq!(
             page.recent_projects
                 .iter()

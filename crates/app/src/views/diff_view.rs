@@ -1211,7 +1211,7 @@ fn draw_strip(
 /// A button that runs a command of the table for this tab; its name and shortcut show on hover.
 fn nav_button(ui: &mut Ui, enabled: bool, symbol: &str, command_id: &str) -> bool {
     let name = commands::command(command_id).map_or("", |c| tr(c.name_key));
-    let hint = match commands::shortcut_text(ui.ctx(), command_id) {
+    let hint = match commands::shortcut_text(command_id) {
         Some(keys) => format!("{name} ({keys})"),
         None => name.to_owned(),
     };
@@ -1315,7 +1315,7 @@ fn band(ui: &mut Ui, tab: &mut DiffTab, docs: &DocStore, tab_id: TabId, queue: &
             tab.set_sync(sync, result.as_deref());
         }
         let name = commands::command("diff.toggle_changes").map_or("", |c| tr(c.name_key));
-        let hint = match commands::shortcut_text(ui.ctx(), "diff.toggle_changes") {
+        let hint = match commands::shortcut_text("diff.toggle_changes") {
             Some(keys) => format!("{name} ({keys})"),
             None => name.to_owned(),
         };

@@ -7,110 +7,92 @@ Built with Rust, MuPDF and egui.
 
 <img src="docs/images/overview.png" width="900" alt="refdesk showing two documents side by side">
 
-## Features
+## Quick start
 
-- **Read across documents:** organize PDFs in tabs, splits and windows; restore your session and reading positions.
-- **Follow references:** preview internal links without leaving the current page, then return to the exact spot.
-- **Search everywhere:** search all open documents and step through highlighted results.
-- **Compare versions:** align documents by text and review changes by section.
-- **Translate as you read:** look up a word or translate a selection with a local model or a configured service.
-- **Keep project notes:** manage PDFs in projects, and save highlights and bookmarks without changing the files.
-
-The screenshots use fictional PDFs in [`assets/demo/`](assets/demo/).
-
-## Install
-
-Download a package from [Releases](https://github.com/desafin/refdesk/releases):
-
-- Debian/Ubuntu: `sudo apt install ./refdesk_<version>_amd64.deb`
-- Linux tarball: unpack and run `bin/refdesk`, or use the included `install.sh`.
-  Release builds require glibc 2.39 or newer.
-
-To build from source, install Rust (version pinned in `rust-toolchain.toml`), a C compiler and
-libclang. On Ubuntu:
+Download `refdesk-<version>-x86_64-linux.tar.gz` from
+[Releases](https://github.com/desafin/refdesk/releases), then:
 
 ```sh
-sudo apt install build-essential libclang-dev
-cargo build --release -p refdesk
-./target/release/refdesk file.pdf
+tar xzf refdesk-<version>-x86_64-linux.tar.gz
+cd refdesk-<version>
+./bin/refdesk
 ```
 
-Run `scripts/install.sh` to install locally; add `--set-default` to make refdesk your default PDF viewer.
+Optional: `./install.sh` adds refdesk to the application menu (`--set-default` also makes it the
+default PDF viewer). On Debian or Ubuntu you can install the `.deb` instead:
+`sudo apt install ./refdesk_<version>_amd64.deb`. Release builds need glibc 2.39 or newer
+(Ubuntu 24.04 or newer).
 
-## Usage
+Everything else is done in the app. **Help ▸ Getting Started** walks you through the first steps.
 
-```text
-refdesk [folder] [file[#page=N]]...     open a folder or files
-refdesk --find text [folder] [file...]  open and search all documents
-refdesk --diff old.pdf new.pdf          compare two files
-refdesk --translate "text"              translate text and exit
-```
+## The first five minutes
 
-If refdesk is already running, files open in its existing window.
+1. **Open a folder**: **File ▸ Open Folder…** (`Ctrl+Shift+O`). Its PDFs appear in the explorer on
+   the left. ([More](docs/guide/en/getting-started.md#opening-files-and-folders))
+2. **Choose a document**: click it in the explorer. Its outline appears below the explorer; click a
+   heading to go there. ([More](docs/guide/en/reading.md#outline-and-section-path))
+3. **Preview a link**: rest the pointer on a link. A popup shows the target; click the pin to keep
+   it. Click the link to go there and press `Alt+←` to come back.
+   ([More](docs/guide/en/reading.md#links-and-previews))
+4. **Search everything**: **Edit ▸ Find in All Documents** (`Ctrl+Shift+F`) and type. Results from
+   every open document are listed in the sidebar. ([More](docs/guide/en/search.md#searching-all-open-documents))
+5. **Translate**: **View ▸ Translation Mode** (`F2`), then drag over a sentence. This needs a
+   translation engine such as Ollama. ([More](docs/guide/en/translation.md))
+
+<img src="docs/images/start-page.png" width="420" alt="The start screen on the first run"> <img src="docs/images/link-preview.png" width="420" alt="A pinned link preview">
+
+## Features
+
+- **Read across documents**: tabs, splits (**Tab ▸ Split Right**) and windows
+  (**Window ▸ Move Tab to New Window**); the session and every reading position are restored.
+- **Follow references**: link previews that can be pinned, link hints (**Go ▸ Link Hints**), and
+  **Go ▸ Back** to the exact spot.
+- **Search everywhere**: one document (**Edit ▸ Find…**) or all open documents at once, with
+  options, scopes and a history.
+- **Compare versions**: **View ▸ Compare Documents…** aligns two versions by text and lists the
+  changes by section.
+- **Translate as you read**: a word under the pointer or a selected passage, through Ollama, an
+  OpenAI-compatible service or a built-in engine; projects can translate in the background.
+- **Keep project notes**: projects that collect PDFs (**File ▸ New Project…**), bookmarks, marks
+  and highlights with notes, stored without changing the files.
+
+<img src="docs/images/compare.png" width="900" alt="Two versions of a document compared, with the list of changes">
+
+<img src="docs/images/find-all.png" width="440" alt="Results of a search in all open documents"> <img src="docs/images/translate-selection.png" width="440" alt="A selected sentence with its translation">
+
+<img src="docs/images/marks.png" width="440" alt="Highlights and the Marks view"> <img src="docs/images/projects.png" width="440" alt="Recent projects and a project's explorer">
+
+The screenshots use fictional PDFs in [`assets/demo/`](assets/demo/). More in the
+[user guide](docs/guide/en/index.md).
+
+## User guide
+
+| Topic | |
+|---|---|
+| [Getting started](docs/guide/en/getting-started.md) | Starting refdesk, the start screen, opening files and folders, the window |
+| [Reading](docs/guide/en/reading.md) | Tabs, splits and windows, zoom, links, outline, history, thumbnails, copying |
+| [Searching](docs/guide/en/search.md) | Find in a document and in all open documents |
+| [Bookmarks, marks and highlights](docs/guide/en/marks.md) | Places and notes kept outside the PDF |
+| [Comparing versions](docs/guide/en/compare.md) | Two versions side by side and the list of changes |
+| [Projects](docs/guide/en/projects.md) | Collecting and importing PDFs, the project trash |
+| [Translation](docs/guide/en/translation.md) | Using translation and setting up a translation engine |
+| [Keyboard shortcuts](docs/guide/en/shortcuts.md) | Every shortcut, by menu |
+| [Settings and data](docs/guide/en/settings.md) | The settings file and where data is kept |
+| [Command line](docs/guide/en/command-line.md) | Options for starting refdesk from a terminal |
+| [Building from source](docs/guide/en/building.md) | Building refdesk and the built-in translation engine |
+
+Common shortcuts (all of them: **Help ▸ Keyboard Shortcuts**, `F1`):
 
 | Shortcut | Action |
 |---|---|
 | `Ctrl+O` / `Ctrl+Shift+O` | Open file / folder |
 | `Ctrl+P` / `Ctrl+Shift+P` | Quick open / command palette |
-| `Ctrl+F` / `Ctrl+Shift+F` | Search this document / all documents |
+| `Ctrl+F` / `Ctrl+Shift+F` | Find in this document / in all documents |
 | `Alt+←` / `Alt+→` | Back / forward |
-| `Ctrl+H` / `Ctrl+D` | Highlight / bookmark |
+| `Ctrl+D` / `Ctrl+H` | Bookmark / highlight |
 | `F2` / `Shift+F2` | Translation mode / translate selection |
-| `F7` / `Shift+F7` | Next / previous change |
-| `Ctrl+\` / `Ctrl+Shift+\` | Split right / down |
-
-Use the command palette (`Ctrl+Shift+P`) to find all commands and shortcuts.
-
-## Translation
-
-Translation uses Ollama by default. Install [Ollama](https://ollama.com/download), then run:
-
-```sh
-ollama pull translategemma:4b
-```
-
-Start Ollama and enable Translation Mode (`F2`). The default model and endpoint need no extra
-configuration. refdesk can also use an OpenAI-compatible HTTPS service or an optional built-in
-llama.cpp engine. Text is sent to the configured server; use only a service you trust.
-
-Settings are in `~/.config/refdesk/config.toml`. Release builds include the offline engine, but not
-its model weights. To install the optional TranslateGemma model, first review and accept Google's
-[Gemma Terms](https://ai.google.dev/gemma/terms), then run `./install-model.sh` from the tarball or
-`refdesk-install-model` after installing the `.deb`.
-
-<details>
-<summary>Advanced translation options</summary>
-
-Set an OpenAI-compatible endpoint and model in `config.toml`:
-
-```toml
-[translate]
-backend = "openai"
-endpoint = "https://api.example.com"
-model = "model name"
-# api_key_env = "OPENAI_API_KEY" # name of an environment variable; the key is not stored
-```
-
-The built-in backend uses GGUF models in `~/.local/share/refdesk/models/`:
-
-```toml
-[translate]
-backend = "embedded"
-model = "translategemma-4b-it.Q4_K_M"
-gpu_layers = "all" # use 0 for CPU only
-```
-
-Local builds need `--features embedded-vulkan` (GPU) or `--features embedded` (CPU).
-For Vulkan builds, install `cmake libclang-dev glslc libvulkan-dev spirv-headers` first.
-Set `offline_fallback = false` to disable the release build's local fallback. Translation results
-are cached; project background translation stores its data in `.refdesk/translations/`.
-</details>
-
-## Settings and data
-
-Edit `~/.config/refdesk/config.toml` for defaults such as interface language and zoom. Preferences
-chosen in the menus take precedence and are saved separately. Session data, history, bookmarks and
-the translation cache are stored under `~/.local/state/refdesk/`.
+| `Ctrl+\` | Split right |
+| `F1` | Keyboard shortcuts |
 
 ## Limitations
 

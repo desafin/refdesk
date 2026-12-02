@@ -108,7 +108,7 @@ pub fn close_window(state: &mut AppState, id: WindowId) -> bool {
                 docs.push(pdf.doc);
             }
             Some(Tab::Diff(diff)) => docs.extend(diff.docs()),
-            Some(Tab::Start) | None => {}
+            Some(Tab::Start | Tab::Help(_)) | None => {}
         }
     }
     state.remove_window(id);

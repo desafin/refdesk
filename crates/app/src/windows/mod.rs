@@ -31,6 +31,7 @@ use crate::panels::toc;
 use crate::session;
 use crate::state::{AppState, DocStore, PdfTab, Tab, TabId, TabStore, WindowId};
 use crate::views::diff_view;
+use crate::views::help::{self, GettingStarted, HelpPage};
 use crate::views::pdf_view::{self, ViewContext};
 use crate::views::start_page::{self, StartPage};
 use crate::views::textures::TextureCache;
@@ -191,7 +192,7 @@ fn menu_bar(ui: &mut Ui, state: &AppState, index: usize, queue: &mut Vec<Action>
                 for command in commands::in_menu(group) {
                     let mut button = egui::Button::new(tr(command.name_key));
                     if let Some(shortcut) = command.shortcut {
-                        button = button.shortcut_text(ui.ctx().format_shortcut(&shortcut));
+                        button = button.shortcut_text(commands::shortcut_label(&shortcut));
                     }
                     let enabled = (command.enabled)(state);
                     if command.id == "view.pretranslate" {
@@ -300,6 +301,7 @@ pub fn show_window(
     );
     if window_index == 0 {
         crate::overlays::pretranslate::show_confirm(ui.ctx(), state, queue);
+        help::show_about(ui.ctx(), state, queue);
     }
     let Some(window) = state.windows.get(window_index) else {
         return;
@@ -334,14 +336,18 @@ pub fn show_window(
         .iter()
         .map(|t| (*t, (tab_label(state, *t), tab_tooltip(state, *t))))
         .collect();
-    let menus: HashMap<TabId, Vec<MenuItem>> = shown
-        .iter()
-        .map(|t| (*t, tab_menu(ui.ctx(), state, *t)))
-        .collect();
+    let menus: HashMap<TabId, Vec<MenuItem>> =
+        shown.iter().map(|t| (*t, tab_menu(state, *t))).collect();
     let start = shown
         .iter()
         .any(|t| matches!(state.tabs.get(*t), Some(Tab::Start)))
-        .then(|| session::start_page(state, ui.ctx()));
+        .then(|| session::start_page(state));
+    let getting_started = shown
+        .iter()
+        .any(|t| {
+            matches!(state.tabs.get(*t), Some(Tab::Help(h)) if h.page == HelpPage::GettingStarted)
+        })
+        .then(|| help::getting_started(state));
 
     let bar = Panel::bottom(Id::unique(("status_bar", window_id))).show(ui, |ui| {
         // The status bar describes the focused tab of this window.
@@ -395,6 +401,7 @@ pub fn show_window(
         titles,
         menus,
         start,
+        getting_started,
         show_breadcrumb,
         overlay_open,
         search_history,
@@ -429,15 +436,13 @@ enum MenuItem {
 
 /// The right-click menu of a tab: the rows of [`TAB_MENU`], then "Move to Window" with the
 /// other windows (hidden when there is no other window).
-fn tab_menu(ctx: &egui::Context, state: &AppState, tab: TabId) -> Vec<MenuItem> {
+fn tab_menu(state: &AppState, tab: TabId) -> Vec<MenuItem> {
     let mut items: Vec<MenuItem> = TAB_MENU
         .iter()
         .map(|entry| {
             MenuItem::Entry(MenuEntry {
                 label: tr(entry.name_key).to_owned(),
-                shortcut: entry
-                    .command_id
-                    .and_then(|id| commands::shortcut_text(ctx, id)),
+                shortcut: entry.command_id.and_then(commands::shortcut_text),
                 enabled: (entry.enabled)(state, tab),
                 action: (entry.action)(tab),
             })
@@ -545,6 +550,7 @@ pub fn tab_title(state: &AppState, tab: TabId) -> String {
         }
         Some(Tab::Diff(diff)) => diff_view::tab_title(diff, &state.docs),
         Some(Tab::Start) => tr("tab.start").to_owned(),
+        Some(Tab::Help(help)) => tr(help.page.title_key()).to_owned(),
         None => tr("tab.unknown").to_owned(),
     }
 }
@@ -600,6 +606,8 @@ struct WindowHost<'a> {
     menus: HashMap<TabId, Vec<MenuItem>>,
     /// What the start page shows; `None` when this window has no start page.
     start: Option<StartPage>,
+    /// What the "Getting Started" page shows; `None` when this window does not show it.
+    getting_started: Option<GettingStarted>,
     /// The section path line above PDF views is shown (TOC-6).
     show_breadcrumb: bool,
     /// The command palette is open: link previews stay closed (LINK-8).
@@ -666,6 +674,16 @@ impl DockHost for WindowHost<'_> {
                 diff_view::show(ui, diff, self.docs, cx);
             }
             Some(Tab::Start) => draw_start_page(ui, self.start.as_ref(), self.queue),
+            Some(Tab::Help(help)) => match help.page {
+                HelpPage::GettingStarted => help::show_getting_started(
+                    ui,
+                    self.getting_started
+                        .as_ref()
+                        .unwrap_or(&GettingStarted::default()),
+                    self.queue,
+                ),
+                HelpPage::Shortcuts => help::show_shortcuts(ui, help),
+            },
             None => {}
         }
     }
@@ -691,7 +709,10 @@ impl DockHost for WindowHost<'_> {
 
     fn is_closeable(&self, tab: TabId) -> bool {
         // The start page has no close button; it goes away by itself when a document opens.
-        matches!(self.tabs.get(tab), Some(Tab::Pdf(_) | Tab::Diff(_)))
+        matches!(
+            self.tabs.get(tab),
+            Some(Tab::Pdf(_) | Tab::Diff(_) | Tab::Help(_))
+        )
     }
 
     fn close_requested(&mut self, tab: TabId) {
@@ -788,6 +809,125 @@ mod tests {
     use crate::i18n::{current_lang, lookup};
     use crate::windows::dock::SplitDir;
     use egui::{Pos2, Rect, vec2};
+
+    /// One frame of the menu bar of window 0 with `events`: the texts painted and the buttons of
+    /// the accessibility tree with their rectangles.
+    fn menu_frame(
+        ctx: &egui::Context,
+        state: &AppState,
+        time: f64,
+        events: Vec<egui::Event>,
+    ) -> (Vec<String>, Vec<(String, Rect)>) {
+        fn texts(shape: &egui::Shape, out: &mut Vec<String>) {
+            match shape {
+                egui::Shape::Text(text) => out.push(text.galley.text().to_owned()),
+                egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| texts(s, out)),
+                _ => {}
+            }
+        }
+        ctx.enable_accesskit();
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1000.0, 900.0))),
+            time: Some(time),
+            events,
+            ..Default::default()
+        };
+        let mut queue = Vec::new();
+        let output = ctx.run_ui(input, |ui| {
+            Panel::top(Id::unique("menu_bar_test"))
+                .show(ui, |ui| menu_bar(ui, state, 0, &mut queue));
+        });
+        let mut painted = Vec::new();
+        for clipped in &output.shapes {
+            texts(&clipped.shape, &mut painted);
+        }
+        let buttons = output
+            .platform_output
+            .accesskit_update
+            .clone()
+            .map(|u| u.nodes)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|(_, n)| n.role() == egui::accesskit::Role::Button)
+            .filter_map(|(_, n)| {
+                let b = n.bounds()?;
+                Some((
+                    n.label()?.to_owned(),
+                    Rect::from_min_max(
+                        Pos2::new(b.x0 as f32, b.y0 as f32),
+                        Pos2::new(b.x1 as f32, b.y1 as f32),
+                    ),
+                ))
+            })
+            .collect();
+        output.drop_without_applying_deltas();
+        (painted, buttons)
+    }
+
+    #[test]
+    fn menus_show_shortcuts_as_the_shortcut_list_writes_them() {
+        let ctx = egui::Context::default();
+        let state = AppState::new();
+        let mut time = 0.0;
+        let mut frame = |events| {
+            time += 0.1;
+            menu_frame(&ctx, &state, time, events)
+        };
+        for group in MenuGroup::ALL {
+            let (_, buttons) = frame(Vec::new());
+            let title = tr(group.name_key());
+            let at = buttons
+                .iter()
+                .find(|(label, _)| label == title)
+                .unwrap_or_else(|| panic!("no menu {title} in {buttons:?}"))
+                .1
+                .center();
+            let press = |pressed| egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            frame(vec![egui::Event::PointerMoved(at)]);
+            frame(vec![press(true)]);
+            frame(vec![press(false)]);
+            let (painted, _) = frame(Vec::new());
+            for command in commands::in_menu(group) {
+                let Some(shortcut) = command.shortcut else {
+                    continue;
+                };
+                let shown = commands::shortcut_label(&shortcut);
+                assert!(
+                    painted.contains(&shown),
+                    "{} shows no {shown:?} in {painted:?}",
+                    command.id
+                );
+                // Not egui's own spelling where it differs (`Alt+Left`, `Ctrl+Equals`).
+                let egui_text = ctx.format_shortcut(&shortcut);
+                if egui_text != shown {
+                    assert!(
+                        !painted.contains(&egui_text),
+                        "{} shows {egui_text:?}",
+                        command.id
+                    );
+                }
+            }
+            // Close the menu again.
+            frame(vec![egui::Event::Key {
+                key: egui::Key::Escape,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }]);
+            frame(Vec::new());
+        }
+        // The keys that egui spells differently are among those checked.
+        let go: Vec<String> = commands::in_menu(MenuGroup::Go)
+            .filter_map(|c| c.shortcut.as_ref().map(commands::shortcut_label))
+            .collect();
+        assert!(go.contains(&"Alt+←".to_owned()), "{go:?}");
+    }
 
     fn open(state: &mut AppState, ctx: &egui::Context, path: &str) -> TabId {
         dispatch(state, Action::OpenFiles(vec![OpenTarget::parse(path)]), ctx);
@@ -899,12 +1039,11 @@ mod tests {
 
     #[test]
     fn the_start_page_title_and_menu() {
-        let ctx = egui::Context::default();
         let state = AppState::new();
         let start = state.main_window().dock.tabs()[0];
         assert_eq!(tab_title(&state, start), tr("tab.start"));
         assert_eq!(tab_tooltip(&state, start), None);
-        let menu = tab_menu(&ctx, &state, start);
+        let menu = tab_menu(&state, start);
         assert_eq!(menu.len(), TAB_MENU.len());
         assert!(
             menu.iter()
@@ -1146,12 +1285,12 @@ mod tests {
         let ctx = egui::Context::default();
         let mut state = AppState::new();
         let a = open(&mut state, &ctx, "/refdesk-test/a.pdf");
-        let alone = submenu(&tab_menu(&ctx, &state, a), "diff.compare_with").expect("submenu");
+        let alone = submenu(&tab_menu(&state, a), "diff.compare_with").expect("submenu");
         assert_eq!(alone.len(), 1);
         assert!(!alone[0].2, "nothing to compare with yet");
         open(&mut state, &ctx, "/refdesk-test/c.pdf");
         open(&mut state, &ctx, "/refdesk-test/b.pdf");
-        let entries = submenu(&tab_menu(&ctx, &state, a), "diff.compare_with").expect("submenu");
+        let entries = submenu(&tab_menu(&state, a), "diff.compare_with").expect("submenu");
         let start = |right: &str| Action::StartDiff {
             left: "/refdesk-test/a.pdf".into(),
             right: right.into(),
@@ -1180,7 +1319,7 @@ mod tests {
             window_title(&state, 0),
             tr("window.title").replace("{title}", &title)
         );
-        let menu = tab_menu(&ctx, &state, diff);
+        let menu = tab_menu(&state, diff);
         assert!(submenu(&menu, "diff.compare_with").is_none());
         assert!(
             matches!(&menu[0], MenuItem::Entry(e) if e.enabled && e.action == Action::CloseTab(diff))
@@ -1196,7 +1335,7 @@ mod tests {
         let mut state = AppState::new();
         let a = open(&mut state, &ctx, "/refdesk-test/a.pdf");
         // One window: no submenu.
-        assert!(move_targets(&tab_menu(&ctx, &state, a)).is_none());
+        assert!(move_targets(&tab_menu(&state, a)).is_none());
 
         let b = open(&mut state, &ctx, "/refdesk-test/b.pdf");
         dispatch(&mut state, Action::DetachTab(b), &ctx);
@@ -1204,7 +1343,7 @@ mod tests {
         let (w2, w3) = (state.windows[1].id, state.windows[2].id);
         let main = state.main_window().id;
 
-        let targets = move_targets(&tab_menu(&ctx, &state, a)).expect("submenu");
+        let targets = move_targets(&tab_menu(&state, a)).expect("submenu");
         assert_eq!(
             targets,
             vec![
@@ -1221,7 +1360,7 @@ mod tests {
             ]
         );
         // The tab's own window is left out.
-        let targets = move_targets(&tab_menu(&ctx, &state, b)).expect("submenu");
+        let targets = move_targets(&tab_menu(&state, b)).expect("submenu");
         assert_eq!(
             targets
                 .iter()
@@ -1233,14 +1372,14 @@ mod tests {
             ]
         );
         // The detach entry is in the tab menu.
-        let menu = tab_menu(&ctx, &state, a);
+        let menu = tab_menu(&state, a);
         assert!(menu.iter().any(|item| matches!(
             item,
             MenuItem::Entry(e) if e.action == Action::DetachTab(a) && e.enabled
         )));
         // A start page cannot move.
         let start = state.windows[2].dock.tabs()[0];
-        let targets = move_targets(&tab_menu(&ctx, &state, start)).expect("submenu");
+        let targets = move_targets(&tab_menu(&state, start)).expect("submenu");
         assert!(targets.iter().all(|(_, _, enabled)| !enabled));
     }
 

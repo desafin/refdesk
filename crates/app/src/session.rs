@@ -306,12 +306,12 @@ fn key_rank(key: &str) -> u64 {
         .unwrap_or(u64::MAX)
 }
 
-/// What is saved of one tab; `None` for tabs that are not saved (the start page).
+/// What is saved of one tab; `None` for tabs that are not saved (the start page, help pages).
 fn session_tab(state: &AppState, tab: TabId) -> Option<SessionTab> {
     match state.tabs.get(tab)? {
         Tab::Pdf(pdf) => pdf_session_tab(state, pdf),
         Tab::Diff(diff) => diff.to_session(&state.docs),
-        Tab::Start => None,
+        Tab::Start | Tab::Help(_) => None,
     }
 }
 
@@ -943,27 +943,40 @@ pub fn recent_projects(state: &mut AppState) -> Arc<Vec<RecentProject>> {
 }
 
 /// Everything the start page shows.
-pub fn start_page(state: &mut AppState, ctx: &egui::Context) -> StartPage {
+pub fn start_page(state: &mut AppState) -> StartPage {
     let shortcuts = START_PAGE_COMMANDS
         .iter()
         .filter_map(|id| crate::commands::command(id))
         .filter_map(|c| {
-            c.shortcut
-                .map(|s| (tr(c.name_key).to_owned(), ctx.format_shortcut(&s)))
+            c.shortcut.map(|s| {
+                (
+                    tr(c.name_key).to_owned(),
+                    crate::commands::shortcut_label(&s),
+                )
+            })
         })
         .collect();
+    let recent = recent_entries(state);
+    let recent_folders: Vec<PathBuf> = state
+        .doc_db
+        .recent_folders(RECENT_FOLDER_COUNT)
+        .into_iter()
+        .filter(|f| f.project.is_none())
+        .map(|f| f.path.clone())
+        .collect();
+    let recent_projects = recent_projects(state);
+    // Once something was opened, the lists take the invitation's place.
+    let first_run = state.first_run
+        && recent.is_empty()
+        && recent_folders.is_empty()
+        && recent_projects.is_empty();
     StartPage {
-        recent: recent_entries(state),
-        recent_folders: state
-            .doc_db
-            .recent_folders(RECENT_FOLDER_COUNT)
-            .into_iter()
-            .filter(|f| f.project.is_none())
-            .map(|f| f.path.clone())
-            .collect(),
-        recent_projects: recent_projects(state),
+        recent,
+        recent_folders,
+        recent_projects,
         shortcuts,
         now: state.memory.now(),
+        first_run,
     }
 }
 
@@ -1149,6 +1162,7 @@ impl Startup {
 /// the saver, which knows what the session file holds.
 pub fn start(state: &mut AppState, startup: Startup, ctx: &egui::Context) -> Saver {
     let restore = should_restore(startup.restore, &startup.config);
+    state.first_run = is_first_run(&startup.doc_db, &startup.session);
     state.textures =
         crate::views::textures::TextureCache::new((startup.config.texture_cache_mb as usize) << 20);
     let main = state.main_window().id;
@@ -1166,6 +1180,15 @@ pub fn start(state: &mut AppState, startup: Startup, ctx: &egui::Context) -> Sav
         restore_session_logged(state, &startup.session, ctx);
     }
     Saver::new(Some(startup.session))
+}
+
+/// Nothing is remembered yet: no document was ever opened, no folder, and there is no session to
+/// restore. The start page then invites to "Getting Started" (WP-97).
+pub fn is_first_run(doc_db: &DocStateDb, session: &Session) -> bool {
+    doc_db.is_empty()
+        && doc_db.recent_folders(1).is_empty()
+        && session.tabs.is_empty()
+        && session.workspace.is_none()
 }
 
 fn restore_session_logged(state: &mut AppState, session: &Session, ctx: &egui::Context) {
@@ -2182,7 +2205,7 @@ mod tests {
         for _ in 0..3 {
             assert!(frame(&ctx, &mut state).is_empty(), "nothing was clicked");
         }
-        let page = start_page(&mut state, &ctx);
+        let page = start_page(&mut state);
         assert_eq!(page.recent.len(), 2);
         assert!(page.recent[0].exists && !page.recent[1].exists);
         assert_eq!(page.now, NOW);
@@ -2377,11 +2400,10 @@ mod tests {
     #[test]
     fn the_start_page_lists_the_recent_folders_and_opens_one() {
         use egui_kittest::kittest::Queryable;
-        let ctx = egui::Context::default();
         let mut state = new_state();
         record_folder(&mut state, Path::new("/refdesk-test/older/specs"));
         record_folder(&mut state, Path::new("/refdesk-test/newer/guides"));
-        let page = start_page(&mut state, &ctx);
+        let page = start_page(&mut state);
         assert_eq!(
             page.recent_folders,
             [

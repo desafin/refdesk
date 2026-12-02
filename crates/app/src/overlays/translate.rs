@@ -728,7 +728,7 @@ pub fn button_label(mode: bool) -> &'static str {
 /// The "Translate" toggle, with fallback state and readiness next to it.
 pub fn status_button(ui: &mut Ui, state: &AppState, queue: &mut Vec<Action>) {
     let t = &state.translate;
-    let shortcut = crate::commands::shortcut_text(ui.ctx(), "view.translate_mode");
+    let shortcut = crate::commands::shortcut_text("view.translate_mode");
     let mut tip = button_tooltip(t);
     if let Some(keys) = shortcut {
         tip = format!("{tip}\n{} ({keys})", tr("cmd.view.translate_mode"));

@@ -2,7 +2,10 @@
 # Builds the release executable and the downloadable bundles in dist/:
 #
 #   refdesk-<version>-x86_64-linux.tar.gz   executable, .desktop, icon, install/uninstall scripts,
-#                                           LICENSE, README.md, THIRD-PARTY-NOTICES.md
+#                                           LICENSE, README.md, THIRD-PARTY-NOTICES.md, the user
+#                                           guide (share/doc/refdesk/guide); links in the
+#                                           Markdown files are pointed at the bundled copies or,
+#                                           for what is not bundled, at GitHub
 #   refdesk_<version>_amd64.deb             made with dpkg-deb
 #   SHA256SUMS
 #
@@ -29,7 +32,7 @@ while [ "$#" -gt 0 ]; do
             ;;
         --features=*) features="${1#--features=}" ;;
         -h | --help)
-            sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'
+            sed -n '2,16p' "$0" | sed 's/^# \{0,1\}//'
             exit 0
             ;;
         *)
@@ -150,6 +153,89 @@ join() {
     printf '%s' "$out"
 }
 
+# Links in the bundled Markdown files that lead outside the bundle go to the repository at the
+# tag of this version.
+repo_url="https://github.com/desafin/refdesk/blob/v$version"
+
+# Prints the link targets of Markdown file $1 (`](x)`, `src="x"`, `href="x"`), one per line.
+links_of() {
+    { grep -oE '\]\([^)[:space:]]+|(src|href)="[^"]+' "$1" || true; } \
+        | sed -E 's/^\]\(//; s/^(src|href)="//' | sort -u
+}
+
+# rewrite_links FILE SOURCE GUIDE TOP: FILE is the bundled copy of the repository file SOURCE
+# (relative to the repository root). Its relative links are pointed at the bundled copies of their
+# targets: docs/guide in GUIDE, docs/images in GUIDE/images, the top-level files in TOP (empty for
+# none). A link to anything that is not in the bundle goes to $repo_url.
+rewrite_links() {
+    local file="$1" source="$2" guide="$3" top="$4" link target fragment repo_path mapped new
+    while IFS= read -r link; do
+        case "$link" in '' | '#'* | *://* | mailto:*) continue ;; esac
+        target="${link%%#*}"
+        fragment=""
+        if [ "$target" != "$link" ]; then
+            fragment="#${link#*#}"
+        fi
+        repo_path="$(realpath -m --relative-to="$root" "$root/$(dirname "$source")/$target")"
+        mapped=""
+        case "$repo_path" in
+            docs/guide/*) mapped="$guide/${repo_path#docs/guide/}" ;;
+            docs/images/*) mapped="$guide/images/${repo_path#docs/images/}" ;;
+            LICENSE | README.md | THIRD-PARTY-NOTICES.md) [ -z "$top" ] || mapped="$top/$repo_path" ;;
+        esac
+        if [ -n "$mapped" ] && [ -e "$mapped" ]; then
+            new="$(realpath -m --relative-to="$(dirname "$file")" "$mapped")$fragment"
+        else
+            new="$repo_url/$repo_path$fragment"
+        fi
+        if [ "$new" != "$link" ]; then
+            LINK="$link" NEW="$new" perl -pi -e \
+                's/(\]\(|src="|href=")\Q$ENV{LINK}\E(?=[)"\s])/$1$ENV{NEW}/g' "$file"
+        fi
+    done < <(links_of "$file")
+}
+
+# Copies the user guide (docs/guide, both languages) to $1, the pictures it and README.md show to
+# $1/images, and points the links of the copies at the bundle ($2: where the top-level files are,
+# empty when the bundle has none).
+install_guide() {
+    local dest="$1" top="$2" page image
+    install -d "$dest/images" "$dest/en" "$dest/ko"
+    for page in docs/guide/README.md docs/guide/en/*.md docs/guide/ko/*.md; do
+        install -m 644 "$page" "$dest/${page#docs/guide/}"
+    done
+    for image in $({ grep -ho '\.\./\.\./images/[A-Za-z0-9._-]*\.png' docs/guide/*/*.md
+        grep -ho 'docs/images/[A-Za-z0-9._-]*\.png' README.md; } | sed 's#.*images/##' | sort -u); do
+        install -m 644 "docs/images/$image" "$dest/images/"
+    done
+    for page in docs/guide/README.md docs/guide/en/*.md docs/guide/ko/*.md; do
+        rewrite_links "$dest/${page#docs/guide/}" "$page" "$dest" "$top"
+    done
+}
+
+# Checks that every link of the Markdown files under $1 opens inside the bundle: a file that is
+# there, an in-page anchor, or an https:// address. Prints the others and fails.
+check_bundle_links() {
+    local dir="$1" file link target bad=0
+    while IFS= read -r -d '' file; do
+        while IFS= read -r link; do
+            case "$link" in
+                '' | '#'* | https://*) continue ;;
+                *://* | mailto:*) ;;
+                *)
+                    target="${link%%#*}"
+                    if [ -e "$(dirname "$file")/$target" ]; then
+                        continue
+                    fi
+                    ;;
+            esac
+            echo "package.sh: link that does not open in the bundle: ${file#"$dir"/}: $link" >&2
+            bad=1
+        done < <(links_of "$file")
+    done < <(find "$dir" -name '*.md' -print0)
+    return "$bad"
+}
+
 # Sets every file and directory under $1 to SOURCE_DATE_EPOCH.
 clamp_times() {
     find "$1" -exec touch -h -d "@$SOURCE_DATE_EPOCH" {} +
@@ -164,6 +250,9 @@ install -m 644 assets/refdesk.desktop "$stage/share/applications/refdesk.desktop
 install -m 644 assets/refdesk.svg "$stage/share/icons/hicolor/scalable/apps/refdesk.svg"
 install -m 755 scripts/install.sh scripts/uninstall.sh scripts/install-model.sh "$stage/"
 install -m 644 LICENSE README.md THIRD-PARTY-NOTICES.md "$stage/"
+install_guide "$stage/share/doc/refdesk/guide" "$stage"
+rewrite_links "$stage/README.md" README.md "$stage/share/doc/refdesk/guide" "$stage"
+check_bundle_links "$work/tar"
 clamp_times "$work/tar"
 
 tarball="$dist/refdesk-$version-x86_64-linux.tar.gz"
@@ -187,6 +276,8 @@ install -m 644 assets/refdesk.svg "$deb_root/usr/share/icons/hicolor/scalable/ap
 } >"$doc/copyright"
 chmod 644 "$doc/copyright"
 install -m 644 THIRD-PARTY-NOTICES.md "$doc/THIRD-PARTY-NOTICES.md"
+install_guide "$doc/guide" ""
+check_bundle_links "$deb_root"
 gzip -9 -n -c CHANGELOG.md >"$doc/changelog.gz"
 chmod 644 "$doc/changelog.gz"
 

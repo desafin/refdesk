@@ -164,6 +164,8 @@ pub enum Tab {
     Diff(Box<DiffTab>),
     /// The start page.
     Start,
+    /// A help page (WP-97).
+    Help(crate::views::help::HelpTab),
 }
 
 /// All tabs, by id.
@@ -228,7 +230,7 @@ impl TabStore {
         self.tabs.values().any(|tab| match tab {
             Tab::Pdf(p) => p.doc == doc,
             Tab::Diff(d) => d.docs().contains(&doc),
-            Tab::Start => false,
+            Tab::Start | Tab::Help(_) => false,
         })
     }
 
@@ -436,6 +438,11 @@ pub struct AppState {
     pub marks: crate::panels::marks::MarksApp,
     /// Projects: dialogs, the running import and its queue (WP-91). Only `dispatch` changes it.
     pub project: crate::panels::project::ProjectApp,
+    /// The Help menu: its launcher and the "About" dialog (WP-97).
+    pub help: crate::views::help::HelpApp,
+    /// Nothing was remembered when the app started (no document records, no session): the
+    /// start page invites to "Getting Started".
+    pub first_run: bool,
     next_window: u64,
 }
 
@@ -483,6 +490,8 @@ impl AppState {
             memory: Memory::default(),
             marks: crate::panels::marks::MarksApp::default(),
             project: crate::panels::project::ProjectApp::default(),
+            help: crate::views::help::HelpApp::default(),
+            first_run: false,
             next_window: 1,
         }
     }

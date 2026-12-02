@@ -267,7 +267,54 @@ scene_projects() {
   key Escape
 }
 
-ALL=(overview links find compare reading projects)
+# The start screen of a first run, with its invitation to "Getting Started".
+scene_start() {
+  reset_demo
+  start_app
+  park
+  shot start-page
+}
+
+# Help ▸ Getting Started and Help ▸ Keyboard Shortcuts (F1).
+scene_help() {
+  reset_demo
+  start_app
+  key ctrl+shift+p                  # command palette
+  typetext "getting started"
+  key Return
+  park
+  shot getting-started
+  key F1                            # keyboard shortcuts
+  park
+  shot shortcuts
+}
+
+# File ▸ New Project…
+scene_new_project() {
+  reset_demo
+  start_app
+  key ctrl+shift+p
+  typetext "new project"
+  key Return
+  click 748 432                     # name field
+  typetext "Example Platform"
+  park
+  shot new-project 1000,740,880,320
+}
+
+# The search bar of a document, with options and a result.
+scene_find_bar() {
+  reset_demo
+  start_app "$DEMO/specs" "$PM11#page=8"
+  click 1380 400                    # focus the view (page margin)
+  key ctrl+f
+  typetext "timeout"
+  key Return
+  park
+  shot find-bar
+}
+
+ALL=(overview links find compare reading projects start help new_project find_bar)
 SCENES=("$@")
 [ ${#SCENES[@]} -gt 0 ] || SCENES=("${ALL[@]}")
 mkdir -p "$OUT"
