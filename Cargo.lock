@@ -3227,7 +3227,7 @@ dependencies = [
 
 [[package]]
 name = "refdesk"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "arboard",
  "eframe",
@@ -3243,7 +3243,7 @@ dependencies = [
 
 [[package]]
 name = "refdesk-core"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "directories",
  "font-kit",
