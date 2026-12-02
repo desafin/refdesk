@@ -2,7 +2,8 @@
 # Builds the release executable and the downloadable bundles in dist/:
 #
 #   refdesk-<version>-x86_64-linux.tar.gz   executable, .desktop, icon, install/uninstall scripts,
-#                                           LICENSE, README.md, THIRD-PARTY-NOTICES.md
+#                                           LICENSE, README.md, THIRD-PARTY-NOTICES.md, the user
+#                                           guide (share/doc/refdesk/guide)
 #   refdesk_<version>_amd64.deb             made with dpkg-deb
 #   SHA256SUMS
 #
@@ -150,6 +151,24 @@ join() {
     printf '%s' "$out"
 }
 
+# Copies the user guide (docs/guide, both languages) and the pictures it shows to $1. The pictures
+# go to $1/images and the links are rewritten from ../../images/ to ../images/ to match.
+install_guide() {
+    local dest="$1" page lang image
+    install -d "$dest/images"
+    install -m 644 docs/guide/README.md "$dest/README.md"
+    for lang in en ko; do
+        install -d "$dest/$lang"
+        for page in docs/guide/"$lang"/*.md; do
+            sed 's#\.\./\.\./images/#../images/#g' "$page" >"$dest/$lang/$(basename "$page")"
+            chmod 644 "$dest/$lang/$(basename "$page")"
+        done
+    done
+    for image in $(grep -ho '\.\./\.\./images/[A-Za-z0-9._-]*\.png' docs/guide/*/*.md | sort -u); do
+        install -m 644 "docs/images/${image#../../images/}" "$dest/images/"
+    done
+}
+
 # Sets every file and directory under $1 to SOURCE_DATE_EPOCH.
 clamp_times() {
     find "$1" -exec touch -h -d "@$SOURCE_DATE_EPOCH" {} +
@@ -164,6 +183,7 @@ install -m 644 assets/refdesk.desktop "$stage/share/applications/refdesk.desktop
 install -m 644 assets/refdesk.svg "$stage/share/icons/hicolor/scalable/apps/refdesk.svg"
 install -m 755 scripts/install.sh scripts/uninstall.sh scripts/install-model.sh "$stage/"
 install -m 644 LICENSE README.md THIRD-PARTY-NOTICES.md "$stage/"
+install_guide "$stage/share/doc/refdesk/guide"
 clamp_times "$work/tar"
 
 tarball="$dist/refdesk-$version-x86_64-linux.tar.gz"
@@ -187,6 +207,7 @@ install -m 644 assets/refdesk.svg "$deb_root/usr/share/icons/hicolor/scalable/ap
 } >"$doc/copyright"
 chmod 644 "$doc/copyright"
 install -m 644 THIRD-PARTY-NOTICES.md "$doc/THIRD-PARTY-NOTICES.md"
+install_guide "$doc/guide"
 gzip -9 -n -c CHANGELOG.md >"$doc/changelog.gz"
 chmod 644 "$doc/changelog.gz"
 
