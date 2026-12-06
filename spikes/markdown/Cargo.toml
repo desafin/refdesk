@@ -1,0 +1,17 @@
+[package]
+name = "mdspike"
+version = "0.0.0"
+edition = "2024"
+
+[dependencies]
+mupdf = { version = "0.8.0", default-features = false, features = ["system-fonts", "base14-fonts", "html", "svg"] }
+pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }
+base64 = "0.22"
+imagesize = "0.15"
+font-kit = { version = "0.14", features = ["source-fontconfig-dlopen"] }
+
+[profile.dev.package."*"]
+opt-level = 2
+
+# Stand-alone project, not part of the root workspace.
+[workspace]

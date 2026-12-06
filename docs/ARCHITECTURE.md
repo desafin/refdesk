@@ -54,6 +54,10 @@ font-kit  = { version = "0.14", features = ["source-fontconfig-dlopen"] }
 
 번역(WP-80): `ureq` 3.x — 로컬 Ollama 에 붙는 블로킹 HTTP 클라이언트. TLS 기능은 켜지 않는다(로컬 `http://` 전용).
 
+Markdown(WP-98, §4.17): `mupdf` 에 기능 `html`, `svg` 를 더한다(MuPDF 의 HTML 엔진과 SVG 그림 — 둘 다 MuPDF 소스에
+들어 있어 시스템 패키지가 늘지 않는다). `pulldown-cmark` 0.13(`default-features = false, features = ["html"]`),
+`imagesize`(그림 파일의 가로·세로만 읽는다), `base64`.
+
 새 의존성을 더할 때는 WP 보고에 이유를 적는다. C 라이브러리나 시스템 패키지를 요구하는 크레이트는 더하지 않는다.
 
 ### 2.2 라이브러리 API 주의
@@ -220,6 +224,8 @@ pub struct RenderedImage { pub width: u32, pub height: u32, pub rgb: Vec<u8> }
 - 다른 파일을 가리키는 링크의 목적지는 쪽 번호만 살린다(`DestKind::Fit`).
 - mupdf 0.8.0 은 깨진 링크 목적지에서 panic 할 수 있어 backend 가 MuPDF 호출을 `catch_unwind` 로 감싼다.
 - 시험용으로 `DocumentHandle::open_with(path, notifier, EngineOptions)` 가 있다(대기 요청 만료 시간 조절).
+- `.md`·`.markdown` 은 §4.17 의 방식으로 연다. 그 밖의 계약(쪽, 텍스트, 링크, 렌더, reload)은 PDF 와 같다.
+  `DocumentInfo` 는 문서의 종류(`Pdf` / `Markdown`)를 알려 준다 — app 이 쪽 사이 간격 같은 표시만 그것으로 가른다.
 
 참고 설계: `references/viewers/tdf/src/renderer.rs`(전용 스레드, 쪽 사이 취소, 현재 쪽 주변 우선).
 
@@ -602,6 +608,47 @@ impl TranslationCache { pub fn get(&mut self, identity: &str, req: &TranslateReq
 - `PretranslateJob`: 작업 스레드 하나가 조각을 하나씩 `TranslateBackend::translate` 로 보낸다(GPU 는 하나다). 조각 사이마다 취소·일시 정지·"앞에서 번역 중"(사용자가 띄운 팝업의 작업) 표시를 본다 — 앞의 작업이 도는 동안은 다음 조각을 보내지 않는다. 순서는 app 이 주는 우선순위(지금 쪽 주변 → 열린 문서 → 나머지)를 따른다.
 - 팝업은 선택한 글자 범위에 걸친 조각들을 저장소에서 찾아, 모두 있으면 그것을 이어 보이고 없으면 지금처럼 바로 번역한다.
 
+### 4.17 markdown — Markdown 을 쪽으로 (WP-98, MD-1 ~ 9)
+
+흐름: Markdown 글 → `markdown::to_html`(core, 순수 함수) → HTML 문자열 → backend 가 MuPDF 의 HTML 엔진으로 열고
+정해진 쪽 크기로 배치(`Document::from_bytes(html, "text/html")`, `Document::layout(w, h, em)`) → 그다음은 PDF 와 같은
+쪽·텍스트·링크·목차. 확인용 시험 구현과 견본: `spikes/markdown/`(2026-12-07, MuPDF 1.27.2).
+
+- **변환(`crates/core/src/markdown.rs`)**: `to_html(source, base_dir, &MdGeometry) -> String`. 파일을 읽는 것은 그림뿐이다.
+  - pulldown-cmark 옵션: 표, 각주, 취소선, 체크박스, 제목 속성, YAML 머리말(머리말 내용은 버린다).
+  - 제목마다 GitHub 식 id(소문자, 글자·숫자·`-`·`_` 만, 빈칸은 `-`, 한글 유지, 겹치면 `-1`, `-2`)를 붙인다. MuPDF 가 이 id 로
+    `#…` 링크와 목차의 목적지를 만든다.
+  - 체크박스는 `☑ ` / `☐ ` 글자로 바꾼다(MuPDF 는 `<input>` 을 그리지 않는다). `<script>` 는 버린다.
+  - CSS 는 변환이 넣는다. 본문 `font-family: "Noto Sans CJK KR", "Noto Sans KR", "NanumGothic", sans-serif`,
+    코드 `"Noto Sans Mono CJK KR", "D2Coding", "NanumGothicCoding", monospace` — MuPDF 는 목록을 앞에서부터 시스템에서 찾고
+    굵기별로 따로 연다. `pre` 는 `white-space: pre-wrap`. 표 머리칸은 `nowrap`. 각주 정의는 번호와 글을 한 줄에.
+- **그림**: MuPDF 에 문서 폴더를 넘길 방법이 없으므로(바이트로 연다) 로컬 그림은 변환이 읽어 넣는다.
+  - PNG·JPG·GIF 는 `data:` URI 로, SVG 는 파일 내용을 `<svg>` 요소로 HTML 에 그대로 넣는다(MuPDF 의 `data:` 는 SVG 를 받지 않는다).
+  - Markdown 그림과 HTML `<img>` 모두. 크기는 그림 파일에서 읽고(`imagesize`, SVG 는 `width`/`height` 또는 `viewBox`)
+    px × 0.75 = pt, `width`/`height` 속성이 있으면 그것을 따르고, 쪽의 내용 폭·높이 안으로 비율을 지켜 줄인다.
+  - **MuPDF 1.27.2 의 버그 우회**: MuPDF 는 그림을 "쪽 높이"가 아니라 첫 쪽의 바닥까지 남은 높이로 줄인다(`html-layout.c` 의
+    `max_h = bounds[B] - bounds[T]`). 첫 쪽 끝에 걸린 그림은 점만 하게 줄거나 사라진다. 그래서 그림 하나하나를
+    `<div style="height:Hpt">` 로 감싸고(H = 그림의 최종 높이) 그림에도 `width`/`height` 를 pt 로 준다. MuPDF 는 블록의
+    `height` 를 최소 높이로 다루므로 내용이 밀려도 겹치지 않고, 그 블록 안에서는 그림이 줄지 않으며, 줄이 쪽 끝을
+    넘으면 통째로 다음 쪽으로 간다. 그림은 한 줄에 하나씩 블록으로 보인다(글 사이의 작은 그림도).
+  - 인터넷 그림(`scheme://`)·없는 파일·읽지 못하는 파일은 `[대체 글]`(없으면 파일 이름)로 보인다. 그림 하나는 32MB 까지.
+- **쪽 크기(`MdGeometry`)**: 한 줄 길이 설정(MD-8) 셋 — 좁게/보통/넓게 = 쪽 폭 480 / 595 / 760pt, 높이는 폭 × 1.4142,
+  `em` 11pt. 쪽 여백은 좌우 40pt, 위아래는 이어 보기에서 틈이 작게 보이도록 작게(값은 화면으로 확인해 정한다).
+  설정은 프로세스 하나에 하나다(`engine` 의 전역 값). 문서를 여는 곳이 여럿(뷰, 찾기, 비교, 미리 번역)이어도 같은
+  배치를 써야 쪽 좌표가 맞기 때문이다. 바꾸면 app 이 열린 Markdown 문서를 모두 `reload` 한다.
+- **글꼴(backend)**: mupdf 0.8 의 Linux 시스템 글꼴 로더는 "이 글자가 있는 글꼴"(fallback) 요청에 답하지 않아, 없는
+  글자가 □ 로 나온다. backend 가 처음 문서를 열기 전에 한 번 `mupdf::set_font_loader` 로 로더를 등록해
+  `load_fallback_font` 에 font-kit 으로 답한다(한글·한자 → Noto Sans CJK KR 계열, 가나 → JP, 그 밖 → Noto Sans Symbols2 등).
+  MuPDF 는 fallback 글꼴을 글자 종류마다 하나만 기억하고 굵기를 가리지 않으므로, 굵기가 필요한 본문은 위의
+  `font-family` 목록으로 처리하고 fallback 은 목록의 글꼴에 없는 글자(기호 등)만 맡는다. PDF 의 빠진 글자도 이 로더로 채워진다.
+- **링크**: MuPDF 는 `#id` 를 그 쪽의 목적지로 풀어 준다. 상대 경로 URI(`other.md#x`, `a.pdf#page=3`)는 app 이 문서 폴더
+  기준으로 풀어 연다(MD-6).
+- **프로젝트 가져오기(MD-9)**: Markdown 이 가리키는 로컬 그림 목록을 `markdown::local_images(source, base_dir)` 로 얻어,
+  문서 폴더 안에 있는 것을 같은 상대 위치로 함께 복사한다.
+- 미리 번역 저장소의 키에 Markdown 문서는 한 줄 길이 설정을 더한다(쪽마다 저장하므로 배치가 바뀌면 다른 문서다).
+- 알려진 한계: MuPDF 의 SVG 는 `text-anchor` 를 따르지 않아 가운데 맞춘 글이 오른쪽으로 밀린다. `<details>` 는 펼친 채로,
+  표의 칸 폭은 MuPDF 가 정한다.
+
 ### 4.12 testutil — 테스트용 PDF
 
 저장소에 외부 PDF 를 넣지 않는다. 내용과 좌표를 아는 PDF 를 테스트 코드에서 만든다.
@@ -733,6 +780,7 @@ pub fn dispatch(state: &mut AppState, action: Action, ctx: &egui::Context);
 - `anchor` 는 쪽 안으로 줄이지 않은 위치로 둔다(쪽 위 여백에서는 y 가 음수일 수 있다). 스크롤 → anchor → 스크롤이 정확히 왕복하게 하려는 것이다.
 - 쪽 맞춤의 기준 쪽은 그 방식을 고른 순간의 현재 쪽으로 고정한다.
 - 어느 쪽을 어떤 우선순위로 요청할지, 어느 텍스처를 쓸지, 줌 뒤의 스크롤 값은 egui 없이 테스트되는 순수 함수다.
+- Markdown 문서(§4.17)는 쪽 사이 간격을 0 으로, 쪽 그림자·테두리 없이 그려 한 장으로 이어 보이게 한다(MD-3).
 
 ### 5.6 텍스처 캐시
 
