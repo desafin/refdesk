@@ -418,6 +418,9 @@ pub struct AppState {
     pub prefs: Prefs,
     /// A short message at the right end of the status bar, e.g. the new scroll speed.
     pub status_notice: Option<StatusNotice>,
+    /// A local file a link points to, waiting for "Open" in the confirmation before it goes to
+    /// its default program (MD-6).
+    pub open_confirm: Option<PathBuf>,
     /// What is remembered about each document (`documents.json`, SES-3).
     pub doc_db: DocStateDb,
     /// The searches made, newest first (`search_history.json`, FIND-13). Only `dispatch` changes it.
@@ -480,6 +483,7 @@ impl AppState {
             config: Config::default(),
             prefs: Prefs::default(),
             status_notice: None,
+            open_confirm: None,
             doc_db: DocStateDb::default(),
             search_history: SearchHistory::default(),
             range_copies: crate::views::copy_text::Inbox::default(),

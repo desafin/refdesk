@@ -117,7 +117,8 @@ them.
 2. Headings make the outline (**Contents**), and clicking an entry goes to the heading itself.
    Links to `#a-heading` go to that heading; links to another `.md` or `.pdf` open it in a tab (at
    `#a-heading` or `#page=N` when the link says so); links to other local files open with their
-   default program, and web links in your browser.
+   default program after you confirm (files that can run are never opened), and web links in your
+   browser.
 3. Tables, task lists, footnotes and strikethrough are shown. Local PNG, JPEG, GIF and SVG images
    are shown, also from HTML `<img>` tags with their `width`; images from the internet are not
    downloaded, their description is shown instead. Formulas and diagrams appear as their source

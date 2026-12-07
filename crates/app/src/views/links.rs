@@ -265,16 +265,93 @@ pub fn is_openable(url: &str) -> bool {
         .any(|allowed| scheme.eq_ignore_ascii_case(allowed))
 }
 
-/// Whether a local file a link points to may be handed to the default program (MD-6): an
-/// existing regular file that is not executable and not a desktop launcher. Opening those
-/// "with the default program" would run them, which a document must not be able to do.
-pub fn may_open_locally(path: &std::path::Path) -> bool {
-    use std::os::unix::fs::PermissionsExt;
+/// What is known about a local file a link points to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LocalFileFacts {
+    /// It is a regular file (after following links).
+    pub is_file: bool,
+    /// Someone may execute it.
+    pub executable: bool,
+}
+
+impl LocalFileFacts {
+    /// The facts of `path`; `None` when it does not exist or cannot be read.
+    pub fn of(path: &std::path::Path) -> Option<LocalFileFacts> {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::metadata(path).ok().map(|m| LocalFileFacts {
+            is_file: m.is_file(),
+            executable: m.permissions().mode() & 0o111 != 0,
+        })
+    }
+}
+
+/// Whether a local file that is not a document may go to its default program.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LocalOpen {
+    /// Never: it is missing, not a file, executable or a desktop launcher. Opening those "with
+    /// the default program" would run them, which a document must not be able to do.
+    Refuse,
+    /// Only after the user says "Open": the default program of some formats runs them too
+    /// (`.jar`, `.exe` under Wine), and a downloaded document's links are not to be trusted.
+    Confirm,
+}
+
+/// What may happen to a local file a link points to (MD-6), from its name and `facts`.
+pub fn local_open(path: &std::path::Path, facts: Option<LocalFileFacts>) -> LocalOpen {
     let launcher = path
         .extension()
         .is_some_and(|e| e.eq_ignore_ascii_case("desktop"));
-    !launcher
-        && std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 == 0)
+    match facts {
+        Some(f) if f.is_file && !f.executable && !launcher => LocalOpen::Confirm,
+        _ => LocalOpen::Refuse,
+    }
+}
+
+/// [`local_open`] of a file on disk.
+pub fn local_open_of(path: &std::path::Path) -> LocalOpen {
+    local_open(path, LocalFileFacts::of(path))
+}
+
+/// The confirmation before a local file goes to its default program, while one is waiting:
+/// its path, "Open" and "Cancel" (MD-6). Escape and a click outside cancel.
+pub fn show_open_confirm(
+    ctx: &egui::Context,
+    state: &crate::state::AppState,
+    queue: &mut Vec<crate::action::Action>,
+) {
+    let Some(path) = &state.open_confirm else {
+        return;
+    };
+    let id = egui::Id::unique("link_open_confirm");
+    let response = egui::Modal::new(id).show(ctx, |ui| {
+        ui.set_max_width(440.0);
+        ui.label(egui::RichText::new(tr("link.open_confirm_title")).strong());
+        ui.add(egui::Label::new(tr("link.open_confirm_body")).wrap());
+        ui.add_space(4.0);
+        ui.add(
+            egui::Label::new(egui::RichText::new(path.display().to_string()).monospace()).wrap(),
+        );
+        ui.add_space(8.0);
+        let mut chosen = None;
+        ui.horizontal(|ui| {
+            if ui.button(tr("link.open_confirm_open")).clicked() {
+                chosen = Some(true);
+            }
+            if ui.button(tr("link.open_confirm_cancel")).clicked() {
+                chosen = Some(false);
+            }
+        });
+        chosen
+    });
+    let escape = ctx.input(|i| i.key_pressed(egui::Key::Escape));
+    let answer = match response.inner {
+        Some(open) => Some(open),
+        None if escape || response.backdrop_response.clicked() => Some(false),
+        None => None,
+    };
+    if let Some(open) = answer {
+        queue.push(crate::action::Action::ConfirmOpenWithDefaultApp { open });
+    }
 }
 
 /// What a click with `button` and `mods` on a link to `target` does. `page_sizes` are the pages
@@ -1062,12 +1139,55 @@ mod tests {
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).expect("chmod");
         let launcher = dir.join("app.desktop");
         std::fs::write(&launcher, "[Desktop Entry]").expect("write");
-        assert!(may_open_locally(&plain));
-        assert!(!may_open_locally(&script));
-        assert!(!may_open_locally(&launcher));
-        assert!(!may_open_locally(&dir.join("missing.txt")));
-        assert!(!may_open_locally(&dir));
+        assert_eq!(local_open_of(&plain), LocalOpen::Confirm);
+        assert_eq!(local_open_of(&script), LocalOpen::Refuse);
+        assert_eq!(local_open_of(&launcher), LocalOpen::Refuse);
+        assert_eq!(local_open_of(&dir.join("missing.txt")), LocalOpen::Refuse);
+        assert_eq!(local_open_of(&dir), LocalOpen::Refuse);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_local_file_is_refused_or_waits_for_a_confirmation() {
+        let file = Some(LocalFileFacts {
+            is_file: true,
+            executable: false,
+        });
+        let exec = Some(LocalFileFacts {
+            is_file: true,
+            executable: true,
+        });
+        let folder = Some(LocalFileFacts {
+            is_file: false,
+            executable: true,
+        });
+        // Formats whose default program may run them still only wait for "Open".
+        for name in [
+            "/d/notes.txt",
+            "/d/tool.jar",
+            "/d/setup.exe",
+            "/d/diagram.drawio",
+        ] {
+            assert_eq!(
+                local_open(Path::new(name), file),
+                LocalOpen::Confirm,
+                "{name}"
+            );
+        }
+        assert_eq!(local_open(Path::new("/d/run.sh"), exec), LocalOpen::Refuse);
+        assert_eq!(
+            local_open(Path::new("/d/app.desktop"), file),
+            LocalOpen::Refuse
+        );
+        assert_eq!(
+            local_open(Path::new("/d/APP.DESKTOP"), file),
+            LocalOpen::Refuse
+        );
+        assert_eq!(local_open(Path::new("/d/sub"), folder), LocalOpen::Refuse);
+        assert_eq!(
+            local_open(Path::new("/d/gone.txt"), None),
+            LocalOpen::Refuse
+        );
     }
 
     // ---- the arrival mark ----

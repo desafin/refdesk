@@ -327,6 +327,7 @@ pub fn show_window(
     );
     if window_index == 0 {
         crate::overlays::pretranslate::show_confirm(ui.ctx(), state, queue);
+        crate::views::links::show_open_confirm(ui.ctx(), state, queue);
         help::show_about(ui.ctx(), state, queue);
     }
     let Some(window) = state.windows.get(window_index) else {

@@ -71,9 +71,12 @@ pub struct MdGeometry {
     pub em: f32,
     /// Left and right page margin.
     pub margin_x: f32,
-    /// Top and bottom page margin. Small, because pages are shown without gaps (MD-3) and the
-    /// two margins at a page break read as one blank band.
+    /// Top and bottom page margin: none. Pages are shown without gaps (MD-3), so page margins
+    /// would show as a blank band wherever a page ends, even in the middle of a code block.
     pub margin_y: f32,
+    /// Space above the first line and below the last line of the document (CSS `body`
+    /// padding), in place of page margins.
+    pub doc_pad_y: f32,
 }
 
 impl MdGeometry {
@@ -83,8 +86,10 @@ impl MdGeometry {
     pub const EM: f32 = 11.0;
     /// Left and right margin.
     pub const MARGIN_X: f32 = 40.0;
-    /// Top and bottom margin.
-    pub const MARGIN_Y: f32 = 12.0;
+    /// Top and bottom page margin.
+    pub const MARGIN_Y: f32 = 0.0;
+    /// Space above the start and below the end of the document.
+    pub const DOC_PAD_Y: f32 = 24.0;
 
     /// The geometry of a line length setting.
     pub fn new(line: MdLineLength) -> MdGeometry {
@@ -99,6 +104,7 @@ impl MdGeometry {
             em: MdGeometry::EM,
             margin_x: MdGeometry::MARGIN_X,
             margin_y: MdGeometry::MARGIN_Y,
+            doc_pad_y: MdGeometry::DOC_PAD_Y,
         }
     }
 
@@ -107,9 +113,10 @@ impl MdGeometry {
         (self.page_w - 2.0 * self.margin_x).max(1.0)
     }
 
-    /// Height of the text area of one page.
+    /// The tallest an image may be: the text area of one page less the document's own top and
+    /// bottom space, so that it fits on the first page too.
     pub fn content_h(&self) -> f32 {
-        (self.page_h - 2.0 * self.margin_y).max(1.0)
+        (self.page_h - 2.0 * (self.margin_y + self.doc_pad_y)).max(1.0)
     }
 }
 
@@ -372,7 +379,7 @@ impl Slugs {
 fn css(g: &MdGeometry) -> String {
     format!(
         r#"@page {{ margin: {my}pt {mx}pt; }}
-body {{ font-family: "Noto Sans CJK KR", "Noto Sans KR", "NanumGothic", sans-serif; line-height: 1.45; }}
+body {{ font-family: "Noto Sans CJK KR", "Noto Sans KR", "NanumGothic", sans-serif; line-height: 1.45; margin: 0; padding: {pad}pt 0; }}
 h1 {{ font-size: 1.9em; border-bottom: 1px solid #d0d7de; padding-bottom: 0.2em; margin: 0.4em 0 0.6em 0; }}
 h2 {{ font-size: 1.45em; border-bottom: 1px solid #d0d7de; padding-bottom: 0.15em; margin: 1.2em 0 0.5em 0; }}
 h3 {{ font-size: 1.2em; margin: 1.1em 0 0.4em 0; }}
@@ -395,6 +402,7 @@ a {{ color: #0969da; text-decoration: none; }}
 del {{ text-decoration: line-through; }}
 "#,
         my = fmt_pt(g.margin_y),
+        pad = fmt_pt(g.doc_pad_y),
         mx = fmt_pt(g.margin_x),
     )
 }
@@ -1026,7 +1034,8 @@ mod tests {
         assert!(html.contains("\"Noto Sans CJK KR\""));
         assert!(html.contains("\"Noto Sans Mono CJK KR\""));
         assert!(html.contains("white-space: pre-wrap"));
-        assert!(html.contains("@page { margin: 12pt 40pt; }"), "{html}");
+        assert!(html.contains("@page { margin: 0pt 40pt; }"), "{html}");
+        assert!(html.contains("margin: 0; padding: 24pt 0;"), "{html}");
     }
 
     #[test]

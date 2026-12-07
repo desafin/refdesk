@@ -1660,7 +1660,7 @@ pub fn show_body(
     );
 }
 
-/// What the explorer of a project without documents shows: a line, "Import PDFs…" and a hint
+/// What the explorer of a project without documents shows: a line, "Import Documents…" and a hint
 /// about pasting (PROJ-1). Right-clicking the space offers the folder menu.
 fn empty_project(
     ui: &mut Ui,

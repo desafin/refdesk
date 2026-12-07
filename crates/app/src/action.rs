@@ -45,8 +45,14 @@ pub enum Action {
         anchor: String,
     },
     /// Open a local file that is not a document with the desktop's default program (a link in
-    /// a Markdown document, MD-6). Executables and launchers are refused.
+    /// a Markdown document, MD-6). Executables and launchers are refused; anything else waits
+    /// for "Open" in a confirmation.
     OpenWithDefaultApp(PathBuf),
+    /// The answer of the confirmation of [`Action::OpenWithDefaultApp`]: "Open" or "Cancel".
+    ConfirmOpenWithDefaultApp {
+        /// "Open" was chosen.
+        open: bool,
+    },
     /// Ask for the file chooser.
     OpenFileDialog,
     /// Make this folder the workspace and show it in the explorer (WS-1).
@@ -436,6 +442,21 @@ fn set_scroll_speed(state: &mut AppState, speed: Option<f32>, ctx: &egui::Contex
     ctx.request_repaint();
 }
 
+/// Tells the user that a local file a link points to is not opened (an executable, a launcher,
+/// or a file that is not there).
+fn refuse_local_file(state: &mut AppState, path: &Path, ctx: &egui::Context) {
+    log::info!("not opening {} with another program", path.display());
+    let name = path.file_name().map_or_else(
+        || path.display().to_string(),
+        |n| n.to_string_lossy().into(),
+    );
+    dispatch(
+        state,
+        Action::ShowNotice(crate::i18n::tr("link.not_opened").replace("{name}", &name)),
+        ctx,
+    );
+}
+
 /// The open documents to lay out again after the Markdown line length became `line`: the
 /// Markdown documents laid out with another one. A document still opening is reloaded too (it
 /// may have read the old setting); a PDF never.
@@ -513,20 +534,23 @@ pub fn dispatch(state: &mut AppState, action: Action, ctx: &egui::Context) {
             ctx.request_repaint();
         }
         Action::OpenWithDefaultApp(path) => {
-            if crate::views::links::may_open_locally(&path) {
-                crate::views::help::open_path(state, &path, ctx);
-            } else {
-                log::info!("not opening {} with another program", path.display());
-                let name = path.file_name().map_or_else(
-                    || path.display().to_string(),
-                    |n| n.to_string_lossy().into(),
-                );
-                dispatch(
-                    state,
-                    Action::ShowNotice(crate::i18n::tr("link.not_opened").replace("{name}", &name)),
-                    ctx,
-                );
+            use crate::views::links::{LocalOpen, local_open_of};
+            match local_open_of(&path) {
+                LocalOpen::Confirm => state.open_confirm = Some(path),
+                LocalOpen::Refuse => refuse_local_file(state, &path, ctx),
             }
+            ctx.request_repaint();
+        }
+        Action::ConfirmOpenWithDefaultApp { open } => {
+            use crate::views::links::{LocalOpen, local_open_of};
+            if let Some(path) = state.open_confirm.take().filter(|_| open) {
+                // Checked again: the file may have changed while the question was open.
+                match local_open_of(&path) {
+                    LocalOpen::Confirm => crate::views::help::open_path(state, &path, ctx),
+                    LocalOpen::Refuse => refuse_local_file(state, &path, ctx),
+                }
+            }
+            ctx.request_repaint();
         }
         Action::OpenFileDialog => {
             state.file_dialog_requested = true;
@@ -1546,6 +1570,62 @@ mod markdown_tests {
         assert_eq!(pdf.ui.pending_anchor.as_deref(), Some("guide"));
     }
 
+    /// An opener that records what it was asked to open.
+    #[derive(Default)]
+    struct Recorder(std::sync::Mutex<Vec<PathBuf>>);
+
+    impl crate::panels::explorer::FolderOpener for Recorder {
+        fn open_folder(&self, dir: &Path, done: crate::panels::explorer::OpenDone) {
+            self.0.lock().expect("lock").push(dir.to_path_buf());
+            done(Ok(()));
+        }
+    }
+
+    #[test]
+    fn another_local_file_opens_only_after_the_confirmation() {
+        let dir = ScratchDir::new("md-confirm");
+        let file = dir.0.join("tool.jar");
+        std::fs::write(&file, "PK").expect("write");
+        let ctx = egui::Context::default();
+        let mut state = AppState::new();
+        let opener = Arc::new(Recorder::default());
+        state.help.opener = Arc::clone(&opener) as Arc<dyn crate::panels::explorer::FolderOpener>;
+        let opened = |o: &Recorder| o.0.lock().expect("lock").clone();
+
+        // Asked, nothing opened yet.
+        dispatch(&mut state, Action::OpenWithDefaultApp(file.clone()), &ctx);
+        assert_eq!(state.open_confirm.as_deref(), Some(file.as_path()));
+        assert!(opened(&opener).is_empty());
+        // "Cancel".
+        dispatch(
+            &mut state,
+            Action::ConfirmOpenWithDefaultApp { open: false },
+            &ctx,
+        );
+        assert_eq!(state.open_confirm, None);
+        assert!(opened(&opener).is_empty());
+        // Asked again, "Open".
+        dispatch(&mut state, Action::OpenWithDefaultApp(file.clone()), &ctx);
+        dispatch(
+            &mut state,
+            Action::ConfirmOpenWithDefaultApp { open: true },
+            &ctx,
+        );
+        assert_eq!(state.open_confirm, None);
+        assert_eq!(opened(&opener), vec![file.clone()]);
+        // A file that became executable while the question was open is refused after all.
+        use std::os::unix::fs::PermissionsExt;
+        dispatch(&mut state, Action::OpenWithDefaultApp(file.clone()), &ctx);
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        dispatch(
+            &mut state,
+            Action::ConfirmOpenWithDefaultApp { open: true },
+            &ctx,
+        );
+        assert_eq!(opened(&opener).len(), 1);
+        assert!(state.status_notice.is_some());
+    }
+
     #[test]
     fn an_executable_a_link_points_to_is_not_started() {
         use std::os::unix::fs::PermissionsExt;
@@ -1556,6 +1636,7 @@ mod markdown_tests {
         let ctx = egui::Context::default();
         let mut state = AppState::new();
         dispatch(&mut state, Action::OpenWithDefaultApp(script), &ctx);
+        assert_eq!(state.open_confirm, None, "not even asked");
         let notice = state.status_notice.expect("a notice");
         assert_eq!(
             notice.text,

@@ -125,7 +125,7 @@ fn opens_with_pages_outline_text_and_anchors() {
         .map(|i| i.target.expect("target").y)
         .collect();
     assert!(ys.windows(2).all(|w| w[0] < w[1]), "{ys:?}");
-    assert!(ys[1] > geometry.margin_y + 10.0, "{ys:?}");
+    assert!(ys[1] > geometry.doc_pad_y + 10.0, "{ys:?}");
 
     // Heading ids and where they are.
     let ids: Vec<&str> = info.anchors.keys().map(String::as_str).collect();
@@ -208,7 +208,8 @@ fn images_are_shown_at_their_size_even_at_the_end_of_the_first_page() {
     // 160x120 px = 120x90 pt: narrower than any line length's column.
     std::fs::write(dir.path().join("img/red.png"), png(160, 120, [255, 0, 0])).unwrap();
     let path = dir.path().join("pics.md");
-    for filler in 28usize..=36 {
+    let mut pages_seen = Vec::new();
+    for filler in 28usize..=40 {
         // Move the image down a little at a time so one run puts it across the page end.
         let mut text = String::from("# Images\n\n");
         for i in 0..filler {
@@ -235,12 +236,18 @@ fn images_are_shown_at_their_size_even_at_the_end_of_the_first_page() {
             }
         }
         let (page, (x0, y0, x1, y1)) = found.unwrap_or_else(|| panic!("no image ({filler})"));
+        pages_seen.push(page);
         let (w, h) = (x1 - x0 + 1, y1 - y0 + 1);
         assert!(
             (119..=121).contains(&w) && (89..=91).contains(&h),
             "filler {filler}: image on page {page} drawn {w}x{h} px, expected 120x90"
         );
     }
+    // The range moved the image from the first page to the second: one run crossed the end.
+    assert!(
+        pages_seen.contains(&0) && pages_seen.iter().any(|p| *p > 0),
+        "{pages_seen:?}"
+    );
 }
 
 #[test]

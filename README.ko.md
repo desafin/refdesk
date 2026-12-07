@@ -70,7 +70,7 @@ cd refdesk-<버전>
 | [찾기](docs/guide/ko/search.md) | 문서 안에서 찾기와 열린 모든 문서에서 찾기 |
 | [책갈피·마크·하이라이트](docs/guide/ko/marks.md) | PDF 밖에 남기는 자리와 메모 |
 | [버전 비교](docs/guide/ko/compare.md) | 두 판을 나란히, 변경 목록 |
-| [프로젝트](docs/guide/ko/projects.md) | PDF 모으기와 가져오기, 프로젝트 휴지통 |
+| [프로젝트](docs/guide/ko/projects.md) | 문서 모으기와 가져오기, 프로젝트 휴지통 |
 | [번역](docs/guide/ko/translation.md) | 번역 쓰기와 번역 엔진 설정 |
 | [단축키](docs/guide/ko/shortcuts.md) | 모든 단축키를 메뉴별로 |
 | [설정과 자료](docs/guide/ko/settings.md) | 설정 파일과 자료를 두는 곳 |

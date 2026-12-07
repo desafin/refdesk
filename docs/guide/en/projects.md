@@ -12,11 +12,11 @@ in the background (see [Translation](translation.md#background-translation)).
 2. Type a **Name**. The **Location** is filled in as `~/Documents/refdesk/<name>`; click
    **Browse…** to choose another folder.
 3. Click **Create**. The empty project opens: its name heads the explorer, and the explorer offers
-   **Import PDFs…**.
+   **Import Documents…**.
 
 <img src="../../images/new-project.png" width="600" alt="The New Project dialog with the Name and Location fields">
 
-If the folder already contains PDFs, the dialog says that they become the project's documents.
+If the folder already contains documents, the dialog says that they become the project's documents.
 
 ## Opening a project
 
@@ -28,14 +28,14 @@ If the folder already contains PDFs, the dialog says that they become the projec
 
 The project that was open when you quit opens again the next time.
 
-## Importing PDFs
+## Importing documents
 
 There are several ways; all of them copy in the background and show the progress in the status
 bar. When they finish, the files appear in the explorer.
 
-- **File ▸ Import PDFs…** (`Ctrl+Shift+I`), or the **Import PDFs** button in the explorer: select
-  one or more PDFs in the file chooser.
-- **File ▸ Import from Folder…**: pick a folder. A list of every PDF below it appears, all ticked.
+- **File ▸ Import Documents…** (`Ctrl+Shift+I`), or the **Import Documents** button in the
+  explorer: select one or more PDF or Markdown files in the file chooser.
+- **File ▸ Import from Folder…**: pick a folder. A list of every document below it appears, all ticked.
   Type in **Filter by path**, use **Select All** / **Select None**, decide whether to **Keep
   sub-folders**, and click **Import**. Files the project already has are marked **already there**.
 - Copy files in the file manager, then press `Ctrl+V` in refdesk (or **File ▸ Import from

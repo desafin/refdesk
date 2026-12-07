@@ -19,7 +19,8 @@ All notable changes to refdesk are listed here. The format follows
   not downloaded and show their description.
 - The outline comes from the headings and goes to the heading itself. Links to `#heading` stay in
   the document; links to another `.md` or `.pdf` open it in a tab (at `#heading` or `#page=N`);
-  other local files open with their default program (never files that can run).
+  other local files open with their default program after a confirmation (never files that can
+  run).
 - **View ▸ Markdown Line Length** (`markdown_line_length` in `config.toml`): narrow, normal or wide
   pages. Changing it lays open Markdown documents out again.
 - Importing a Markdown document into a project also copies the local images it shows from its

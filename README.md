@@ -76,7 +76,7 @@ The screenshots use fictional PDFs in [`assets/demo/`](assets/demo/). More in th
 | [Searching](docs/guide/en/search.md) | Find in a document and in all open documents |
 | [Bookmarks, marks and highlights](docs/guide/en/marks.md) | Places and notes kept outside the PDF |
 | [Comparing versions](docs/guide/en/compare.md) | Two versions side by side and the list of changes |
-| [Projects](docs/guide/en/projects.md) | Collecting and importing PDFs, the project trash |
+| [Projects](docs/guide/en/projects.md) | Collecting and importing documents, the project trash |
 | [Translation](docs/guide/en/translation.md) | Using translation and setting up a translation engine |
 | [Keyboard shortcuts](docs/guide/en/shortcuts.md) | Every shortcut, by menu |
 | [Settings and data](docs/guide/en/settings.md) | The settings file and where data is kept |

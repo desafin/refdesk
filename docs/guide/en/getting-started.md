@@ -43,18 +43,18 @@ When no document is open, refdesk shows the start screen.
 
 ## Opening files and folders
 
-To read a few PDFs:
+To read a few documents (PDF or Markdown):
 
 1. Choose **File ▸ Open File…** (`Ctrl+O`).
-2. Select one or more PDFs in the file chooser and confirm.
+2. Select one or more files in the file chooser and confirm.
 3. Each document opens in a tab. A document that is already open is not opened twice; refdesk goes
    to its tab.
 
-To work with a folder of PDFs:
+To work with a folder of documents:
 
 1. Choose **File ▸ Open Folder…** (`Ctrl+Shift+O`) and pick the folder.
-2. The **Explorer** on the left lists the folder's PDFs and sub-folders. Folders without PDFs are
-   hidden. Type in **Filter file names** to narrow the list.
+2. The **Explorer** on the left lists the folder's documents and sub-folders. Folders without
+   documents are hidden. Type in **Filter file names** to narrow the list.
 3. Click a file to open it in a *preview tab* (its title is in italics). The next file you click
    replaces it. Double-click a file, or double-click the tab title, to keep the tab.
 4. Right-click a file for more: **Open in Background Tab**, **Open in Split Beside**,

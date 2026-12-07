@@ -24,7 +24,7 @@ The tables below are generated from the program's command table; a test keeps th
 |---|---|
 | Open File… | `Ctrl+O` |
 | Open Folder… | `Ctrl+Shift+O` |
-| Import PDFs… | `Ctrl+Shift+I` |
+| Import Documents… | `Ctrl+Shift+I` |
 | Close Tab | `Ctrl+W` |
 | Quit | `Ctrl+Q` |
 
