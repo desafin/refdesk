@@ -6,6 +6,27 @@ All notable changes to refdesk are listed here. The format follows
 
 ## [Unreleased]
 
+### Markdown
+
+- Markdown files (`.md`, `.markdown`) open for reading wherever a PDF opens: the file chooser, the
+  command line (with `#page=N`), the file manager (`text/markdown`), the explorer, quick open,
+  recent documents and projects. MuPDF lays them out into pages of a fixed width, shown without
+  gaps as one sheet, so search, links, the outline, bookmarks, marks, highlights, translation,
+  comparison and captures work on them as on a PDF.
+- Supported: CommonMark with tables, task lists, strikethrough, footnotes, autolinks and heading
+  ids (`{#id}`); front matter is hidden and `<script>` dropped. Local PNG, JPEG, GIF and SVG images
+  are shown (also from HTML `<img>` with `width`/`height`), shrunk to the page; internet images are
+  not downloaded and show their description.
+- The outline comes from the headings and goes to the heading itself. Links to `#heading` stay in
+  the document; links to another `.md` or `.pdf` open it in a tab (at `#heading` or `#page=N`);
+  other local files open with their default program (never files that can run).
+- **View ▸ Markdown Line Length** (`markdown_line_length` in `config.toml`): narrow, normal or wide
+  pages. Changing it lays open Markdown documents out again.
+- Importing a Markdown document into a project also copies the local images it shows from its
+  folder, at the same relative place; the summary counts images outside the folder.
+- Characters missing from a document's fonts (Korean, symbols) are now taken from the system's fonts
+  instead of showing as boxes, in PDFs too.
+
 ## [0.3.0] - 2026-12-02
 
 ### Help

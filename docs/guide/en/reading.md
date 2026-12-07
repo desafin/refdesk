@@ -104,3 +104,27 @@ Right-click a tab for the same commands: **Close Other Tabs**, **Keep Tab Open**
 4. **Edit ▸ Capture Area** (`Ctrl+Shift+C`), then drag over part of a page: that area is copied to
    the clipboard as a sharp image. Click **Save** in the message at the bottom of the view to also
    save it as a PNG file in `~/Pictures/refdesk/`. **Capture Current Page** captures the whole page.
+
+## Markdown documents
+
+refdesk also opens Markdown files (`.md`, `.markdown`) for reading — from **File ▸ Open…**, the
+explorer, the command line, the file manager and everywhere else a PDF opens. It does not edit
+them.
+
+1. The text is laid out into pages of a fixed width and shown as one continuous sheet, without
+   gaps between the pages. Zoom changes the size of the text; the lines do not re-flow to the
+   window.
+2. Headings make the outline (**Contents**), and clicking an entry goes to the heading itself.
+   Links to `#a-heading` go to that heading; links to another `.md` or `.pdf` open it in a tab (at
+   `#a-heading` or `#page=N` when the link says so); links to other local files open with their
+   default program, and web links in your browser.
+3. Tables, task lists, footnotes and strikethrough are shown. Local PNG, JPEG, GIF and SVG images
+   are shown, also from HTML `<img>` tags with their `width`; images from the internet are not
+   downloaded, their description is shown instead. Formulas and diagrams appear as their source
+   text, and front matter at the top of the file is hidden.
+4. Everything else works as for a PDF: search, selection and copying, bookmarks, marks and
+   highlights, translation, comparison, captures, thumbnails and dark pages. When the file changes
+   on disk, the document is read again.
+5. **View ▸ Markdown Line Length ▸** chooses **Narrow**, **Normal** (the default) or **Wide**
+   pages. Open Markdown documents are laid out again at once, so highlights and marks made at
+   another line length may no longer sit on the same words.

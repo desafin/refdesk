@@ -4,8 +4,8 @@
 
 ## What the menus remember
 
-Choices made in the menus — **View ▸ Theme**, **Page Colors**, **Scroll Speed**, **Translation
-Mode**, **Translation Model** — are saved at once and win over the settings file. To go back to the
+Choices made in the menus — **View ▸ Theme**, **Page Colors**, **Scroll Speed**, **Markdown Line
+Length**, **Translation Mode**, **Translation Model** — are saved at once and win over the settings file. To go back to the
 settings file's value, use **Reset to Default** in **Scroll Speed** or **Use the Model of the
 Settings File** in **Translation Model**.
 
@@ -23,6 +23,7 @@ restore_session = true     # reopen the last windows and tabs on start
 default_zoom = "fit-width" # "fit-width", "fit-page" or a percentage such as 125
 scroll_speed = 2.5         # 0.25 to 10
 texture_cache_mb = 2048    # memory for rendered pages, in MiB
+markdown_line_length = "normal" # "narrow", "normal" or "wide" pages for Markdown documents
 
 [capture]
 scale = 2.0                # captures are rendered at this many times the screen scale

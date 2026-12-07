@@ -43,7 +43,10 @@ bar. When they finish, the files appear in the explorer.
 - Right-click a folder in the explorer and choose **Import Here…** or **Import a Folder Here…** to
   import into that folder.
 
-A file whose content is already in the project is skipped, and the summary says so. If a different
+Markdown documents can be imported too. A Markdown document brings the local images it shows that
+are in its folder (or below it), at the same place next to its copy; images outside its folder are
+not copied, and the summary says how many. A file whose content is already in the project is
+skipped, and the summary says so. If a different
 file has the same name, refdesk asks: **Replace**, **Keep Both** or **Skip**; tick **Apply to the
 remaining clashes** to answer once for all. Click **Details** in the summary for the full list.
 

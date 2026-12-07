@@ -55,8 +55,9 @@ font-kit  = { version = "0.14", features = ["source-fontconfig-dlopen"] }
 번역(WP-80): `ureq` 3.x — 로컬 Ollama 에 붙는 블로킹 HTTP 클라이언트. TLS 기능은 켜지 않는다(로컬 `http://` 전용).
 
 Markdown(WP-98, §4.17): `mupdf` 에 기능 `html`, `svg` 를 더한다(MuPDF 의 HTML 엔진과 SVG 그림 — 둘 다 MuPDF 소스에
-들어 있어 시스템 패키지가 늘지 않는다). `pulldown-cmark` 0.13(`default-features = false, features = ["html"]`),
-`imagesize`(그림 파일의 가로·세로만 읽는다), `base64`.
+들어 있어 시스템 패키지가 늘지 않는다. `html` 은 MuPDF 에 HarfBuzz 와 Gumbo 를 함께 컴파일해 넣으므로 고지에 둘이 더해진다).
+`pulldown-cmark` 0.13(`default-features = false, features = ["html"]`), `imagesize` 0.15(그림 파일의 가로·세로만 읽는다.
+기능은 `png`, `jpeg`, `gif` 만), `base64`(의존성 트리에 이미 있던 0.23).
 
 새 의존성을 더할 때는 WP 보고에 이유를 적는다. C 라이브러리나 시스템 패키지를 요구하는 크레이트는 더하지 않는다.
 
@@ -615,6 +616,7 @@ impl TranslationCache { pub fn get(&mut self, identity: &str, req: &TranslateReq
 쪽·텍스트·링크·목차. 확인용 시험 구현과 견본: `spikes/markdown/`(2026-12-07, MuPDF 1.27.2).
 
 - **변환(`crates/core/src/markdown.rs`)**: `to_html(source, base_dir, &MdGeometry) -> String`. 파일을 읽는 것은 그림뿐이다.
+  `convert(..) -> Converted { html, anchors }` 는 제목 id 목록도 함께 준다(backend 가 그 id 의 자리를 구한다, 아래 "링크").
   - pulldown-cmark 옵션: 표, 각주, 취소선, 체크박스, 제목 속성, YAML 머리말(머리말 내용은 버린다).
   - 제목마다 GitHub 식 id(소문자, 글자·숫자·`-`·`_` 만, 빈칸은 `-`, 한글 유지, 겹치면 `-1`, `-2`)를 붙인다. MuPDF 가 이 id 로
     `#…` 링크와 목차의 목적지를 만든다.
@@ -633,7 +635,8 @@ impl TranslationCache { pub fn get(&mut self, identity: &str, req: &TranslateReq
     넘으면 통째로 다음 쪽으로 간다. 그림은 한 줄에 하나씩 블록으로 보인다(글 사이의 작은 그림도).
   - 인터넷 그림(`scheme://`)·없는 파일·읽지 못하는 파일은 `[대체 글]`(없으면 파일 이름)로 보인다. 그림 하나는 32MB 까지.
 - **쪽 크기(`MdGeometry`)**: 한 줄 길이 설정(MD-8) 셋 — 좁게/보통/넓게 = 쪽 폭 480 / 595 / 760pt, 높이는 폭 × 1.4142,
-  `em` 11pt. 쪽 여백은 좌우 40pt, 위아래는 이어 보기에서 틈이 작게 보이도록 작게(값은 화면으로 확인해 정한다).
+  `em` 11pt. 쪽 여백은 좌우 40pt, 위아래 12pt(이어 보기에서 쪽 경계의 빈 띠가 두 여백과 마지막 줄 아래 남은 자리의 합이라
+  작게 둔다. 18pt 에서는 코드 블록 안의 쪽 경계가 거슬렸다 — 2026-12-07 화면 확인).
   설정은 프로세스 하나에 하나다(`engine` 의 전역 값). 문서를 여는 곳이 여럿(뷰, 찾기, 비교, 미리 번역)이어도 같은
   배치를 써야 쪽 좌표가 맞기 때문이다. 바꾸면 app 이 열린 Markdown 문서를 모두 `reload` 한다.
 - **글꼴(backend)**: mupdf 0.8 의 Linux 시스템 글꼴 로더는 "이 글자가 있는 글꼴"(fallback) 요청에 답하지 않아, 없는
@@ -643,8 +646,19 @@ impl TranslationCache { pub fn get(&mut self, identity: &str, req: &TranslateReq
   `font-family` 목록으로 처리하고 fallback 은 목록의 글꼴에 없는 글자(기호 등)만 맡는다. PDF 의 빠진 글자도 이 로더로 채워진다.
 - **링크**: MuPDF 는 `#id` 를 그 쪽의 목적지로 풀어 준다. 상대 경로 URI(`other.md#x`, `a.pdf#page=3`)는 app 이 문서 폴더
   기준으로 풀어 연다(MD-6).
+  - MuPDF 가 주는 제목의 목적지는 그 줄의 위끝보다 몇 pt 아래라, 그대로 가면 제목 윗부분이 뷰 위로 잘린다. backend 는
+    Markdown 문서의 목적지(목차, `#id` 링크, 아래 anchors)를 그 자리의 글줄 위끝보다 4pt 위로 옮긴다(MD-5).
+  - `DocumentInfo` 에 `kind`(`Pdf`/`Markdown`), `line_length`(Markdown 이면 배치에 쓴 한 줄 길이), `anchors`(제목 id →
+    `Location`)를 둔다. 다른 문서의 제목으로 가는 링크(`other.md#usage`)는 `LinkTarget::OtherDocument` 의 `fragment` 로
+    오고, app 은 그 문서를 연 뒤(`Action::OpenAtAnchor`) 탭에 기다리는 id 를 두었다가 문서가 열리면 `anchors` 에서 찾아 간다.
+  - `page=` 같은 PDF 여는 인자가 아닌 조각만 `fragment` 가 된다. `.pdf`·`.md`·`.markdown` 이 아닌 로컬 파일은 기본 프로그램
+    (`xdg-open`)으로 연다. 실행 권한이 있는 파일과 `.desktop` 은 열지 않는다(문서가 프로그램을 실행시킬 수 없게).
 - **프로젝트 가져오기(MD-9)**: Markdown 이 가리키는 로컬 그림 목록을 `markdown::local_images(source, base_dir)` 로 얻어,
-  문서 폴더 안에 있는 것을 같은 상대 위치로 함께 복사한다.
+  문서 폴더 안에 있는 것을 같은 상대 위치로 함께 복사한다. 그림은 문서 바로 뒤에 복사 항목으로 붙는다. 문서가 그 경로를
+  가리키므로 "프로젝트에 같은 내용이 있음" 판정은 하지 않고, 대상 경로에 같은 내용이 이미 있을 때만 "이미 있음"이다.
+  폴더 밖의 그림은 `ImportSnapshot::images_outside` 로 센다.
+- **설정(MD-8)**: `config.toml` 의 `markdown_line_length`(`narrow`/`normal`/`wide`), 메뉴(**보기 ▸ Markdown 한 줄 길이**)에서
+  고른 값은 `prefs.json` 에 남고 설정 파일보다 우선한다. app 은 문서를 하나라도 열기 전에(세션 복원 전) 엔진의 전역 값을 맞춘다.
 - 미리 번역 저장소의 키에 Markdown 문서는 한 줄 길이 설정을 더한다(쪽마다 저장하므로 배치가 바뀌면 다른 문서다).
 - 알려진 한계: MuPDF 의 SVG 는 `text-anchor` 를 따르지 않아 가운데 맞춘 글이 오른쪽으로 밀린다. `<details>` 는 펼친 채로,
   표의 칸 폭은 MuPDF 가 정한다.
