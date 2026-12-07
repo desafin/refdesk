@@ -84,6 +84,7 @@ fn start_prefs(state: &mut AppState, ctx: &egui::Context) {
     crate::panels::search_history::load_into(state);
     crate::panels::marks::load_into(state);
     apply_scroll_speed(state, ctx);
+    refdesk_core::set_markdown_line_length(state.markdown_line_length());
     crate::overlays::translate::start(state, ctx);
     crate::overlays::pretranslate::start(state, ctx);
     theme::apply_theme_setting(state, ctx);
@@ -217,6 +218,10 @@ fn bring_to_front(ctx: &egui::Context) {
     ));
 }
 
+/// The file name extensions the file choosers offer: PDF and Markdown (MD-1). The portal
+/// matches them case by case, so the usual spellings are listed.
+pub const DOCUMENT_EXTENSIONS: &[&str] = &["pdf", "PDF", "md", "MD", "markdown", "MARKDOWN"];
+
 /// Opens the file chooser on its own thread so the UI never waits for it (rule R-1). The result
 /// arrives on the returned channel; the thread then asks for a new frame.
 fn spawn_file_dialog(ctx: &egui::Context) -> Receiver<Vec<PathBuf>> {
@@ -227,7 +232,7 @@ fn spawn_file_dialog(ctx: &egui::Context) -> Receiver<Vec<PathBuf>> {
         .spawn(move || {
             let picked = rfd::FileDialog::new()
                 .set_title(tr("dialog.title"))
-                .add_filter(tr("dialog.filter"), &["pdf", "PDF"])
+                .add_filter(tr("dialog.filter"), DOCUMENT_EXTENSIONS)
                 .pick_files()
                 .unwrap_or_default();
             // The receiver is gone only when the app is shutting down.
@@ -303,6 +308,34 @@ fn poll_folder_dialog(dialog: &mut Option<Receiver<Option<PathBuf>>>, actions: &
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_file_filter_offers_every_document_kind() {
+        use refdesk_core::DocKind;
+        use std::ffi::OsStr;
+        for ext in super::DOCUMENT_EXTENSIONS {
+            let name = format!("a.{ext}");
+            assert!(DocKind::from_name(OsStr::new(&name)).is_some(), "{ext}");
+        }
+        for (name, kind) in [
+            ("a.pdf", DocKind::Pdf),
+            ("a.md", DocKind::Markdown),
+            ("a.markdown", DocKind::Markdown),
+        ] {
+            assert_eq!(DocKind::from_name(OsStr::new(name)), Some(kind));
+            let ext = name.split('.').next_back().unwrap_or_default();
+            assert!(super::DOCUMENT_EXTENSIONS.contains(&ext));
+            let upper = ext.to_ascii_uppercase();
+            assert!(super::DOCUMENT_EXTENSIONS.contains(&upper.as_str()));
+        }
+        assert!(
+            crate::i18n::TABLE
+                .iter()
+                .any(|(k, ko, en)| *k == "dialog.filter"
+                    && ko.contains("Markdown")
+                    && en.contains("Markdown"))
+        );
+    }
+
     use super::*;
 
     /// Draws every widget of every window for a few frames without a window; nothing may panic

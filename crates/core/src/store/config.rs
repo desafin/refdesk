@@ -10,6 +10,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use super::atomic::{Loaded, atomic_write, load_with};
 use super::prefs::{DEFAULT_SCROLL_SPEED, MAX_SCROLL_SPEED, MIN_SCROLL_SPEED};
 use super::{FORMAT_VERSION, warn_if_newer};
+use crate::markdown::MdLineLength;
 use crate::model::ZoomMode;
 use crate::store::paths::Paths;
 
@@ -497,6 +498,9 @@ pub struct Config {
     /// notch). A value picked in the app's menu (`prefs.json`) wins over this one.
     #[serde(serialize_with = "serialize_scroll_speed")]
     pub scroll_speed: f32,
+    /// How wide Markdown documents are laid out: `narrow`, `normal` or `wide` (MD-8). A value
+    /// picked in the app's menu (`prefs.json`) wins over this one.
+    pub markdown_line_length: MdLineLength,
     /// `[capture]` table.
     pub capture: CaptureConfig,
     /// `[translate]` table.
@@ -515,6 +519,7 @@ impl Default for Config {
             default_zoom: DefaultZoom::default(),
             texture_cache_mb: 2048,
             scroll_speed: DEFAULT_SCROLL_SPEED,
+            markdown_line_length: MdLineLength::default(),
             capture: CaptureConfig::default(),
             translate: TranslateConfig::default(),
             keys: BTreeMap::new(),
@@ -573,6 +578,12 @@ impl Config {
             default_zoom: take(table, "default_zoom", d.default_zoom, notes),
             texture_cache_mb: take(table, "texture_cache_mb", d.texture_cache_mb, notes),
             scroll_speed: scroll_speed_from(table, notes),
+            markdown_line_length: take(
+                table,
+                "markdown_line_length",
+                d.markdown_line_length,
+                notes,
+            ),
             capture: d.capture,
             translate: d.translate,
             keys: BTreeMap::new(),

@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use refdesk_core::link::hit_test;
 use refdesk_core::nav::dest::resolve;
-use refdesk_core::{Link, LinkTarget, Location, Outline, PageLayout, Point, Rect, Size};
+use refdesk_core::{DocKind, Link, LinkTarget, Location, Outline, PageLayout, Point, Rect, Size};
 
 use crate::action::OpenHow;
 use crate::i18n::tr;
@@ -182,7 +182,7 @@ pub fn describe(
             }
         }
         LinkTarget::External(url) => LinkInfo::Url(url.clone()),
-        LinkTarget::OtherDocument { path, dest } => LinkInfo::File {
+        LinkTarget::OtherDocument { path, dest, .. } => LinkInfo::File {
             name: path
                 .file_name()
                 .map(|n| n.to_string_lossy().into_owned())
@@ -226,13 +226,18 @@ pub enum LinkAction {
     },
     /// Open an address with the default program.
     OpenUrl(String),
-    /// Open another document as a tab, at a page (zero-based) when the link names one.
+    /// Open another document as a tab, at a page (zero-based) or a heading when the link names
+    /// one.
     OpenFile {
         /// The file.
         path: PathBuf,
         /// The page.
         page: Option<u32>,
+        /// The heading id (`other.md#usage`, MD-6).
+        anchor: Option<String>,
     },
+    /// Open a local file that is not a document with the default program (MD-6).
+    OpenLocal(PathBuf),
     /// An address that is not opened; the status bar shows it while the pointer is on the link.
     Blocked(String),
 }
@@ -260,6 +265,18 @@ pub fn is_openable(url: &str) -> bool {
         .any(|allowed| scheme.eq_ignore_ascii_case(allowed))
 }
 
+/// Whether a local file a link points to may be handed to the default program (MD-6): an
+/// existing regular file that is not executable and not a desktop launcher. Opening those
+/// "with the default program" would run them, which a document must not be able to do.
+pub fn may_open_locally(path: &std::path::Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    let launcher = path
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("desktop"));
+    !launcher
+        && std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 == 0)
+}
+
 /// What a click with `button` and `mods` on a link to `target` does. `page_sizes` are the pages
 /// of the document the link is in. The zoom a destination asks for is ignored (LINK-1).
 pub fn follow(
@@ -281,10 +298,22 @@ pub fn follow(
         }
         LinkTarget::External(url) if is_openable(url) => LinkAction::OpenUrl(url.trim().to_owned()),
         LinkTarget::External(url) => LinkAction::Blocked(url.clone()),
-        LinkTarget::OtherDocument { path, dest } => LinkAction::OpenFile {
-            path: path.clone(),
-            page: dest.map(|d| d.page),
-        },
+        LinkTarget::OtherDocument {
+            path,
+            dest,
+            fragment,
+        } => {
+            let is_document = path.file_name().and_then(DocKind::from_name).is_some();
+            if is_document {
+                LinkAction::OpenFile {
+                    path: path.clone(),
+                    page: dest.map(|d| d.page),
+                    anchor: fragment.clone(),
+                }
+            } else {
+                LinkAction::OpenLocal(path.clone())
+            }
+        }
     }
 }
 
@@ -778,6 +807,7 @@ mod tests {
                 page: 4,
                 kind: DestKind::Fit,
             }),
+            fragment: None,
         };
         let info = describe(&other, &sizes(1), &[], &Outline::new());
         assert_eq!(
@@ -796,6 +826,7 @@ mod tests {
         let no_page = LinkTarget::OtherDocument {
             path: PathBuf::from("/docs/spec/sws_os.pdf"),
             dest: None,
+            fragment: None,
         };
         assert_eq!(
             describe(&no_page, &sizes(1), &[], &Outline::new()).text(),
@@ -946,6 +977,7 @@ mod tests {
                 page: 6,
                 kind: DestKind::Fit,
             }),
+            fragment: None,
         };
         for (button, mods) in [
             (ClickButton::Primary, NONE),
@@ -956,7 +988,8 @@ mod tests {
                 follow(&target, button, mods, &sizes(1)),
                 LinkAction::OpenFile {
                     path: Path::new("/docs/other.pdf").to_path_buf(),
-                    page: Some(6)
+                    page: Some(6),
+                    anchor: None,
                 }
             );
         }
@@ -964,7 +997,8 @@ mod tests {
             follow(
                 &LinkTarget::OtherDocument {
                     path: PathBuf::from("/docs/other.pdf"),
-                    dest: None
+                    dest: None,
+                    fragment: None,
                 },
                 ClickButton::Primary,
                 NONE,
@@ -972,9 +1006,68 @@ mod tests {
             ),
             LinkAction::OpenFile {
                 path: PathBuf::from("/docs/other.pdf"),
-                page: None
+                page: None,
+                anchor: None,
             }
         );
+    }
+
+    #[test]
+    fn a_markdown_link_opens_documents_as_tabs_and_other_files_with_their_program() {
+        let other = |path: &str, fragment: Option<&str>| LinkTarget::OtherDocument {
+            path: PathBuf::from(path),
+            dest: None,
+            fragment: fragment.map(str::to_string),
+        };
+        assert_eq!(
+            follow(
+                &other("/docs/guide/keys.md", Some("설치")),
+                ClickButton::Primary,
+                NONE,
+                &sizes(1)
+            ),
+            LinkAction::OpenFile {
+                path: PathBuf::from("/docs/guide/keys.md"),
+                page: None,
+                anchor: Some("설치".into()),
+            }
+        );
+        assert!(matches!(
+            follow(
+                &other("/docs/NOTES.Markdown", None),
+                ClickButton::Primary,
+                NONE,
+                &sizes(1)
+            ),
+            LinkAction::OpenFile { anchor: None, .. }
+        ));
+        for path in ["/docs/diagram.drawio", "/docs/LICENSE", "/docs/run.sh"] {
+            assert_eq!(
+                follow(&other(path, None), ClickButton::Primary, NONE, &sizes(1)),
+                LinkAction::OpenLocal(PathBuf::from(path)),
+                "{path}"
+            );
+        }
+    }
+
+    #[test]
+    fn only_plain_local_files_go_to_the_default_program() {
+        let dir = std::env::temp_dir().join(format!("refdesk-links-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let plain = dir.join("notes.txt");
+        std::fs::write(&plain, "x").expect("write");
+        let script = dir.join("run.sh");
+        std::fs::write(&script, "#!/bin/sh\n").expect("write");
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        let launcher = dir.join("app.desktop");
+        std::fs::write(&launcher, "[Desktop Entry]").expect("write");
+        assert!(may_open_locally(&plain));
+        assert!(!may_open_locally(&script));
+        assert!(!may_open_locally(&launcher));
+        assert!(!may_open_locally(&dir.join("missing.txt")));
+        assert!(!may_open_locally(&dir));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     // ---- the arrival mark ----

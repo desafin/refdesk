@@ -501,6 +501,11 @@ impl AppState {
         refdesk_core::effective_scroll_speed(&self.prefs, &self.config)
     }
 
+    /// The Markdown line length in effect (MD-8): the menu's choice, else `config.toml`'s.
+    pub fn markdown_line_length(&self) -> refdesk_core::MdLineLength {
+        refdesk_core::effective_markdown_line_length(&self.prefs, &self.config)
+    }
+
     /// Issues a window id that was never used before, even by a window that is closed now.
     pub fn new_window_id(&mut self) -> WindowId {
         let id = WindowId(self.next_window);

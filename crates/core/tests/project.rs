@@ -797,6 +797,121 @@ fn a_survey_lists_the_pdfs_with_sizes_and_finds_what_the_project_has() {
     });
 }
 
+#[test]
+fn a_markdown_document_brings_the_images_in_its_folder() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = new_project(dir.path());
+    let src = dir.path().join("notes");
+    write(&src.join("img/a.png"), b"png a");
+    write(&src.join("img/deep/b.svg"), b"<svg/>");
+    write(&src.join("unused.png"), b"never shown");
+    write(&dir.path().join("shared/far.png"), b"outside");
+    write(
+        &src.join("guide.md"),
+        b"# Guide\n\n![a](img/a.png) ![again](img/a.png)\n\n<img src=\"img/deep/b.svg\">\n\n\
+          ![far](../shared/far.png) ![net](https://example.com/x.png) ![gone](missing.png)\n",
+    );
+    let snap = run_import(&root, vec![src.join("guide.md")], "docs", ASK);
+    assert_eq!(snap.state, ImportState::Done);
+    assert_eq!(snap.total, 3);
+    assert_eq!(snap.images_outside, 1);
+    assert_eq!(
+        outcomes(&snap),
+        vec![
+            ("docs/guide.md".to_string(), ImportOutcome::Imported),
+            ("docs/img/a.png".to_string(), ImportOutcome::Imported),
+            ("docs/img/deep/b.svg".to_string(), ImportOutcome::Imported),
+        ]
+    );
+    assert_eq!(
+        files_below(&root.join("docs")),
+        vec![
+            "guide.md".to_string(),
+            "img/a.png".to_string(),
+            "img/deep/b.svg".to_string()
+        ]
+    );
+    assert_eq!(fs::read(root.join("docs/img/a.png")).unwrap(), b"png a");
+
+    // Again: everything is there already; an image is not "there" just because the project
+    // has its content somewhere else.
+    write(&root.join("elsewhere/copy.png"), b"png a");
+    fs::remove_file(root.join("docs/img/a.png")).unwrap();
+    let snap = run_import(&root, vec![src.join("guide.md")], "docs", ASK);
+    let got = outcomes(&snap);
+    assert!(
+        matches!(got[0].1, ImportOutcome::AlreadyThere { .. }),
+        "{got:?}"
+    );
+    assert_eq!(
+        got[1],
+        ("docs/img/a.png".to_string(), ImportOutcome::Imported)
+    );
+    assert_eq!(
+        got[2],
+        (
+            "docs/img/deep/b.svg".to_string(),
+            ImportOutcome::AlreadyThere {
+                existing: PathBuf::from("docs/img/deep/b.svg")
+            }
+        )
+    );
+}
+
+#[test]
+fn a_folder_import_takes_markdown_and_the_images_it_shows() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = new_project(dir.path());
+    let src = dir.path().join("Docs");
+    write(&src.join("a.pdf"), b"a");
+    write(&src.join("README.MD"), b"![s](shots/s.png)\n");
+    write(
+        &src.join("sub/b.markdown"),
+        b"![s](../shots/s.png) ![t](t.png)\n",
+    );
+    write(&src.join("sub/t.png"), b"t");
+    write(&src.join("shots/s.png"), b"s");
+    write(&src.join("shots/unused.png"), b"u");
+    let snap = run_import(&root, vec![src.clone()], "", ASK);
+    assert_eq!(snap.state, ImportState::Done);
+    // `../shots/s.png` is outside `sub/`, the folder of b.markdown.
+    assert_eq!(snap.images_outside, 1);
+    assert_eq!(
+        files_below(&root.join("Docs")),
+        vec![
+            "README.MD".to_string(),
+            "a.pdf".to_string(),
+            "shots/s.png".to_string(),
+            "sub/b.markdown".to_string(),
+            "sub/t.png".to_string(),
+        ]
+    );
+    // The images the documents do not show are counted as left out.
+    assert_eq!(snap.not_pdf, 3);
+}
+
+#[test]
+fn a_survey_lists_markdown_documents_too() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = new_project(dir.path());
+    let src = dir.path().join("src");
+    write(&src.join("a.pdf"), b"a");
+    write(&src.join("b.md"), b"# b");
+    write(&src.join("c.txt"), b"c");
+    let (notifier, rx) = wake();
+    let survey = SourceSurvey::start(root, src, notifier);
+    wait_for(&rx, "the survey", || {
+        survey.snapshot().state == SurveyState::Done
+    });
+    let names: Vec<String> = survey
+        .snapshot()
+        .files
+        .iter()
+        .map(|f| f.rel.to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(names, vec!["a.pdf".to_string(), "b.md".to_string()]);
+}
+
 // ---------------------------------------------------------------------------------------------
 // The trash and the file operations
 

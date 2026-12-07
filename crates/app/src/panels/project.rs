@@ -21,7 +21,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use egui::{Align, Layout, RichText, Ui, UiBuilder, WidgetInfo};
-use refdesk_core::project::{self as core_project, TrashEntry, folder_name, is_pdf_name};
+use refdesk_core::project::{self as core_project, TrashEntry, folder_name, is_document_name};
 use refdesk_core::workspace::scan;
 use refdesk_core::{
     ConflictChoice, ConflictPolicy, ImportItem, ImportJob, ImportOutcome, ImportSnapshot,
@@ -124,7 +124,7 @@ impl Chooser for RfdChooser {
     fn pick_pdfs(&self, title: &str, start: Option<&Path>) -> Vec<PathBuf> {
         let mut dialog = rfd::FileDialog::new()
             .set_title(title)
-            .add_filter(tr("dialog.filter"), &["pdf", "PDF"]);
+            .add_filter(tr("dialog.filter"), crate::app::DOCUMENT_EXTENSIONS);
         if let Some(dir) = start.filter(|d| d.is_dir()) {
             dialog = dialog.set_directory(dir);
         }
@@ -935,6 +935,8 @@ pub struct ImportCounts {
     pub skipped: usize,
     /// Could not be copied.
     pub failed: usize,
+    /// Images of Markdown documents outside the document's folder, not copied (MD-9).
+    pub images_outside: usize,
 }
 
 impl ImportCounts {
@@ -942,6 +944,7 @@ impl ImportCounts {
     pub fn of(snap: &ImportSnapshot) -> ImportCounts {
         let mut c = ImportCounts {
             skipped: snap.not_pdf,
+            images_outside: snap.images_outside,
             ..ImportCounts::default()
         };
         for r in &snap.results {
@@ -957,7 +960,7 @@ impl ImportCounts {
 
     /// Whether "Details" has something to show.
     pub fn has_details(&self) -> bool {
-        self.skipped + self.failed > 0
+        self.skipped + self.failed + self.images_outside > 0
     }
 }
 
@@ -1009,6 +1012,11 @@ pub fn detail_lines(snap: &ImportSnapshot) -> Vec<String> {
     }
     if snap.not_pdf > 0 {
         out.push(tr("project.detail.not_pdf_count").replace("{n}", &snap.not_pdf.to_string()));
+    }
+    if snap.images_outside > 0 {
+        out.push(
+            tr("project.detail.images_outside").replace("{n}", &snap.images_outside.to_string()),
+        );
     }
     out
 }
@@ -1209,7 +1217,7 @@ fn open_without_project(state: &mut AppState, sources: Vec<PathBuf>, ctx: &egui:
     let (dirs, files): (Vec<PathBuf>, Vec<PathBuf>) = sources.into_iter().partition(|p| p.is_dir());
     let pdfs: Vec<OpenTarget> = files
         .into_iter()
-        .filter(|p| p.file_name().is_some_and(is_pdf_name))
+        .filter(|p| p.file_name().is_some_and(is_document_name))
         .map(|path| OpenTarget { path, page: None })
         .collect();
     if let [dir] = dirs.as_slice() {
@@ -2665,6 +2673,14 @@ mod tests {
         let clean = snap(vec![O::Imported; 9], 0, ImportState::Done);
         assert_eq!(summary_text(&clean), n("project.import.done", 9));
         assert!(!ImportCounts::of(&clean).has_details());
+        // Images a Markdown document shows from outside its folder are named in the details.
+        let mut outside = clean.clone();
+        outside.images_outside = 2;
+        assert!(ImportCounts::of(&outside).has_details());
+        assert_eq!(
+            detail_lines(&outside),
+            vec![n("project.detail.images_outside", 2)]
+        );
         let only_dupes = snap(
             vec![O::AlreadyThere {
                 existing: PathBuf::from("x.pdf"),

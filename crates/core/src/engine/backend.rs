@@ -5,21 +5,24 @@
 //! it returns is plain data in page space (§3): MuPDF coordinates minus the page's bounds origin.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::Once;
 
 use mupdf::pdf::PdfDocument;
 use mupdf::{
-    Colorspace, DestinationKind, Document, Matrix, MetadataName, Page, TextPageFlags,
-    text_page::TextBlockType,
+    Colorspace, DestinationKind, Document, Font, FontHints, FontLoader, Matrix, MetadataName, Page,
+    TextPageFlags, text_page::TextBlockType,
 };
 
 use super::uri;
-use super::{DocumentInfo, EngineError, RenderedImage};
+use super::{DocKind, DocumentInfo, EngineError, RenderedImage};
 use crate::geom::{Point, Quad, Rect, Size};
 use crate::link::{self, Link, LinkTarget, RawLink};
+use crate::markdown::{self, MdGeometry, MdLineLength};
+use crate::model::Location;
 use crate::nav::dest::{self, DestKind, Destination};
 use crate::outline::{Outline, OutlineNode};
 use crate::recolor::{self, PageColors};
@@ -30,6 +33,61 @@ const MAX_PIXELS: u64 = 120_000_000;
 
 /// Used for a page whose bounds cannot be read (US Letter).
 const FALLBACK_SIZE: Size = Size { w: 612.0, h: 792.0 };
+
+/// Largest Markdown file that is opened, in bytes. Far above any real document; it keeps a
+/// mistaken multi-gigabyte `.md` from exhausting memory.
+const MAX_MARKDOWN_BYTES: u64 = 64 * 1024 * 1024;
+
+// UCDN script numbers (`mupdf_sys::UCDN_SCRIPT_*`).
+const SCRIPT_HANGUL: u32 = 24;
+const SCRIPT_HIRAGANA: u32 = 32;
+const SCRIPT_KATAKANA: u32 = 33;
+const SCRIPT_HAN: u32 = 35;
+
+/// Answers MuPDF's "no loaded font has this glyph" requests (Korean in a font without it, ☑,
+/// arrows ...). mupdf 0.8's Linux system font loader does not implement this hook, so missing
+/// glyphs came out as boxes (§4.17). Fonts come from the system through font-kit.
+struct FallbackFonts;
+
+impl FontLoader for FallbackFonts {
+    fn load_fallback_font(&self, script: u32, _language: u32, hints: FontHints) -> Option<Font> {
+        use font_kit::family_name::FamilyName;
+        use font_kit::handle::Handle;
+        use font_kit::properties::{Properties, Weight};
+        use font_kit::source::SystemSource;
+        let families: &[&str] = match script {
+            SCRIPT_HANGUL | SCRIPT_HAN => {
+                &["Noto Sans CJK KR", "Noto Sans KR", "NanumGothic", "UnDotum"]
+            }
+            SCRIPT_HIRAGANA | SCRIPT_KATAKANA => &["Noto Sans CJK JP", "Noto Sans JP"],
+            _ => &["Noto Sans Symbols2", "Noto Sans Symbols", "DejaVu Sans"],
+        };
+        let names: Vec<FamilyName> = families
+            .iter()
+            .map(|f| FamilyName::Title((*f).to_string()))
+            .collect();
+        let mut props = Properties::new();
+        props.weight(if hints.bold {
+            Weight::BOLD
+        } else {
+            Weight::NORMAL
+        });
+        let handle = SystemSource::new().select_best_match(&names, &props).ok()?;
+        let index = match &handle {
+            Handle::Path { font_index, .. } | Handle::Memory { font_index, .. } => *font_index,
+        };
+        let loaded = handle.load().ok()?;
+        let data = loaded.copy_font_data()?;
+        log::debug!("fallback font for script {script}: {}", loaded.full_name());
+        Font::from_bytes_with_index(&loaded.family_name(), i32::try_from(index).ok()?, &data).ok()
+    }
+}
+
+/// Registers [`FallbackFonts`] with MuPDF, once per process, before the first document opens.
+fn install_font_loader() {
+    static ONCE: Once = Once::new();
+    ONCE.call_once(|| mupdf::set_font_loader(FallbackFonts));
+}
 
 /// Runs `f`, turning a panic inside the `mupdf` crate into an error (rule R-9). The crate has a
 /// few `unwrap`s on paths a damaged document can reach (for example while iterating links).
@@ -57,8 +115,14 @@ struct PageGeom {
 pub(super) struct Backend {
     doc: Document,
     path: PathBuf,
+    kind: DocKind,
+    /// For Markdown: the line length it was laid out with and its heading ids.
+    markdown: Option<(MdLineLength, Vec<String>)>,
     /// Filled by [`Backend::load_info`].
     pages: Vec<PageGeom>,
+    /// For Markdown: the text line boxes (page space) of each page asked for so far, to put
+    /// heading destinations at the top of the heading's line.
+    line_boxes: RefCell<HashMap<u32, Rc<[Rect]>>>,
     /// The image rectangles (page space) of each page asked for so far, for dark page colours.
     /// A reload makes a new backend, so they never outlive the document they came from.
     image_rects: RefCell<HashMap<u32, Rc<[Rect]>>>,
@@ -70,11 +134,26 @@ impl Backend {
         if !path.is_file() {
             return Err(format!("file not found: {}", path.display()));
         }
-        let doc = guarded(|| Document::open(path).map_err(|e| failed("cannot open", e)))
-            .map_err(|e| e.to_string())?;
+        install_font_loader();
+        let kind = DocKind::of_path(path);
+        let (doc, markdown) = match kind {
+            DocKind::Pdf => (
+                guarded(|| Document::open(path).map_err(|e| failed("cannot open", e)))
+                    .map_err(|e| e.to_string())?,
+                None,
+            ),
+            DocKind::Markdown => {
+                let line = super::markdown_line_length();
+                let (doc, anchors) = open_markdown(path, &MdGeometry::new(line))?;
+                (doc, Some((line, anchors)))
+            }
+        };
         Ok(Backend {
             doc,
             path: path.to_path_buf(),
+            kind,
+            markdown,
+            line_boxes: RefCell::new(HashMap::new()),
             pages: Vec::new(),
             image_rects: RefCell::new(HashMap::new()),
         })
@@ -154,7 +233,30 @@ impl Backend {
             page_labels: self.page_labels(),
             title,
             outline,
+            kind: self.kind,
+            line_length: self.markdown.as_ref().map(|(line, _)| *line),
+            anchors: self.anchors(),
         })
+    }
+
+    /// Where the heading ids of a Markdown document are, as MuPDF resolves `#id`.
+    fn anchors(&self) -> BTreeMap<String, Location> {
+        let Some((_, ids)) = &self.markdown else {
+            return BTreeMap::new();
+        };
+        let mut out = BTreeMap::new();
+        for id in ids {
+            let found = guarded(|| {
+                self.doc
+                    .resolve_link(&format!("#{id}"))
+                    .map_err(|e| failed("resolve link", e))
+            });
+            if let Ok(Some(d)) = found {
+                let dest = self.destination(d.loc.page_number, d.kind);
+                out.insert(id.clone(), dest::resolve(&dest, self.page_size(dest.page)));
+            }
+        }
+        out
     }
 
     fn page_geom(&self, index: i32) -> Result<PageGeom, EngineError> {
@@ -249,7 +351,9 @@ impl Backend {
     fn destination(&self, page: u32, kind: DestinationKind) -> Destination {
         let (ox, oy) = self.origin(page);
         let x = |v: Option<f32>| v.map(|v| v - ox);
-        let y = |v: Option<f32>| v.map(|v| v - oy);
+        // MuPDF puts the destination of a heading in an HTML document a little below the top of
+        // its line; a jump there would cut the heading off at the top of the view.
+        let y = |v: Option<f32>| v.map(|v| self.markdown_line_top(page, v - oy));
         let kind = match kind {
             DestinationKind::Fit | DestinationKind::FitB => DestKind::Fit,
             DestinationKind::FitH { top } | DestinationKind::FitBH { top } => {
@@ -273,6 +377,37 @@ impl Backend {
             )),
         };
         Destination { page, kind }
+    }
+
+    /// For a Markdown document: a little above the top of the text line at `y` (page space) on
+    /// `page`, when there is one. `y` as it is otherwise.
+    fn markdown_line_top(&self, page: u32, y: f32) -> f32 {
+        /// Room left above the line.
+        const ABOVE: f32 = 4.0;
+        if self.markdown.is_none() {
+            return y;
+        }
+        let boxes = match self.line_boxes.borrow().get(&page) {
+            Some(b) => Some(Rc::clone(b)),
+            None => None,
+        };
+        let boxes = match boxes {
+            Some(b) => b,
+            None => {
+                let b: Rc<[Rect]> = match guarded(|| self.page_text(page)) {
+                    Ok(t) => t.lines.iter().map(|l| l.bounds).collect(),
+                    Err(_) => Rc::from(Vec::new()),
+                };
+                self.line_boxes.borrow_mut().insert(page, Rc::clone(&b));
+                b
+            }
+        };
+        boxes
+            .iter()
+            .filter(|r| r.y0 - 0.5 <= y && y <= r.y1 + 0.5)
+            .map(|r| r.y0)
+            .reduce(f32::min)
+            .map_or(y, |top| (top - ABOVE).max(0.0))
     }
 
     fn load_page(&self, page: u32) -> Result<Page, EngineError> {
@@ -501,6 +636,33 @@ impl Backend {
         }
         Ok(link::merge(raw))
     }
+}
+
+/// Reads a Markdown file, converts it (§4.17) and lays it out into pages of `geometry`.
+/// Returns the document and its heading ids.
+fn open_markdown(path: &Path, geometry: &MdGeometry) -> Result<(Document, Vec<String>), String> {
+    let size = std::fs::metadata(path)
+        .map_err(|e| format!("cannot open: {e}"))?
+        .len();
+    if size > MAX_MARKDOWN_BYTES {
+        return Err(format!(
+            "the file is too large to show as Markdown ({} MB)",
+            size / (1024 * 1024)
+        ));
+    }
+    let bytes = std::fs::read(path).map_err(|e| format!("cannot open: {e}"))?;
+    let source = String::from_utf8_lossy(&bytes);
+    let base = path.parent().unwrap_or(Path::new("."));
+    let converted = markdown::convert(&source, base, geometry);
+    let doc = guarded(|| {
+        let mut doc = Document::from_bytes(converted.html.as_bytes(), "text/html")
+            .map_err(|e| failed("cannot open", e))?;
+        doc.layout(geometry.page_w, geometry.page_h, geometry.em)
+            .map_err(|e| failed("cannot lay out", e))?;
+        Ok(doc)
+    })
+    .map_err(|e| e.to_string())?;
+    Ok((doc, converted.anchors))
 }
 
 /// Clips `region` to a page of `size`. `None` when nothing is left.

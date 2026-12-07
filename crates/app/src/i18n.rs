@@ -954,8 +954,8 @@ pub const TABLE: &[Row] = &[
     ),
     (
         "explorer.empty",
-        "이 폴더에는 PDF 파일이 없습니다",
-        "This folder has no PDF files",
+        "이 폴더에는 문서(PDF·Markdown)가 없습니다",
+        "This folder has no documents (PDF, Markdown)",
     ),
     (
         "explorer.truncated",
@@ -1261,7 +1261,11 @@ pub const TABLE: &[Row] = &[
         "이미 있음: {}",
         "already there: {}",
     ),
-    ("project.detail.not_pdf", "PDF 가 아님", "not a PDF"),
+    (
+        "project.detail.not_pdf",
+        "PDF·Markdown 문서가 아님",
+        "not a PDF or Markdown document",
+    ),
     ("project.detail.hidden", "숨김 파일", "hidden file"),
     (
         "project.detail.inside",
@@ -1276,8 +1280,13 @@ pub const TABLE: &[Row] = &[
     ("project.detail.failed", "실패: {}", "failed: {}"),
     (
         "project.detail.not_pdf_count",
-        "PDF 가 아닌 파일 {n}개는 건너뜀",
-        "{n} files that are not PDFs were left out",
+        "문서(PDF·Markdown)가 아닌 파일 {n}개는 건너뜀",
+        "{n} files that are not documents (PDF, Markdown) were left out",
+    ),
+    (
+        "project.detail.images_outside",
+        "Markdown 문서 폴더 밖에 있는 그림 {n}개는 복사하지 않음",
+        "{n} images outside the folder of their Markdown document were not copied",
     ),
     ("project.name.empty", "이름을 입력하세요", "Enter a name"),
     (
@@ -1363,8 +1372,8 @@ pub const TABLE: &[Row] = &[
     ("time.years", "{n}년 전", "{n} years ago"),
     (
         "start.hint",
-        "PDF 파일을 열어 읽기 시작하세요.",
-        "Open a PDF file to start reading.",
+        "PDF 나 Markdown 파일을 열어 읽기 시작하세요.",
+        "Open a PDF or Markdown file to start reading.",
     ),
     ("doc.path", "경로", "Path"),
     ("doc.loading", "여는 중…", "Opening…"),
@@ -1376,9 +1385,36 @@ pub const TABLE: &[Row] = &[
     ),
     ("doc.failed", "열 수 없습니다: {}", "Could not open: {}"),
     ("doc.retry", "다시 시도", "Try Again"),
-    ("dialog.title", "PDF 파일 열기", "Open PDF files"),
-    ("dialog.filter", "PDF 문서", "PDF documents"),
+    ("dialog.title", "문서 열기", "Open documents"),
+    (
+        "dialog.filter",
+        "PDF·Markdown 문서",
+        "PDF and Markdown documents",
+    ),
+    (
+        "link.not_opened",
+        "{name} 은(는) 실행할 수 있는 파일이라 열지 않았습니다",
+        "{name} was not opened: it is a file that can run",
+    ),
     ("dialog.folder_title", "폴더 열기", "Open a folder"),
+    (
+        "menu.markdown_line_length",
+        "Markdown 한 줄 길이",
+        "Markdown Line Length",
+    ),
+    ("md.line.narrow", "좁게", "Narrow"),
+    ("md.line.normal", "보통", "Normal"),
+    ("md.line.wide", "넓게", "Wide"),
+    (
+        "md.line.note",
+        "바꾸면 열린 Markdown 문서를 다시 배치합니다. 하이라이트·책갈피·마크의 위치가 어긋날 수 있습니다.",
+        "Changing it lays open Markdown documents out again. Highlights, bookmarks and marks may end up in the wrong place.",
+    ),
+    (
+        "status.markdown_line_length",
+        "Markdown 한 줄 길이: {}",
+        "Markdown line length: {}",
+    ),
     (
         "cli.help",
         "사용법:

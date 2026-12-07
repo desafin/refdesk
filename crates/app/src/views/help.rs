@@ -160,6 +160,12 @@ fn show_page(state: &mut AppState, page: HelpPage, ctx: &egui::Context) {
     }
 }
 
+/// Hands a local file to the launcher (the desktop's default program for it); a failure comes
+/// back through [`tick`] like one of an address.
+pub fn open_path(state: &AppState, path: &std::path::Path, ctx: &egui::Context) {
+    open_url(state, &path.to_string_lossy(), ctx);
+}
+
 /// Hands `url` to the launcher; a failure comes back through [`tick`].
 fn open_url(state: &AppState, url: &str, ctx: &egui::Context) {
     let (failures, ctx, address) = (

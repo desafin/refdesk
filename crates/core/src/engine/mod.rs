@@ -9,8 +9,11 @@ mod backend;
 mod uri;
 mod worker;
 
+use std::collections::BTreeMap;
+use std::ffi::OsStr;
 use std::fmt;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
@@ -18,6 +21,8 @@ use worker::{Control, Shared, WaitJob};
 
 use crate::geom::{Rect, Size};
 use crate::link::Link;
+use crate::markdown::{self, MdLineLength};
+use crate::model::Location;
 use crate::outline::Outline;
 use crate::recolor::PageColors;
 use crate::text::PageText;
@@ -38,6 +43,66 @@ pub enum DocStatus {
     Failed(String),
 }
 
+/// The kind of a document, from its file name (`docs/ARCHITECTURE.md` §4.2, §4.17).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum DocKind {
+    /// A PDF (or anything else MuPDF opens by itself).
+    #[default]
+    Pdf,
+    /// A Markdown file, converted to HTML and laid out into pages (§4.17).
+    Markdown,
+}
+
+impl DocKind {
+    /// The kind of a file name refdesk opens as a document: `.pdf`, `.md` or `.markdown` (any
+    /// case). `None` for other names.
+    pub fn from_name(name: &OsStr) -> Option<DocKind> {
+        let ext = Path::new(name).extension()?;
+        if ext.eq_ignore_ascii_case("pdf") {
+            Some(DocKind::Pdf)
+        } else if markdown::is_markdown_name(name) {
+            Some(DocKind::Markdown)
+        } else {
+            None
+        }
+    }
+
+    /// The kind a file is opened as: Markdown by its name, else PDF.
+    pub fn of_path(path: &Path) -> DocKind {
+        path.file_name()
+            .and_then(DocKind::from_name)
+            .unwrap_or(DocKind::Pdf)
+    }
+}
+
+/// Whether a file name is one refdesk opens as a document (`.pdf`, `.md`, `.markdown`).
+pub fn is_document_name(name: &OsStr) -> bool {
+    DocKind::from_name(name).is_some()
+}
+
+/// The Markdown line length setting of this process (MD-8), as `MdLineLength as u8`.
+///
+/// One value for the whole process: every handle that opens the same Markdown file (the view,
+/// search, comparison, translation ahead) must lay it out the same way, or page coordinates
+/// would not match between them (§4.17).
+static MARKDOWN_LINE_LENGTH: AtomicU8 = AtomicU8::new(1);
+
+/// Sets the line length Markdown documents are laid out with from now on. Documents already
+/// open keep theirs until they are reloaded.
+pub fn set_markdown_line_length(line: MdLineLength) {
+    let v = MdLineLength::ALL
+        .iter()
+        .position(|l| *l == line)
+        .unwrap_or(1);
+    MARKDOWN_LINE_LENGTH.store(v as u8, Ordering::Relaxed);
+}
+
+/// The line length Markdown documents are laid out with now.
+pub fn markdown_line_length() -> MdLineLength {
+    let v = MARKDOWN_LINE_LENGTH.load(Ordering::Relaxed) as usize;
+    MdLineLength::ALL.get(v).copied().unwrap_or_default()
+}
+
 /// What is known about a document once it is open.
 #[derive(Clone, Debug, PartialEq)]
 pub struct DocumentInfo {
@@ -53,6 +118,12 @@ pub struct DocumentInfo {
     pub title: Option<String>,
     /// The table of contents. Empty when the document has none.
     pub outline: Outline,
+    /// PDF or Markdown. The app draws Markdown pages without gaps between them (MD-3).
+    pub kind: DocKind,
+    /// For Markdown: the line length it was laid out with. `None` for PDF.
+    pub line_length: Option<MdLineLength>,
+    /// For Markdown: where each heading id (`#id` in links, MD-6) is. Empty for PDF.
+    pub anchors: BTreeMap<String, Location>,
 }
 
 /// Identifies one rendering of a whole page.

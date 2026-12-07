@@ -1047,6 +1047,7 @@ pub(crate) mod tests {
         let other = LinkTarget::OtherDocument {
             path: "other.pdf".into(),
             dest: Some(dest(0)),
+            fragment: None,
         };
         assert_eq!(preview_target(&other, &sizes), None);
         assert_eq!(preview_target(&LinkTarget::Internal(dest(0)), &[]), None);

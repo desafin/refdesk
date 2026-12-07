@@ -15,7 +15,7 @@ use refdesk_core::store::atomic::bad_path;
 use refdesk_core::text::{PageText, TextBlock, TextChar, TextLine};
 use refdesk_core::translate::pretranslate::{
     BLOCKED_BACKOFF_MAX, BLOCKED_BACKOFF_MIN, Clock, PRETRANSLATE_FORMAT_VERSION, blocked_backoff,
-    identity_hash, list, remove, remove_all,
+    document_key, identity_hash, list, remove, remove_all,
 };
 use refdesk_core::translate::segment::{MAX_SEGMENT_CHARS, SEGMENT_RULES_VERSION};
 use refdesk_core::translate::{
@@ -24,7 +24,7 @@ use refdesk_core::translate::{
     PretranslateStore, Segment, SkipReason, StoredSegment, assemble, covering, pick_page, segments,
     sentence_around, skip_reason, store_path, text_hash,
 };
-use refdesk_core::{Notifier, TranslateBackend, TranslateError, TranslateRequest};
+use refdesk_core::{MdLineLength, Notifier, TranslateBackend, TranslateError, TranslateRequest};
 
 const WAIT: Duration = Duration::from_secs(10);
 
@@ -1596,4 +1596,19 @@ fn measure_real_ollama() {
             println!("  p{p} {:?}", s.outcome);
         }
     }
+}
+
+#[test]
+fn a_markdown_document_is_keyed_by_its_line_length_too() {
+    assert_eq!(document_key("abc", None), "abc");
+    assert_eq!(document_key("abc", Some(MdLineLength::Wide)), "abc-md-wide");
+    assert_ne!(
+        document_key("abc", Some(MdLineLength::Narrow)),
+        document_key("abc", Some(MdLineLength::Normal))
+    );
+    let dir = Path::new("/data");
+    assert_ne!(
+        store_path(dir, &document_key("abc", Some(MdLineLength::Narrow)), "id"),
+        store_path(dir, &document_key("abc", None), "id")
+    );
 }

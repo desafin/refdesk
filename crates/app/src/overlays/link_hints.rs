@@ -19,7 +19,7 @@ use std::time::Duration;
 use egui::{Color32, FontId, Key, Sense, Stroke, StrokeKind, Ui, WidgetInfo};
 use refdesk_core::{DocumentInfo, Link, PageLayout, Point, Rect, Size};
 
-use crate::action::{Action, OpenTarget};
+use crate::action::Action;
 use crate::i18n::tr;
 use crate::state::{AppState, KeyGrab, StatusNotice, Tab, TabId};
 use crate::views::links::{self, ClickButton, ClickMods, LinkAction};
@@ -540,11 +540,7 @@ fn follow(
         page_sizes,
     ) {
         LinkAction::Navigate { to, how } => queue.push(Action::Navigate { tab, to, how }),
-        LinkAction::OpenUrl(url) => ui.ctx().open_url(egui::OpenUrl::new_tab(url)),
-        LinkAction::OpenFile { path, page } => {
-            queue.push(Action::OpenFiles(vec![OpenTarget { path, page }]));
-        }
-        LinkAction::Blocked(url) => log::info!("not opening link {url}"),
+        other => crate::views::pdf_view::queue_link_action(ui.ctx(), other, queue),
     }
 }
 

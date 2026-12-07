@@ -1,6 +1,6 @@
-//! The workspace folder: a scan that lists the folders and PDF files below a root, a background
-//! runner for it, and a watcher that tells when the folder changed. See `docs/ARCHITECTURE.md`
-//! §4.13.
+//! The workspace folder: a scan that lists the folders and document files (PDF, Markdown) below
+//! a root, a background runner for it, and a watcher that tells when the folder changed. See
+//! `docs/ARCHITECTURE.md` §4.13.
 //!
 //! Nothing here knows about the screen. The scan reads the disk, so the app runs it through
 //! [`WorkspaceScan`] (R-1) and shows [`WorkspaceIndex`] snapshots.
@@ -25,13 +25,13 @@ use crate::engine::Notifier;
 /// What an entry of the index is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EntryKind {
-    /// A folder (one that has a PDF file somewhere below it).
+    /// A folder (one that has a document file somewhere below it).
     Dir,
     /// A file whose name ends in `.pdf` (any case).
     Pdf,
 }
 
-/// One folder or PDF file below the workspace root.
+/// One folder or document file below the workspace root.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WorkspaceEntry {
     /// The file name (for display; a name that is not UTF-8 is shown lossily).
@@ -39,7 +39,7 @@ pub struct WorkspaceEntry {
     /// The path below the root, through the names as they are in the tree (a symbolic link is
     /// not resolved).
     pub rel_path: PathBuf,
-    /// Folder or PDF file.
+    /// Folder or document file.
     pub kind: EntryKind,
     /// Index into [`WorkspaceIndex::entries`] of the folder this entry is in; `None` for the
     /// top level.
@@ -48,11 +48,11 @@ pub struct WorkspaceEntry {
     pub depth: u16,
 }
 
-/// The folders and PDF files below a root, as drawn in a tree.
+/// The folders and document files below a root, as drawn in a tree.
 ///
 /// `entries` is in pre-order: the order of the tree drawn from top to bottom with every folder
 /// expanded. Inside one folder the sub-folders come first, then the files, each by
-/// [`natural_cmp`] of the name. A folder with no PDF file anywhere below it is not in the list
+/// [`natural_cmp`] of the name. A folder with no document file anywhere below it is not in the list
 /// (unless the scan was asked to keep them, [`ScanOptions`]), and neither is anything whose name
 /// starts with `.`. The root itself is not an entry.
 ///
@@ -201,7 +201,7 @@ impl WorkspaceIndex {
         self.by_path.get(rel).copied()
     }
 
-    /// The PDF entries in document order.
+    /// The document entries in display order.
     pub fn files(&self) -> impl Iterator<Item = u32> + '_ {
         self.entries
             .iter()
@@ -210,7 +210,7 @@ impl WorkspaceIndex {
             .map(|(i, _)| i as u32)
     }
 
-    /// Number of PDF entries.
+    /// Number of document entries.
     pub fn file_count(&self) -> usize {
         self.files
     }
@@ -330,13 +330,12 @@ struct Child {
     link_target: Option<PathBuf>,
 }
 
-fn is_pdf_name(name: &OsStr) -> bool {
-    Path::new(name)
-        .extension()
-        .is_some_and(|ext| ext.eq_ignore_ascii_case("pdf"))
+/// Whether the explorer lists a file of this name: a PDF or Markdown document.
+fn is_doc_name(name: &OsStr) -> bool {
+    crate::engine::is_document_name(name)
 }
 
-/// The folders and PDF files directly inside `dir`, folders first, in display order.
+/// The folders and document files directly inside `dir`, folders first, in display order.
 fn list_dir(dir: &Path) -> io::Result<Vec<Child>> {
     let mut out = Vec::new();
     for item in fs::read_dir(dir)? {
@@ -351,7 +350,7 @@ fn list_dir(dir: &Path) -> io::Result<Vec<Child>> {
         let (is_dir, link_target) = if file_type.is_dir() {
             (true, None)
         } else if file_type.is_file() {
-            if !is_pdf_name(&name) {
+            if !is_doc_name(&name) {
                 continue;
             }
             (false, None)
@@ -368,8 +367,8 @@ fn list_dir(dir: &Path) -> io::Result<Vec<Child>> {
                 }
             } else if meta.is_file() {
                 // The link's own name counts, and so does the name of what it points to.
-                let pdf = is_pdf_name(&name)
-                    || fs::canonicalize(&path).is_ok_and(|real| is_pdf_name(real.as_os_str()));
+                let pdf = is_doc_name(&name)
+                    || fs::canonicalize(&path).is_ok_and(|real| is_doc_name(real.as_os_str()));
                 if !pdf {
                     continue;
                 }
@@ -416,7 +415,7 @@ struct Scanner<'a> {
 
 impl Scanner<'_> {
     /// Adds what is in `dir` (already listed) below `parent`. `real` is the real path of `dir`
-    /// and `rel` its path below the root. Whether a PDF file was added somewhere below is the
+    /// and `rel` its path below the root. Whether a document file was added somewhere below is the
     /// result.
     fn walk(
         &mut self,
@@ -468,7 +467,7 @@ impl Scanner<'_> {
             let child_abs = dir.join(&child.name);
             self.visited.insert(child_real.clone());
             // The folder is added first so that it comes before what is in it, and taken out
-            // again if it turns out to hold no PDF file.
+            // again if it turns out to hold no document file.
             let idx = self.entries.len();
             self.entries.push(WorkspaceEntry {
                 name: child.label,
@@ -501,11 +500,12 @@ impl Scanner<'_> {
     }
 }
 
-/// Lists the folders and PDF files below `root`.
+/// Lists the folders and document files below `root`.
 ///
-/// Files that are not PDF (by extension, case ignored; the content is not read), names that
-/// start with `.`, folders without any PDF file below them, broken links and folders that cannot
-/// be read are left out. A link to a file is included when it or its target is named `*.pdf`; a
+/// Files that are not documents (`.pdf`, `.md`, `.markdown` by extension, case ignored; the
+/// content is not read), names that start with `.`, folders without any document file below
+/// them, broken links and folders that cannot be read are left out. A link to a file is
+/// included when it or its target has a document name; a
 /// link to a folder is followed only if the real path of the folder has not been entered yet,
 /// so a link back to an ancestor is not followed. See [`WorkspaceIndex`] for the order.
 ///
@@ -876,7 +876,7 @@ fn classify(root: &Path, event: &notify::Event, batch: &mut Batch) {
         return;
     }
     let visible = |p: &PathBuf| !is_hidden(root, p);
-    let pdf_or_dir = |p: &PathBuf| is_pdf_name(p.as_os_str()) || is_dir_now(p);
+    let pdf_or_dir = |p: &PathBuf| is_doc_name(p.as_os_str()) || is_dir_now(p);
     match event.kind {
         EventKind::Create(CreateKind::Folder) | EventKind::Remove(RemoveKind::Folder) => {
             batch.changed |= event.paths.iter().any(visible);
@@ -888,7 +888,7 @@ fn classify(root: &Path, event: &notify::Event, batch: &mut Batch) {
             batch.changed |= event
                 .paths
                 .iter()
-                .any(|p| visible(p) && is_pdf_name(p.as_os_str()));
+                .any(|p| visible(p) && is_doc_name(p.as_os_str()));
         }
         // What was removed is gone, so whether it was a folder is not known.
         EventKind::Remove(_) => {
@@ -899,7 +899,7 @@ fn classify(root: &Path, event: &notify::Event, batch: &mut Batch) {
             match mode {
                 RenameMode::From => {
                     for path in event.paths.iter().filter(|p| visible(p)) {
-                        if is_pdf_name(path.as_os_str()) {
+                        if is_doc_name(path.as_os_str()) {
                             batch.changed = true;
                         } else if let Some(t) = tracker {
                             batch.moved_away.insert(t);
@@ -917,7 +917,7 @@ fn classify(root: &Path, event: &notify::Event, batch: &mut Batch) {
                     let named_pdf = event
                         .paths
                         .iter()
-                        .any(|p| visible(p) && is_pdf_name(p.as_os_str()));
+                        .any(|p| visible(p) && is_doc_name(p.as_os_str()));
                     let dir = any_visible && event.paths.last().is_some_and(|p| is_dir_now(p));
                     batch.changed |= named_pdf || dir;
                 }

@@ -445,7 +445,13 @@ mod tests {
             let mut view = ViewState::new(std::path::PathBuf::from("/refdesk-test/a.pdf"));
             view.zoom = mode;
             let mut ui = PdfViewUiState::default();
-            ui.sync(&view, &sizes, 0, Size::new(1000.0, 700.0));
+            ui.sync(
+                &view,
+                &sizes,
+                refdesk_core::DocKind::Pdf,
+                0,
+                Size::new(1000.0, 700.0),
+            );
             ui.commit(&mut view);
             let scale = ui.layout().expect("layout").scale();
             let expected = (scale / PIXELS_PER_POINT_AT_100 * 100.0).round() as u32;
