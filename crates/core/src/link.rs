@@ -20,6 +20,11 @@ pub enum LinkTarget {
         path: PathBuf,
         /// Place in the other document.
         dest: Option<Destination>,
+        /// A named place in the other document: the fragment of a link such as
+        /// `other.md#usage` (a Markdown heading id, MD-6). `None` when the link names a page
+        /// (`#page=3`) or nothing.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        fragment: Option<String>,
     },
 }
 

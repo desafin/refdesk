@@ -15,7 +15,7 @@ This guide shows how to use it from its menus and buttons. Menu paths are writte
 | [Searching](search.md) | Searching one document and all open documents, search options and history |
 | [Bookmarks, marks and highlights](marks.md) | Keeping places and notes without changing the PDF |
 | [Comparing versions](compare.md) | Comparing two versions of a document and stepping through the changes |
-| [Projects](projects.md) | Collecting PDFs in a project, importing, organising, the project trash |
+| [Projects](projects.md) | Collecting documents in a project, importing, organising, the project trash |
 | [Translation](translation.md) | Translating words and passages, background translation, setting up a translation engine |
 | [Keyboard shortcuts](shortcuts.md) | Every shortcut, grouped by menu |
 | [Settings and data](settings.md) | The settings file and where refdesk keeps its data |
@@ -32,7 +32,7 @@ button for each step.
 The [demo PDFs](../../../assets/demo/) in the repository are good for a first try.
 
 1. **Open a folder.** Choose **File ▸ Open Folder…** (`Ctrl+Shift+O`) and pick a folder that
-   contains PDFs. The explorer on the left lists them.
+   contains documents (PDF or Markdown). The explorer on the left lists them.
 2. **Open a document.** Click a file in the explorer. It opens in a preview tab with its title in
    italics; double-click the file to keep the tab. The outline of the document appears below the
    explorer. See [Opening files and folders](getting-started.md#opening-files-and-folders).

@@ -1,7 +1,7 @@
 //! Projects: a folder that refdesk manages (`docs/SPEC.md` §7.15, `docs/ARCHITECTURE.md` §4.15).
 //!
-//! A project is a folder with a project file in it. PDFs are copied into the folder when they
-//! are imported; what refdesk keeps about the project (translations made ahead, the project's
+//! A project is a folder with a project file in it. Documents (PDF and Markdown) are copied
+//! into the folder when they are imported; what refdesk keeps about the project (translations made ahead, the project's
 //! trash) lives in a hidden data folder inside it, which the workspace scan skips.
 //!
 //! What is here:
@@ -11,8 +11,9 @@
 //! * file operations for the explorer ([`create_folder`], [`rename`]) that never leave the
 //!   project;
 //! * the project's trash ([`trash`], [`restore`], [`list_trash`], [`empty_trash`]);
-//! * importing ([`ImportJob`]): copying PDFs into the project on a thread of its own, skipping
-//!   what is already there and asking about name clashes;
+//! * importing ([`ImportJob`]): copying documents into the project on a thread of its own,
+//!   skipping what is already there and asking about name clashes; a Markdown document brings
+//!   the local images it shows that are in its folder (MD-9);
 //! * a look at a folder before importing from it ([`SourceSurvey`]).
 //!
 //! Everything that reads or writes the disk beyond the small project file runs on a background
@@ -30,8 +31,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
-use crate::engine::Notifier;
+use crate::engine::{self, Notifier};
 use crate::fingerprint::fingerprint_file;
+use crate::markdown;
 use crate::store::atomic_write;
 use crate::workspace::{ScanLimits, scan};
 
@@ -158,12 +160,14 @@ pub fn folder_name(name: &str) -> String {
     out.trim_end().to_owned()
 }
 
-/// Whether a file name ends in `.pdf` (any case).
-pub fn is_pdf_name(name: &OsStr) -> bool {
-    Path::new(name)
-        .extension()
-        .is_some_and(|ext| ext.eq_ignore_ascii_case("pdf"))
+/// Whether a file name is one of a document that is imported: `.pdf`, `.md` or `.markdown`
+/// (any case).
+pub fn is_document_name(name: &OsStr) -> bool {
+    engine::is_document_name(name)
 }
+
+/// Largest Markdown file whose images are looked for while importing it.
+const MAX_MARKDOWN_SCAN_BYTES: u64 = 64 * 1024 * 1024;
 
 fn is_hidden(name: &OsStr) -> bool {
     name.as_encoded_bytes().first() == Some(&b'.')
@@ -700,7 +704,7 @@ pub fn empty_trash(root: &Path) -> Result<(), ProjectError> {
 // ---------------------------------------------------------------------------------------------
 // What the project already holds, by content
 
-/// The PDFs of a project by size, with their fingerprints once they were needed. Comparing
+/// The documents of a project by size, with their fingerprints once they were needed. Comparing
 /// only files of the same size keeps the hashing down.
 struct ContentIndex {
     by_size: HashMap<u64, Vec<Known>>,
@@ -712,7 +716,7 @@ struct Known {
 }
 
 impl ContentIndex {
-    /// Lists the PDFs of the project at `root` with their sizes (no hashing yet).
+    /// Lists the documents of the project at `root` with their sizes (no hashing yet).
     fn build(root: &Path, cancel: &AtomicBool) -> ContentIndex {
         let mut by_size: HashMap<u64, Vec<Known>> = HashMap::new();
         if let Ok(index) = scan(root, &ScanLimits::default(), cancel) {
@@ -815,7 +819,7 @@ pub struct ImportItem {
 /// Why a source was not copied without being an error.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SkipReason {
-    /// It is not a PDF (by its name).
+    /// It is not a document (PDF or Markdown, by its name).
     NotPdf,
     /// Its name starts with `.`.
     Hidden,
@@ -890,7 +894,8 @@ pub enum ImportState {
 /// What an import has done so far.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ImportSnapshot {
-    /// Number of PDF files to copy (known once the sources have been looked at).
+    /// Number of files to copy (known once the sources have been looked at): the documents and
+    /// the images of the Markdown documents among them.
     pub total: usize,
     /// Number of them handled.
     pub done: usize,
@@ -900,8 +905,11 @@ pub struct ImportSnapshot {
     pub bytes_copied: u64,
     /// One line per source handled (and per source refused before copying), in order.
     pub results: Vec<ImportResult>,
-    /// Files inside imported folders that were left out because they are not PDFs.
+    /// Files inside imported folders that were left out because they are not documents.
     pub not_pdf: usize,
+    /// Local images shown by imported Markdown documents that are outside the document's
+    /// folder and were not copied (MD-9). Counted once per document and image.
+    pub images_outside: usize,
     /// Where the import is.
     pub state: ImportState,
 }
@@ -974,12 +982,13 @@ impl ImportJob {
     /// Starts copying `sources` into the folder `into` (below the project root) of the project
     /// at `project_root` and returns at once.
     ///
-    /// A source is a PDF file or a folder. A folder brings the PDFs below it, keeping its
-    /// structure, under its own name. Files that are not PDFs are skipped (and counted), as are
-    /// names starting with `.` and anything already inside the project. A link is followed and
-    /// what it points to is copied. A file whose content the project already has is not copied
-    /// again. `notifier` is called whenever the snapshot changes (never after the job was
-    /// dropped).
+    /// A source is a document (PDF or Markdown) or a folder. A folder brings the documents below
+    /// it, keeping its structure, under its own name. Files that are not documents are skipped
+    /// (and counted), as are names starting with `.` and anything already inside the project. A
+    /// link is followed and what it points to is copied. A document whose content the project
+    /// already has is not copied again. A Markdown document brings the local images it shows
+    /// that are in its folder, to the same place next to its copy (MD-9). `notifier` is called
+    /// whenever the snapshot changes (never after the job was dropped).
     pub fn start(
         project_root: PathBuf,
         sources: Vec<PathBuf>,
@@ -1142,6 +1151,7 @@ impl<'a> ImportRun<'a> {
             Plan::Sources { sources, into } => self.expand(sources, &into),
             Plan::Items(items) => self.check_items(items),
         };
+        let items = self.with_images(items);
         if self.shared.cancelled() {
             self.finish(ImportState::Cancelled);
             return;
@@ -1149,14 +1159,19 @@ impl<'a> ImportRun<'a> {
         self.snap.total = items.len();
         self.publish();
         let mut index = ContentIndex::build(&self.root, &self.shared.cancel);
-        for item in items {
+        for (item, companion) in items {
             if self.shared.cancelled() {
                 self.finish(ImportState::Cancelled);
                 return;
             }
             self.snap.current = Some(item.source.clone());
             self.publish();
-            match self.import_one(&item, &mut index) {
+            let done = if companion {
+                self.import_image(&item)
+            } else {
+                self.import_one(&item, &mut index)
+            };
+            match done {
                 Ok((dest, outcome)) => self.result(&item.source, &dest, outcome),
                 Err(Cancelled) => {
                     self.finish(ImportState::Cancelled);
@@ -1219,8 +1234,8 @@ impl<'a> ImportRun<'a> {
                     visited.insert(real);
                 }
                 self.walk(&source, &dest, &mut visited, &mut items);
-            } else if is_pdf_name(&name)
-                || fs::canonicalize(&source).is_ok_and(|r| is_pdf_name(r.as_os_str()))
+            } else if is_document_name(&name)
+                || fs::canonicalize(&source).is_ok_and(|r| is_document_name(r.as_os_str()))
             {
                 items.push(ImportItem { source, dest });
             } else {
@@ -1230,7 +1245,7 @@ impl<'a> ImportRun<'a> {
         items
     }
 
-    /// Adds the PDFs below `dir` (going to `dest`) to `items`, in name order.
+    /// Adds the documents below `dir` (going to `dest`) to `items`, in name order.
     fn walk(
         &mut self,
         dir: &Path,
@@ -1271,8 +1286,8 @@ impl<'a> ImportRun<'a> {
                     self.walk(&path, &dest.join(&name), visited, items);
                 }
             } else if meta.is_file() {
-                if is_pdf_name(&name)
-                    || fs::canonicalize(&path).is_ok_and(|r| is_pdf_name(r.as_os_str()))
+                if is_document_name(&name)
+                    || fs::canonicalize(&path).is_ok_and(|r| is_document_name(r.as_os_str()))
                 {
                     items.push(ImportItem {
                         source: path,
@@ -1316,8 +1331,8 @@ impl<'a> ImportRun<'a> {
                     &dest,
                     ImportOutcome::Skipped(SkipReason::InsideProject),
                 );
-            } else if !is_pdf_name(name)
-                && !fs::canonicalize(&item.source).is_ok_and(|r| is_pdf_name(r.as_os_str()))
+            } else if !is_document_name(name)
+                && !fs::canonicalize(&item.source).is_ok_and(|r| is_document_name(r.as_os_str()))
             {
                 self.result(
                     &item.source,
@@ -1332,6 +1347,97 @@ impl<'a> ImportRun<'a> {
             }
         }
         out
+    }
+
+    /// The items with, right after each Markdown document, the local images it shows that are
+    /// in its folder (or below), going to the same place relative to the document's target
+    /// (MD-9). Images elsewhere are counted in [`ImportSnapshot::images_outside`]. The flag
+    /// tells an image from a document.
+    fn with_images(&mut self, items: Vec<ImportItem>) -> Vec<(ImportItem, bool)> {
+        let mut taken: HashSet<PathBuf> = items.iter().map(|i| i.dest.clone()).collect();
+        let mut out = Vec::with_capacity(items.len());
+        for item in items {
+            let images = if self.shared.cancelled() {
+                Vec::new()
+            } else {
+                self.images_of(&item, &mut taken)
+            };
+            out.push((item, false));
+            out.extend(images.into_iter().map(|i| (i, true)));
+        }
+        out
+    }
+
+    /// The images of one item to copy along with it, when it is a Markdown document.
+    fn images_of(&mut self, item: &ImportItem, taken: &mut HashSet<PathBuf>) -> Vec<ImportItem> {
+        let real = fs::canonicalize(&item.source).unwrap_or_else(|_| item.source.clone());
+        let is_markdown = item
+            .source
+            .file_name()
+            .is_some_and(markdown::is_markdown_name)
+            || real.file_name().is_some_and(markdown::is_markdown_name);
+        if !is_markdown {
+            return Vec::new();
+        }
+        let readable = fs::metadata(&real).is_ok_and(|m| m.len() <= MAX_MARKDOWN_SCAN_BYTES);
+        let Some(text) = readable.then(|| fs::read(&real).ok()).flatten() else {
+            return Vec::new();
+        };
+        let text = String::from_utf8_lossy(&text);
+        // Images are found relative to the folder the document is really in (a link to a
+        // document shows the images next to its target, like opening it would).
+        let Some(dir) = real.parent() else {
+            return Vec::new();
+        };
+        let dest_dir = item.dest.parent().unwrap_or(Path::new(""));
+        let mut out = Vec::new();
+        for image in markdown::local_images(&text, dir) {
+            let Ok(real_image) = fs::canonicalize(&image) else {
+                continue;
+            };
+            let Ok(rel) = real_image.strip_prefix(dir) else {
+                self.snap.images_outside += 1;
+                continue;
+            };
+            let hidden = rel
+                .components()
+                .any(|c| matches!(c, Component::Normal(n) if is_hidden(n)));
+            if hidden || self.inside_project(&real_image) {
+                continue;
+            }
+            let dest = dest_dir.join(rel);
+            if taken.insert(dest.clone()) {
+                out.push(ImportItem {
+                    source: real_image,
+                    dest,
+                });
+            }
+        }
+        out
+    }
+
+    /// Copies an image that comes with a Markdown document. Unlike a document, it must land at
+    /// its own path even when the project has the same content elsewhere (the document points
+    /// at that path), so only a file already at the target with the same content counts as
+    /// "already there".
+    fn import_image(&mut self, item: &ImportItem) -> Result<(PathBuf, ImportOutcome), Cancelled> {
+        let target = self.root.join(&item.dest);
+        if fs::symlink_metadata(&target).is_ok_and(|m| m.is_file())
+            && let (Ok(a), Ok(b)) = (fingerprint_file(&item.source), fingerprint_file(&target))
+            && a == b
+        {
+            return Ok((
+                item.dest.clone(),
+                ImportOutcome::AlreadyThere {
+                    existing: item.dest.clone(),
+                },
+            ));
+        }
+        // Never matched by content: an index that knows nothing.
+        let mut nothing = ContentIndex {
+            by_size: HashMap::new(),
+        };
+        self.import_one(item, &mut nothing)
     }
 
     /// Waits for the answer to a clash. `None` when the import was cancelled meanwhile.
@@ -1507,7 +1613,7 @@ fn mtime(meta: &fs::Metadata) -> Option<i64> {
 // ---------------------------------------------------------------------------------------------
 // A look at a folder before importing from it
 
-/// One PDF found below the surveyed folder.
+/// One document found below the surveyed folder.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SurveyFile {
     /// Its path below the surveyed folder.
@@ -1519,7 +1625,7 @@ pub struct SurveyFile {
 /// Where a survey is.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum SurveyState {
-    /// Looking for the PDFs.
+    /// Looking for the documents.
     #[default]
     Scanning,
     /// The list is complete; comparing contents with the project.
@@ -1533,7 +1639,7 @@ pub enum SurveyState {
 /// What a survey has found so far.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SurveySnapshot {
-    /// The PDFs below the folder, in the order of the workspace scan (folders first, natural
+    /// The documents below the folder, in the order of the workspace scan (folders first, natural
     /// order). Empty until the scan has finished.
     pub files: Arc<Vec<SurveyFile>>,
     /// For files (by index into `files`) whose content the project already has: that project
@@ -1550,7 +1656,7 @@ struct SurveyShared {
     snapshot: Mutex<Arc<SurveySnapshot>>,
 }
 
-/// Lists the PDFs below a folder (with the workspace scan) with their sizes, then finds those
+/// Lists the documents (PDF, Markdown) below a folder (with the workspace scan) with their sizes, then finds those
 /// whose content the project already has, on a thread of its own. Only files whose size matches
 /// a project file are hashed. Dropping it cancels the survey without waiting.
 pub struct SourceSurvey {

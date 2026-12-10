@@ -23,7 +23,7 @@ refdesk 안에서는 **도움말 ▸ 단축키**(`F1`)가 같은 목록을 거�
 |---|---|
 | 파일 열기… | `Ctrl+O` |
 | 폴더 열기… | `Ctrl+Shift+O` |
-| PDF 가져오기… | `Ctrl+Shift+I` |
+| 문서 가져오기… | `Ctrl+Shift+I` |
 | 탭 닫기 | `Ctrl+W` |
 | 종료 | `Ctrl+Q` |
 

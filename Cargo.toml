@@ -13,7 +13,8 @@ homepage = "https://github.com/desafin/refdesk"
 
 [workspace.dependencies]
 # Pinned together with the feature sets verified on this machine (docs/ARCHITECTURE.md §2.1).
-mupdf = { version = "0.8.0", default-features = false, features = ["system-fonts", "base14-fonts"] }
+# `html` and `svg` lay out Markdown documents (converted to HTML) and their SVG images (§4.17).
+mupdf = { version = "0.8.0", default-features = false, features = ["system-fonts", "base14-fonts", "html", "svg"] }
 eframe = "0.37"
 egui = "0.37"
 egui_dock = "0.22"
@@ -39,6 +40,11 @@ ureq = { version = "3.5.2", default-features = false, features = ["rustls"] }
 # In-process inference engine for the optional `embedded` translation backend (WP-83). Pinned:
 # the crate does not aim for a stable API. Default features (openmp, common) stay off.
 llama-cpp-2 = { version = "=0.1.161", default-features = false }
+
+# Markdown documents (§4.17): parser with the HTML writer, image sizes, data URIs.
+pulldown-cmark = { version = "0.13.6", default-features = false, features = ["html"] }
+imagesize = { version = "0.15.0", default-features = false, features = ["png", "jpeg", "gif"] }
+base64 = "0.23.1"
 
 egui_kittest = "0.37.0"
 

@@ -418,6 +418,9 @@ pub struct AppState {
     pub prefs: Prefs,
     /// A short message at the right end of the status bar, e.g. the new scroll speed.
     pub status_notice: Option<StatusNotice>,
+    /// A local file a link points to, waiting for "Open" in the confirmation before it goes to
+    /// its default program (MD-6).
+    pub open_confirm: Option<PathBuf>,
     /// What is remembered about each document (`documents.json`, SES-3).
     pub doc_db: DocStateDb,
     /// The searches made, newest first (`search_history.json`, FIND-13). Only `dispatch` changes it.
@@ -480,6 +483,7 @@ impl AppState {
             config: Config::default(),
             prefs: Prefs::default(),
             status_notice: None,
+            open_confirm: None,
             doc_db: DocStateDb::default(),
             search_history: SearchHistory::default(),
             range_copies: crate::views::copy_text::Inbox::default(),
@@ -499,6 +503,11 @@ impl AppState {
     /// The scroll speed multiplier in effect: the preference, else `config.toml`'s (VIEW-12).
     pub fn scroll_speed(&self) -> f32 {
         refdesk_core::effective_scroll_speed(&self.prefs, &self.config)
+    }
+
+    /// The Markdown line length in effect (MD-8): the menu's choice, else `config.toml`'s.
+    pub fn markdown_line_length(&self) -> refdesk_core::MdLineLength {
+        refdesk_core::effective_markdown_line_length(&self.prefs, &self.config)
     }
 
     /// Issues a window id that was never used before, even by a window that is closed now.

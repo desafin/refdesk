@@ -211,6 +211,7 @@ fn menu_bar(ui: &mut Ui, state: &AppState, index: usize, queue: &mut Vec<Action>
                     if command.id == "view.scroll_slower" {
                         scroll_speed_menu(ui, state, queue);
                         crate::theme::theme_menus(ui, state, queue);
+                        markdown_line_length_menu(ui, state, queue);
                     }
                     // The model list sits under translation mode (TR-12).
                     if command.id == "view.translate_mode" {
@@ -260,6 +261,31 @@ fn scroll_speed_menu(ui: &mut Ui, state: &AppState, queue: &mut Vec<Action>) {
     });
 }
 
+/// "Markdown Line Length ▸": narrow, normal, wide, and the note that marks may move (MD-8).
+fn markdown_line_length_menu(ui: &mut Ui, state: &AppState, queue: &mut Vec<Action>) {
+    ui.menu_button(tr("menu.markdown_line_length"), |ui| {
+        // The note below wraps instead of widening the menu.
+        ui.set_max_width(260.0);
+        let current = state.markdown_line_length();
+        for line in refdesk_core::MdLineLength::ALL {
+            let checked = line == current;
+            let text =
+                crate::theme::row_text(tr(crate::action::markdown_line_length_key(line)), checked);
+            if ui.add(egui::Button::new(text).selected(checked)).clicked() {
+                if !checked {
+                    queue.push(Action::SetMarkdownLineLength(line));
+                }
+                ui.close();
+            }
+        }
+        ui.separator();
+        // A menu's layout is justified, which would spread the words of a wrapped line apart.
+        ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
+            ui.add(egui::Label::new(egui::RichText::new(tr("md.line.note")).weak().small()).wrap());
+        });
+    });
+}
+
 /// Draws the notice of the status bar (if one is up) at the right end of the bar, and asks for
 /// the frame in which it ends.
 fn show_status_notice(ui: &Ui, state: &mut AppState, bar: egui::Rect) {
@@ -301,6 +327,7 @@ pub fn show_window(
     );
     if window_index == 0 {
         crate::overlays::pretranslate::show_confirm(ui.ctx(), state, queue);
+        crate::views::links::show_open_confirm(ui.ctx(), state, queue);
         help::show_about(ui.ctx(), state, queue);
     }
     let Some(window) = state.windows.get(window_index) else {

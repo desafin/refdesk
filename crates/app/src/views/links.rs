@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use refdesk_core::link::hit_test;
 use refdesk_core::nav::dest::resolve;
-use refdesk_core::{Link, LinkTarget, Location, Outline, PageLayout, Point, Rect, Size};
+use refdesk_core::{DocKind, Link, LinkTarget, Location, Outline, PageLayout, Point, Rect, Size};
 
 use crate::action::OpenHow;
 use crate::i18n::tr;
@@ -182,7 +182,7 @@ pub fn describe(
             }
         }
         LinkTarget::External(url) => LinkInfo::Url(url.clone()),
-        LinkTarget::OtherDocument { path, dest } => LinkInfo::File {
+        LinkTarget::OtherDocument { path, dest, .. } => LinkInfo::File {
             name: path
                 .file_name()
                 .map(|n| n.to_string_lossy().into_owned())
@@ -226,13 +226,18 @@ pub enum LinkAction {
     },
     /// Open an address with the default program.
     OpenUrl(String),
-    /// Open another document as a tab, at a page (zero-based) when the link names one.
+    /// Open another document as a tab, at a page (zero-based) or a heading when the link names
+    /// one.
     OpenFile {
         /// The file.
         path: PathBuf,
         /// The page.
         page: Option<u32>,
+        /// The heading id (`other.md#usage`, MD-6).
+        anchor: Option<String>,
     },
+    /// Open a local file that is not a document with the default program (MD-6).
+    OpenLocal(PathBuf),
     /// An address that is not opened; the status bar shows it while the pointer is on the link.
     Blocked(String),
 }
@@ -260,6 +265,95 @@ pub fn is_openable(url: &str) -> bool {
         .any(|allowed| scheme.eq_ignore_ascii_case(allowed))
 }
 
+/// What is known about a local file a link points to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LocalFileFacts {
+    /// It is a regular file (after following links).
+    pub is_file: bool,
+    /// Someone may execute it.
+    pub executable: bool,
+}
+
+impl LocalFileFacts {
+    /// The facts of `path`; `None` when it does not exist or cannot be read.
+    pub fn of(path: &std::path::Path) -> Option<LocalFileFacts> {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::metadata(path).ok().map(|m| LocalFileFacts {
+            is_file: m.is_file(),
+            executable: m.permissions().mode() & 0o111 != 0,
+        })
+    }
+}
+
+/// Whether a local file that is not a document may go to its default program.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LocalOpen {
+    /// Never: it is missing, not a file, executable or a desktop launcher. Opening those "with
+    /// the default program" would run them, which a document must not be able to do.
+    Refuse,
+    /// Only after the user says "Open": the default program of some formats runs them too
+    /// (`.jar`, `.exe` under Wine), and a downloaded document's links are not to be trusted.
+    Confirm,
+}
+
+/// What may happen to a local file a link points to (MD-6), from its name and `facts`.
+pub fn local_open(path: &std::path::Path, facts: Option<LocalFileFacts>) -> LocalOpen {
+    let launcher = path
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("desktop"));
+    match facts {
+        Some(f) if f.is_file && !f.executable && !launcher => LocalOpen::Confirm,
+        _ => LocalOpen::Refuse,
+    }
+}
+
+/// [`local_open`] of a file on disk.
+pub fn local_open_of(path: &std::path::Path) -> LocalOpen {
+    local_open(path, LocalFileFacts::of(path))
+}
+
+/// The confirmation before a local file goes to its default program, while one is waiting:
+/// its path, "Open" and "Cancel" (MD-6). Escape and a click outside cancel.
+pub fn show_open_confirm(
+    ctx: &egui::Context,
+    state: &crate::state::AppState,
+    queue: &mut Vec<crate::action::Action>,
+) {
+    let Some(path) = &state.open_confirm else {
+        return;
+    };
+    let id = egui::Id::unique("link_open_confirm");
+    let response = egui::Modal::new(id).show(ctx, |ui| {
+        ui.set_max_width(440.0);
+        ui.label(egui::RichText::new(tr("link.open_confirm_title")).strong());
+        ui.add(egui::Label::new(tr("link.open_confirm_body")).wrap());
+        ui.add_space(4.0);
+        ui.add(
+            egui::Label::new(egui::RichText::new(path.display().to_string()).monospace()).wrap(),
+        );
+        ui.add_space(8.0);
+        let mut chosen = None;
+        ui.horizontal(|ui| {
+            if ui.button(tr("link.open_confirm_open")).clicked() {
+                chosen = Some(true);
+            }
+            if ui.button(tr("link.open_confirm_cancel")).clicked() {
+                chosen = Some(false);
+            }
+        });
+        chosen
+    });
+    let escape = ctx.input(|i| i.key_pressed(egui::Key::Escape));
+    let answer = match response.inner {
+        Some(open) => Some(open),
+        None if escape || response.backdrop_response.clicked() => Some(false),
+        None => None,
+    };
+    if let Some(open) = answer {
+        queue.push(crate::action::Action::ConfirmOpenWithDefaultApp { open });
+    }
+}
+
 /// What a click with `button` and `mods` on a link to `target` does. `page_sizes` are the pages
 /// of the document the link is in. The zoom a destination asks for is ignored (LINK-1).
 pub fn follow(
@@ -281,10 +375,22 @@ pub fn follow(
         }
         LinkTarget::External(url) if is_openable(url) => LinkAction::OpenUrl(url.trim().to_owned()),
         LinkTarget::External(url) => LinkAction::Blocked(url.clone()),
-        LinkTarget::OtherDocument { path, dest } => LinkAction::OpenFile {
-            path: path.clone(),
-            page: dest.map(|d| d.page),
-        },
+        LinkTarget::OtherDocument {
+            path,
+            dest,
+            fragment,
+        } => {
+            let is_document = path.file_name().and_then(DocKind::from_name).is_some();
+            if is_document {
+                LinkAction::OpenFile {
+                    path: path.clone(),
+                    page: dest.map(|d| d.page),
+                    anchor: fragment.clone(),
+                }
+            } else {
+                LinkAction::OpenLocal(path.clone())
+            }
+        }
     }
 }
 
@@ -778,6 +884,7 @@ mod tests {
                 page: 4,
                 kind: DestKind::Fit,
             }),
+            fragment: None,
         };
         let info = describe(&other, &sizes(1), &[], &Outline::new());
         assert_eq!(
@@ -796,6 +903,7 @@ mod tests {
         let no_page = LinkTarget::OtherDocument {
             path: PathBuf::from("/docs/spec/sws_os.pdf"),
             dest: None,
+            fragment: None,
         };
         assert_eq!(
             describe(&no_page, &sizes(1), &[], &Outline::new()).text(),
@@ -946,6 +1054,7 @@ mod tests {
                 page: 6,
                 kind: DestKind::Fit,
             }),
+            fragment: None,
         };
         for (button, mods) in [
             (ClickButton::Primary, NONE),
@@ -956,7 +1065,8 @@ mod tests {
                 follow(&target, button, mods, &sizes(1)),
                 LinkAction::OpenFile {
                     path: Path::new("/docs/other.pdf").to_path_buf(),
-                    page: Some(6)
+                    page: Some(6),
+                    anchor: None,
                 }
             );
         }
@@ -964,7 +1074,8 @@ mod tests {
             follow(
                 &LinkTarget::OtherDocument {
                     path: PathBuf::from("/docs/other.pdf"),
-                    dest: None
+                    dest: None,
+                    fragment: None,
                 },
                 ClickButton::Primary,
                 NONE,
@@ -972,8 +1083,110 @@ mod tests {
             ),
             LinkAction::OpenFile {
                 path: PathBuf::from("/docs/other.pdf"),
-                page: None
+                page: None,
+                anchor: None,
             }
+        );
+    }
+
+    #[test]
+    fn a_markdown_link_opens_documents_as_tabs_and_other_files_with_their_program() {
+        let other = |path: &str, fragment: Option<&str>| LinkTarget::OtherDocument {
+            path: PathBuf::from(path),
+            dest: None,
+            fragment: fragment.map(str::to_string),
+        };
+        assert_eq!(
+            follow(
+                &other("/docs/guide/keys.md", Some("설치")),
+                ClickButton::Primary,
+                NONE,
+                &sizes(1)
+            ),
+            LinkAction::OpenFile {
+                path: PathBuf::from("/docs/guide/keys.md"),
+                page: None,
+                anchor: Some("설치".into()),
+            }
+        );
+        assert!(matches!(
+            follow(
+                &other("/docs/NOTES.Markdown", None),
+                ClickButton::Primary,
+                NONE,
+                &sizes(1)
+            ),
+            LinkAction::OpenFile { anchor: None, .. }
+        ));
+        for path in ["/docs/diagram.drawio", "/docs/LICENSE", "/docs/run.sh"] {
+            assert_eq!(
+                follow(&other(path, None), ClickButton::Primary, NONE, &sizes(1)),
+                LinkAction::OpenLocal(PathBuf::from(path)),
+                "{path}"
+            );
+        }
+    }
+
+    #[test]
+    fn only_plain_local_files_go_to_the_default_program() {
+        let dir = std::env::temp_dir().join(format!("refdesk-links-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let plain = dir.join("notes.txt");
+        std::fs::write(&plain, "x").expect("write");
+        let script = dir.join("run.sh");
+        std::fs::write(&script, "#!/bin/sh\n").expect("write");
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        let launcher = dir.join("app.desktop");
+        std::fs::write(&launcher, "[Desktop Entry]").expect("write");
+        assert_eq!(local_open_of(&plain), LocalOpen::Confirm);
+        assert_eq!(local_open_of(&script), LocalOpen::Refuse);
+        assert_eq!(local_open_of(&launcher), LocalOpen::Refuse);
+        assert_eq!(local_open_of(&dir.join("missing.txt")), LocalOpen::Refuse);
+        assert_eq!(local_open_of(&dir), LocalOpen::Refuse);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_local_file_is_refused_or_waits_for_a_confirmation() {
+        let file = Some(LocalFileFacts {
+            is_file: true,
+            executable: false,
+        });
+        let exec = Some(LocalFileFacts {
+            is_file: true,
+            executable: true,
+        });
+        let folder = Some(LocalFileFacts {
+            is_file: false,
+            executable: true,
+        });
+        // Formats whose default program may run them still only wait for "Open".
+        for name in [
+            "/d/notes.txt",
+            "/d/tool.jar",
+            "/d/setup.exe",
+            "/d/diagram.drawio",
+        ] {
+            assert_eq!(
+                local_open(Path::new(name), file),
+                LocalOpen::Confirm,
+                "{name}"
+            );
+        }
+        assert_eq!(local_open(Path::new("/d/run.sh"), exec), LocalOpen::Refuse);
+        assert_eq!(
+            local_open(Path::new("/d/app.desktop"), file),
+            LocalOpen::Refuse
+        );
+        assert_eq!(
+            local_open(Path::new("/d/APP.DESKTOP"), file),
+            LocalOpen::Refuse
+        );
+        assert_eq!(local_open(Path::new("/d/sub"), folder), LocalOpen::Refuse);
+        assert_eq!(
+            local_open(Path::new("/d/gone.txt"), None),
+            LocalOpen::Refuse
         );
     }
 

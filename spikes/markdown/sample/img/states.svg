@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="560" height="120" viewBox="0 0 560 120">
+  <rect width="560" height="120" fill="#ffffff"/>
+  <g font-family="sans-serif" font-size="16" text-anchor="middle">
+    <rect x="10" y="40" width="110" height="40" rx="8" fill="#ddf4ff" stroke="#0969da"/><text x="65" y="66">Idle</text>
+    <rect x="150" y="40" width="110" height="40" rx="8" fill="#ddf4ff" stroke="#0969da"/><text x="205" y="66">Starting</text>
+    <rect x="290" y="40" width="110" height="40" rx="8" fill="#dafbe1" stroke="#1a7f37"/><text x="345" y="66">Running</text>
+    <rect x="430" y="40" width="120" height="40" rx="8" fill="#ffebe9" stroke="#cf222e"/><text x="490" y="66">Terminating</text>
+  </g>
+  <g stroke="#57606a" stroke-width="2"><line x1="120" y1="60" x2="150" y2="60"/><line x1="260" y1="60" x2="290" y2="60"/><line x1="400" y1="60" x2="430" y2="60"/></g>
+</svg>

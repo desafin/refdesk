@@ -430,7 +430,7 @@ fn apply(view: &mut ViewState, state: &mut PdfViewUiState, info: &DocumentInfo, 
     let viewport = state.viewport();
     state.region_zoom.remember(view);
     view.zoom = ZoomMode::Custom(plan.zoom);
-    state.sync(view, &info.page_sizes, info.generation, viewport);
+    state.sync(view, &info.page_sizes, info.kind, info.generation, viewport);
     if let Some(layout) = state.layout() {
         let to = scroll_after(layout, plan, viewport);
         state.scroll_to(to);

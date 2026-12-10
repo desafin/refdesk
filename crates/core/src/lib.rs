@@ -11,6 +11,7 @@ pub mod geom;
 pub mod ipc;
 pub mod layout;
 pub mod link;
+pub mod markdown;
 pub mod model;
 pub mod nav;
 pub mod outline;
@@ -28,14 +29,16 @@ pub use diff::{
     Change, ChangeKind, DiffJob, DiffLimits, DiffOptions, DiffResult, Mark, MarkKind, Side, Span,
 };
 pub use engine::{
-    DocStatus, DocumentHandle, DocumentInfo, EngineError, EngineOptions, Notifier, Priority,
-    RenderKey, RenderedImage, RenderedPage,
+    DocKind, DocStatus, DocumentHandle, DocumentInfo, EngineError, EngineOptions, Notifier,
+    Priority, RenderKey, RenderedImage, RenderedPage, is_document_name, markdown_line_length,
+    set_markdown_line_length,
 };
 pub use fingerprint::{FileStamp, fingerprint_file, stamp};
 pub use geom::{Point, Quad, Rect, Size};
 pub use ipc::{IpcListener, IpcRequest, OpenTarget};
 pub use layout::{LayoutParams, PageLayout};
 pub use link::{Link, LinkTarget, RawLink};
+pub use markdown::{MdGeometry, MdLineLength};
 pub use model::{Location, ViewState, ZoomMode};
 pub use nav::dest::{DestKind, Destination};
 pub use nav::history::{History, Place};
@@ -58,9 +61,10 @@ pub use store::{
     CaptureConfig, Config, DefaultZoom, DocRecord, DocStateDb, Language, LayoutNode, Paths, Prefs,
     RecentFolder, ScrollSpeedItem, SearchHistory, SearchHistoryEntry, Session, SessionTab,
     SessionWindow, SessionWorkspace, Theme, TranslateBackendKind, TranslateConfig, atomic_write,
-    clamp_scroll_speed, effective_scroll_speed, effective_translate_config,
-    effective_translate_mode, effective_translate_model, line_scroll_speed,
-    multiplier_of_line_scroll_speed, scroll_speed_label, scroll_speed_menu, step_scroll_speed,
+    clamp_scroll_speed, effective_markdown_line_length, effective_scroll_speed,
+    effective_translate_config, effective_translate_mode, effective_translate_model,
+    line_scroll_speed, multiplier_of_line_scroll_speed, scroll_speed_label, scroll_speed_menu,
+    step_scroll_speed,
 };
 pub use text::{
     CopyOptions, PageText, Selection, TextBlock, TextChar, TextLine, TextPos, selection_text,

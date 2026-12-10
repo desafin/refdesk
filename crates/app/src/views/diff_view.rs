@@ -360,9 +360,13 @@ impl DiffTab {
         follower.view.zoom = zoom;
         if let Some(info) = info {
             let viewport = follower.ui.viewport();
-            follower
-                .ui
-                .sync(&follower.view, &info.page_sizes, info.generation, viewport);
+            follower.ui.sync(
+                &follower.view,
+                &info.page_sizes,
+                info.kind,
+                info.generation,
+                viewport,
+            );
             follower.ui.commit(&mut follower.view);
         }
         true
@@ -1483,7 +1487,7 @@ impl DiffDialog {
             .spawn(move || {
                 let picked = rfd::FileDialog::new()
                     .set_title(tr("diff.dialog_file_title"))
-                    .add_filter(tr("dialog.filter"), &["pdf", "PDF"])
+                    .add_filter(tr("dialog.filter"), crate::app::DOCUMENT_EXTENSIONS)
                     .pick_file();
                 // The receiver is gone only when the dialog was closed meanwhile.
                 let _ = tx.send(picked);
@@ -2057,7 +2061,13 @@ mod tests {
             for side in [Side::Left, Side::Right] {
                 let p = d.side_mut(side);
                 let info = docs.get(p.doc).and_then(|doc| doc.info()).expect("info");
-                p.ui.sync(&p.view, &info.page_sizes, info.generation, viewport);
+                p.ui.sync(
+                    &p.view,
+                    &info.page_sizes,
+                    info.kind,
+                    info.generation,
+                    viewport,
+                );
                 p.ui.commit(&mut p.view);
             }
         }

@@ -21,11 +21,11 @@ use egui::{
 };
 use refdesk_core::layout::{MAX_ZOOM, MIN_ZOOM, PIXELS_PER_POINT_AT_100};
 use refdesk_core::{
-    DocStatus, DocumentHandle, DocumentInfo, LayoutParams, Location, PageLayout, Place, Point,
-    Priority, RenderKey, Size, ViewState, ZoomMode,
+    DocKind, DocStatus, DocumentHandle, DocumentInfo, LayoutParams, Location, PageLayout, Place,
+    Point, Priority, RenderKey, Size, ViewState, ZoomMode,
 };
 
-use crate::action::{Action, OpenTarget};
+use crate::action::{Action, OpenHow, OpenTarget};
 use crate::commands;
 use crate::i18n::tr;
 use crate::overlays::capture::CaptureState;
@@ -44,6 +44,20 @@ use crate::views::textures::{Pick, TextureCache};
 
 /// Vertical space between pages, in logical pixels.
 pub const PAGE_GAP: f32 = 8.0;
+
+/// The space between pages of a document of `kind`: none for Markdown, whose pages read as one
+/// long sheet (MD-3).
+pub fn page_gap(kind: DocKind) -> f32 {
+    match kind {
+        DocKind::Pdf => PAGE_GAP,
+        DocKind::Markdown => 0.0,
+    }
+}
+
+/// Whether pages of a document of `kind` get a frame line: not Markdown's (MD-3).
+pub fn page_frame(kind: DocKind) -> bool {
+    kind == DocKind::Pdf
+}
 /// Space around the document, in logical pixels.
 pub const MARGIN: f32 = 12.0;
 /// Pages before and after the visible ones that are rendered sharp ahead of time while the view
@@ -69,6 +83,7 @@ const PAGE_STEP: f32 = 0.9;
 /// What a layout depends on. A different key means a new layout.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct LayoutKey {
+    kind: DocKind,
     generation: u32,
     pages: usize,
     zoom: ZoomMode,
@@ -211,6 +226,8 @@ pub struct PdfViewUiState {
     /// The highlights of the document and the mark letter's wait (ETC-3, ETC-5). Boxed to keep
     /// tabs small.
     pub highlights: Box<HighlightView>,
+    /// A heading id (`other.md#id`) to go to once the document is open (MD-6).
+    pub pending_anchor: Option<String>,
 }
 
 /// The unclamped document location at a content-space point: the nearest page, and the offset
@@ -228,6 +245,11 @@ impl PdfViewUiState {
     /// The current layout, once [`PdfViewUiState::sync`] ran.
     pub fn layout(&self) -> Option<&PageLayout> {
         self.geometry.as_ref().map(|g| &g.layout)
+    }
+
+    /// The kind of the document the last layout was made for.
+    pub fn doc_kind(&self) -> DocKind {
+        self.geometry.as_ref().map_or(DocKind::Pdf, |g| g.key.kind)
     }
 
     /// The current scroll offset in content space.
@@ -293,12 +315,20 @@ impl PdfViewUiState {
     /// Brings the layout and the scroll offset up to date for a frame: see the module comment
     /// for when the offset follows the anchor. A zoom change made outside the view (menu,
     /// shortcut) keeps the document point at the middle of the viewport in place.
-    pub fn sync(&mut self, view: &ViewState, page_sizes: &[Size], generation: u32, viewport: Size) {
+    pub fn sync(
+        &mut self,
+        view: &ViewState,
+        page_sizes: &[Size],
+        kind: DocKind,
+        generation: u32,
+        viewport: Size,
+    ) {
         let previous_zoom = self.geometry.as_ref().map(|g| g.key.zoom);
         if view.zoom == ZoomMode::FitPage && previous_zoom != Some(ZoomMode::FitPage) {
             self.fit_page = self.current_page.unwrap_or(view.anchor.page);
         }
         let key = LayoutKey {
+            kind,
             generation,
             pages: page_sizes.len(),
             zoom: view.zoom,
@@ -458,7 +488,7 @@ fn params(key: LayoutKey) -> LayoutParams {
     LayoutParams {
         viewport: key.viewport,
         zoom: key.zoom,
-        gap: PAGE_GAP,
+        gap: page_gap(key.kind),
         margin: MARGIN,
         fit_page: key.fit_page,
     }
@@ -725,8 +755,24 @@ fn show_document(
 
     let viewport = Size::new(view_rect.width(), view_rect.height());
     let state = &mut tab.ui;
-    state.sync(&tab.view, &info.page_sizes, info.generation, viewport);
+    state.sync(
+        &tab.view,
+        &info.page_sizes,
+        info.kind,
+        info.generation,
+        viewport,
+    );
     state.selection.sync_generation(info.generation);
+    // A link to a heading of this document from another one (MD-6) lands once it is open.
+    if let Some(anchor) = state.pending_anchor.take()
+        && let Some(to) = info.anchors.get(&anchor)
+    {
+        cx.queue.push(Action::Navigate {
+            tab: cx.tab_id,
+            to: *to,
+            how: OpenHow::Here,
+        });
+    }
     highlights::handle_keys(ui, &state.highlights, cx.tab_id, cx.queue);
     // In capture mode a drag draws a rectangle and a click follows no link.
     let capturing = state.capture_input(ui, &response, view_rect, cx.focused, cx.tab_id, cx.queue);
@@ -1226,14 +1272,29 @@ fn apply_link_event(
                 LinkAction::Navigate { to, how } => {
                     queue.push(Action::Navigate { tab, to, how });
                 }
-                LinkAction::OpenUrl(url) => ui.ctx().open_url(egui::OpenUrl::new_tab(url)),
-                LinkAction::OpenFile { path, page } => {
-                    queue.push(Action::OpenFiles(vec![OpenTarget { path, page }]));
-                }
-                // The status bar already shows the address while the pointer is on the link.
-                LinkAction::Blocked(url) => log::info!("not opening link {url}"),
+                other => queue_link_action(ui.ctx(), other, queue),
             }
         }
+    }
+}
+
+/// Carries out what following a link to a file or an address does (everything but a jump
+/// inside the document).
+pub fn queue_link_action(ctx: &egui::Context, action: LinkAction, queue: &mut Vec<Action>) {
+    match action {
+        LinkAction::Navigate { .. } => {}
+        LinkAction::OpenUrl(url) => ctx.open_url(egui::OpenUrl::new_tab(url)),
+        LinkAction::OpenFile {
+            path,
+            page,
+            anchor: Some(anchor),
+        } if page.is_none() => queue.push(Action::OpenAtAnchor { path, anchor }),
+        LinkAction::OpenFile { path, page, .. } => {
+            queue.push(Action::OpenFiles(vec![OpenTarget { path, page }]));
+        }
+        LinkAction::OpenLocal(path) => queue.push(Action::OpenWithDefaultApp(path)),
+        // The status bar already shows the address while the pointer is on the link.
+        LinkAction::Blocked(url) => log::info!("not opening link {url}"),
     }
 }
 
@@ -1462,6 +1523,7 @@ fn paint_pages(
     };
     let origin = view_rect.min - to_vec(state.scroll());
     let border = Stroke::new(1.0, Color32::from_black_alpha(90));
+    let framed = page_frame(state.doc_kind());
     let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
     for page in state.visible_pages() {
         let r = layout.page_rect(page);
@@ -1480,7 +1542,9 @@ fn paint_pages(
                 painter.rect_filled(rect, 0.0, crate::theme::blank_page(colors));
             }
         }
-        painter.rect_stroke(rect, 0.0, border, StrokeKind::Outside);
+        if framed {
+            painter.rect_stroke(rect, 0.0, border, StrokeKind::Outside);
+        }
     }
 }
 
@@ -1623,6 +1687,25 @@ mod tests {
         ViewState::new(PathBuf::from("/refdesk-test/a.pdf"))
     }
 
+    #[test]
+    fn markdown_pages_touch_and_have_no_frame() {
+        let sizes = vec![A4; 3];
+        let v = view();
+        let mut s = PdfViewUiState::default();
+        s.sync(&v, &sizes, DocKind::Markdown, 0, Size::new(800.0, 600.0));
+        assert_eq!(s.doc_kind(), DocKind::Markdown);
+        let l = s.layout().expect("layout");
+        assert_eq!(l.page_rect(1).y0, l.page_rect(0).y1);
+        assert_eq!(l.page_rect(2).y0, l.page_rect(1).y1);
+        // The same pages as a PDF keep their gap: a new kind is a new layout.
+        s.sync(&v, &sizes, DocKind::Pdf, 0, Size::new(800.0, 600.0));
+        let l = s.layout().expect("layout");
+        assert_eq!(l.page_rect(1).y0 - l.page_rect(0).y1, PAGE_GAP);
+        assert_eq!(page_gap(DocKind::Markdown), 0.0);
+        assert!(page_frame(DocKind::Pdf));
+        assert!(!page_frame(DocKind::Markdown));
+    }
+
     fn pages(n: usize) -> Vec<Size> {
         vec![A4; n]
     }
@@ -1633,7 +1716,7 @@ mod tests {
         let mut v = view();
         v.zoom = zoom;
         let mut s = PdfViewUiState::default();
-        s.sync(&v, &sizes, 0, Size::new(800.0, 600.0));
+        s.sync(&v, &sizes, DocKind::Pdf, 0, Size::new(800.0, 600.0));
         s.commit(&mut v);
         (s, v, sizes)
     }
@@ -1777,7 +1860,7 @@ mod tests {
         v.zoom = ZoomMode::Custom(1.0);
         v.anchor = Location::new(3, 0.0, 100.0);
         let mut s = PdfViewUiState::default();
-        s.sync(&v, &sizes, 0, Size::new(800.0, 600.0));
+        s.sync(&v, &sizes, DocKind::Pdf, 0, Size::new(800.0, 600.0));
         let layout = s.layout().expect("layout").clone();
         let p = layout.content_pos(v.anchor);
         assert!(close(s.scroll().y, p.y));
@@ -1790,7 +1873,7 @@ mod tests {
     fn scrolling_moves_the_anchor() {
         let (mut s, mut v, sizes) = synced(10, ZoomMode::Custom(1.0));
         let before = v.anchor;
-        s.sync(&v, &sizes, 0, Size::new(800.0, 600.0));
+        s.sync(&v, &sizes, DocKind::Pdf, 0, Size::new(800.0, 600.0));
         s.scroll_by(Point::new(0.0, 2000.0));
         s.commit(&mut v);
         assert_ne!(v.anchor, before);
@@ -1806,7 +1889,7 @@ mod tests {
         s.commit(&mut v);
         let scroll = s.scroll();
         for _ in 0..3 {
-            s.sync(&v, &sizes, 0, Size::new(800.0, 600.0));
+            s.sync(&v, &sizes, DocKind::Pdf, 0, Size::new(800.0, 600.0));
             s.commit(&mut v);
         }
         assert_eq!(s.scroll(), scroll);
@@ -1820,7 +1903,7 @@ mod tests {
         let anchor = v.anchor;
 
         // Fit width: the scale changes with the width, the document point stays at the top.
-        s.sync(&v, &sizes, 0, Size::new(500.0, 900.0));
+        s.sync(&v, &sizes, DocKind::Pdf, 0, Size::new(500.0, 900.0));
         s.commit(&mut v);
         assert_eq!(v.anchor.page, anchor.page);
         assert!(close(v.anchor.y, anchor.y), "{v:?} vs {anchor:?}");
@@ -1833,7 +1916,7 @@ mod tests {
             v.anchor.y < 0.0,
             "the anchor lies in the margin above page 0"
         );
-        s.sync(&v, &sizes, 0, Size::new(640.0, 480.0));
+        s.sync(&v, &sizes, DocKind::Pdf, 0, Size::new(640.0, 480.0));
         s.commit(&mut v);
         // The margin is kept in points, so it shrinks with the fit scale, but the top of the
         // first page stays visible.
@@ -1846,7 +1929,7 @@ mod tests {
         let (mut s, mut v, sizes) = synced(10, ZoomMode::Custom(1.0));
         // What `GoToPage` does.
         v.anchor = Location::new(4, 0.0, 0.0);
-        s.sync(&v, &sizes, 0, Size::new(800.0, 600.0));
+        s.sync(&v, &sizes, DocKind::Pdf, 0, Size::new(800.0, 600.0));
         s.commit(&mut v);
         assert_eq!(v.anchor.page, 4);
         assert!(close(v.anchor.y, 0.0));
@@ -1876,7 +1959,7 @@ mod tests {
         // The next frame does not move anything: the zoom is the view's own.
         s.commit(&mut v);
         let scroll = s.scroll();
-        s.sync(&v, &sizes, 0, Size::new(800.0, 600.0));
+        s.sync(&v, &sizes, DocKind::Pdf, 0, Size::new(800.0, 600.0));
         assert_eq!(s.scroll(), scroll);
     }
 
@@ -1923,7 +2006,7 @@ mod tests {
 
         // What `SetZoom` does.
         v.zoom = ZoomMode::Custom(2.0);
-        s.sync(&v, &sizes, 0, viewport);
+        s.sync(&v, &sizes, DocKind::Pdf, 0, viewport);
         s.commit(&mut v);
         let layout = s.layout().expect("layout");
         let p = layout.content_pos(middle);
@@ -2002,17 +2085,17 @@ mod tests {
         v.anchor = Location::new(3, 0.0, 0.0);
         let mut s = PdfViewUiState::default();
         let vp = Size::new(800.0, 600.0);
-        s.sync(&v, &sizes, 0, vp);
+        s.sync(&v, &sizes, DocKind::Pdf, 0, vp);
         s.commit(&mut v);
         v.zoom = ZoomMode::FitPage;
-        s.sync(&v, &sizes, 0, vp);
+        s.sync(&v, &sizes, DocKind::Pdf, 0, vp);
         s.commit(&mut v);
         let fit = s.layout().expect("layout").scale();
         assert!(close(fit, (600.0 - 2.0 * MARGIN) / 300.0));
         // Scrolling to another page does not change the scale.
         s.scroll_to(Point::new(0.0, 0.0));
         s.commit(&mut v);
-        s.sync(&v, &sizes, 0, vp);
+        s.sync(&v, &sizes, DocKind::Pdf, 0, vp);
         assert!(close(s.layout().expect("layout").scale(), fit));
     }
 

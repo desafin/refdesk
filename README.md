@@ -55,6 +55,8 @@ Everything else is done in the app. **Help ▸ Getting Started** walks you throu
   OpenAI-compatible service or a built-in engine; projects can translate in the background.
 - **Keep project notes**: projects that collect PDFs (**File ▸ New Project…**), bookmarks, marks
   and highlights with notes, stored without changing the files.
+- **Read Markdown too**: `.md` files open as pages with an outline, links and images, and every
+  feature above works on them.
 
 <img src="docs/images/compare.png" width="900" alt="Two versions of a document compared, with the list of changes">
 
@@ -70,11 +72,11 @@ The screenshots use fictional PDFs in [`assets/demo/`](assets/demo/). More in th
 | Topic | |
 |---|---|
 | [Getting started](docs/guide/en/getting-started.md) | Starting refdesk, the start screen, opening files and folders, the window |
-| [Reading](docs/guide/en/reading.md) | Tabs, splits and windows, zoom, links, outline, history, thumbnails, copying |
+| [Reading](docs/guide/en/reading.md) | Tabs, splits and windows, zoom, links, outline, history, thumbnails, copying, Markdown documents |
 | [Searching](docs/guide/en/search.md) | Find in a document and in all open documents |
 | [Bookmarks, marks and highlights](docs/guide/en/marks.md) | Places and notes kept outside the PDF |
 | [Comparing versions](docs/guide/en/compare.md) | Two versions side by side and the list of changes |
-| [Projects](docs/guide/en/projects.md) | Collecting and importing PDFs, the project trash |
+| [Projects](docs/guide/en/projects.md) | Collecting and importing documents, the project trash |
 | [Translation](docs/guide/en/translation.md) | Using translation and setting up a translation engine |
 | [Keyboard shortcuts](docs/guide/en/shortcuts.md) | Every shortcut, by menu |
 | [Settings and data](docs/guide/en/settings.md) | The settings file and where data is kept |

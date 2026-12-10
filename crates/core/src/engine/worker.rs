@@ -765,6 +765,9 @@ mod tests {
                 page_labels: Vec::new(),
                 title: None,
                 outline: crate::outline::Outline::new(),
+                kind: crate::engine::DocKind::Pdf,
+                line_length: None,
+                anchors: Default::default(),
             })),
             ..State::default()
         };
@@ -804,6 +807,9 @@ mod tests {
             page_labels: Vec::new(),
             title: None,
             outline: crate::outline::Outline::new(),
+            kind: crate::engine::DocKind::Pdf,
+            line_length: None,
+            anchors: Default::default(),
         }));
         st.request_render(key(0), Priority::Visible, t);
         st.request_render(key(2), Priority::Visible, t); // past the end

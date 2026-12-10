@@ -36,6 +36,23 @@ pub use refdesk_core::OpenTarget;
 pub enum Action {
     /// Open these files; the last one gets the focus.
     OpenFiles(Vec<OpenTarget>),
+    /// Open a document and go to one of its headings once it is open: a Markdown link such as
+    /// `other.md#usage` (MD-6).
+    OpenAtAnchor {
+        /// The document.
+        path: PathBuf,
+        /// The heading id.
+        anchor: String,
+    },
+    /// Open a local file that is not a document with the desktop's default program (a link in
+    /// a Markdown document, MD-6). Executables and launchers are refused; anything else waits
+    /// for "Open" in a confirmation.
+    OpenWithDefaultApp(PathBuf),
+    /// The answer of the confirmation of [`Action::OpenWithDefaultApp`]: "Open" or "Cancel".
+    ConfirmOpenWithDefaultApp {
+        /// "Open" was chosen.
+        open: bool,
+    },
     /// Ask for the file chooser.
     OpenFileDialog,
     /// Make this folder the workspace and show it in the explorer (WS-1).
@@ -104,6 +121,9 @@ pub enum Action {
     /// Set the scroll speed multiplier, or `None` to go back to the value of `config.toml`
     /// (VIEW-12). The choice is kept in `prefs.json`.
     SetScrollSpeed(Option<f32>),
+    /// Set the Markdown line length (MD-8); kept in `prefs.json`. Open Markdown documents are
+    /// laid out again.
+    SetMarkdownLineLength(refdesk_core::MdLineLength),
     /// Switch translation mode on or off (TR-1). The choice is kept in `prefs.json`; switching
     /// on loads the model, switching off closes the translation popups.
     ToggleTranslateMode,
@@ -422,6 +442,74 @@ fn set_scroll_speed(state: &mut AppState, speed: Option<f32>, ctx: &egui::Contex
     ctx.request_repaint();
 }
 
+/// Tells the user that a local file a link points to is not opened (an executable, a launcher,
+/// or a file that is not there).
+fn refuse_local_file(state: &mut AppState, path: &Path, ctx: &egui::Context) {
+    log::info!("not opening {} with another program", path.display());
+    let name = path.file_name().map_or_else(
+        || path.display().to_string(),
+        |n| n.to_string_lossy().into(),
+    );
+    dispatch(
+        state,
+        Action::ShowNotice(crate::i18n::tr("link.not_opened").replace("{name}", &name)),
+        ctx,
+    );
+}
+
+/// The open documents to lay out again after the Markdown line length became `line`: the
+/// Markdown documents laid out with another one. A document still opening is reloaded too (it
+/// may have read the old setting); a PDF never.
+pub fn markdown_docs_to_reload<'a>(
+    docs: impl Iterator<Item = (DocId, &'a DocumentHandle)>,
+    line: refdesk_core::MdLineLength,
+) -> Vec<DocId> {
+    docs.filter(|(_, handle)| match handle.info() {
+        Some(info) => {
+            info.kind == refdesk_core::DocKind::Markdown && info.line_length != Some(line)
+        }
+        None => refdesk_core::DocKind::of_path(handle.path()) == refdesk_core::DocKind::Markdown,
+    })
+    .map(|(id, _)| id)
+    .collect()
+}
+
+/// Changes the Markdown line length preference, saves `prefs.json`, makes later openings use it
+/// and lays the open Markdown documents out again (MD-8).
+fn set_markdown_line_length(
+    state: &mut AppState,
+    line: refdesk_core::MdLineLength,
+    ctx: &egui::Context,
+) {
+    state.prefs.markdown_line_length = Some(line);
+    if let Some(paths) = &state.paths
+        && let Err(err) = state.prefs.save(&paths.prefs_file())
+    {
+        log::warn!("could not save {}: {err}", paths.prefs_file().display());
+    }
+    refdesk_core::set_markdown_line_length(line);
+    for id in markdown_docs_to_reload(state.docs.iter(), line) {
+        if let Some(handle) = state.docs.get(id) {
+            handle.reload();
+        }
+    }
+    let name = crate::i18n::tr(markdown_line_length_key(line));
+    state.status_notice = Some(StatusNotice {
+        text: crate::i18n::tr("status.markdown_line_length").replace("{}", name),
+        until: ctx.input(|i| i.time) + SCROLL_NOTICE_SECS,
+    });
+    ctx.request_repaint();
+}
+
+/// The i18n key of a line length's name.
+pub fn markdown_line_length_key(line: refdesk_core::MdLineLength) -> &'static str {
+    match line {
+        refdesk_core::MdLineLength::Narrow => "md.line.narrow",
+        refdesk_core::MdLineLength::Normal => "md.line.normal",
+        refdesk_core::MdLineLength::Wide => "md.line.wide",
+    }
+}
+
 /// Applies one action to the state.
 pub fn dispatch(state: &mut AppState, action: Action, ctx: &egui::Context) {
     match action {
@@ -429,6 +517,40 @@ pub fn dispatch(state: &mut AppState, action: Action, ctx: &egui::Context) {
             for target in targets {
                 open_file(state, target, ctx);
             }
+        }
+        Action::OpenAtAnchor { path, anchor } => {
+            let target = OpenTarget {
+                path: path.clone(),
+                page: None,
+            };
+            open_file(state, target, ctx);
+            let tab = state
+                .docs
+                .find(&normalize_path(&path))
+                .and_then(|doc| existing_tab_for(state, doc));
+            if let Some(Tab::Pdf(pdf)) = tab.and_then(|t| state.tabs.get_mut(t)) {
+                pdf.ui.pending_anchor = Some(anchor);
+            }
+            ctx.request_repaint();
+        }
+        Action::OpenWithDefaultApp(path) => {
+            use crate::views::links::{LocalOpen, local_open_of};
+            match local_open_of(&path) {
+                LocalOpen::Confirm => state.open_confirm = Some(path),
+                LocalOpen::Refuse => refuse_local_file(state, &path, ctx),
+            }
+            ctx.request_repaint();
+        }
+        Action::ConfirmOpenWithDefaultApp { open } => {
+            use crate::views::links::{LocalOpen, local_open_of};
+            if let Some(path) = state.open_confirm.take().filter(|_| open) {
+                // Checked again: the file may have changed while the question was open.
+                match local_open_of(&path) {
+                    LocalOpen::Confirm => crate::views::help::open_path(state, &path, ctx),
+                    LocalOpen::Refuse => refuse_local_file(state, &path, ctx),
+                }
+            }
+            ctx.request_repaint();
         }
         Action::OpenFileDialog => {
             state.file_dialog_requested = true;
@@ -495,6 +617,7 @@ pub fn dispatch(state: &mut AppState, action: Action, ctx: &egui::Context) {
             _ => {}
         },
         Action::SetScrollSpeed(speed) => set_scroll_speed(state, speed, ctx),
+        Action::SetMarkdownLineLength(line) => set_markdown_line_length(state, line, ctx),
         Action::ToggleTranslateMode => translate::toggle_mode(state, ctx),
         Action::TranslateSelection(tab) => translate::translate_selection(state, tab, ctx),
         Action::SetTranslateModel(model) => translate::set_model(state, model, ctx),
@@ -1313,6 +1436,212 @@ fn focus_next_pane(state: &mut AppState) {
     let w = state.focused_window_index();
     if let Some(tab) = state.windows[w].dock.focus_next_pane() {
         state.focus = Some(tab);
+    }
+}
+
+/// Tests of Markdown documents: the line length setting and links between documents (MD-6,
+/// MD-8).
+#[cfg(test)]
+mod markdown_tests {
+    use super::scroll_tests::ScratchDir;
+    use super::*;
+    use crate::views::test_support::watch_repaints;
+    use refdesk_core::{DocKind, MdLineLength, Prefs};
+
+    /// Runs empty frames until `check` holds: egui calls the repaint callback again only after
+    /// a frame has taken the previous request.
+    fn frames_until(
+        ctx: &egui::Context,
+        repaints: &crate::views::test_support::Repaints,
+        what: &str,
+        mut check: impl FnMut() -> bool,
+    ) {
+        let deadline = std::time::Instant::now() + crate::views::test_support::TIMEOUT;
+        loop {
+            ctx.run_ui(egui::RawInput::default(), |_| {})
+                .drop_without_applying_deltas();
+            if check() {
+                return;
+            }
+            repaints.wait_one(what, deadline);
+        }
+    }
+
+    fn info_of(state: &AppState, path: &Path) -> Option<Arc<refdesk_core::DocumentInfo>> {
+        state
+            .docs
+            .get(state.docs.find(&normalize_path(path))?)?
+            .info()
+    }
+
+    #[test]
+    fn a_new_line_length_lays_out_the_open_markdown_documents_again() {
+        let dir = ScratchDir::new("md-line");
+        let md = dir.0.join("notes.md");
+        std::fs::write(&md, "# Notes\n\nSome text.\n").expect("write");
+        let pdf = refdesk_core::testutil::PdfBuilder::new()
+            .page(300.0, 400.0, |p| {
+                p.text(20.0, 50.0, 12.0, "pdf");
+            })
+            .write_temp("md-line");
+        let ctx = egui::Context::default();
+        let repaints = watch_repaints(&ctx);
+        let mut state = AppState::new();
+        state.paths = Some(dir.paths());
+        dispatch(
+            &mut state,
+            Action::OpenFiles(vec![OpenTarget::parse(&md.to_string_lossy())]),
+            &ctx,
+        );
+        dispatch(
+            &mut state,
+            Action::OpenFiles(vec![OpenTarget::parse(&pdf.path().to_string_lossy())]),
+            &ctx,
+        );
+        frames_until(&ctx, &repaints, "both open", || {
+            info_of(&state, &md).is_some() && info_of(&state, pdf.path()).is_some()
+        });
+        let before = info_of(&state, &md).expect("md");
+        assert_eq!(before.kind, DocKind::Markdown);
+        assert_eq!(before.line_length, Some(MdLineLength::Normal));
+        assert_eq!(
+            markdown_docs_to_reload(state.docs.iter(), MdLineLength::Normal),
+            Vec::new()
+        );
+        assert_eq!(
+            markdown_docs_to_reload(state.docs.iter(), MdLineLength::Wide).len(),
+            1,
+            "only the Markdown document"
+        );
+
+        dispatch(
+            &mut state,
+            Action::SetMarkdownLineLength(MdLineLength::Wide),
+            &ctx,
+        );
+        assert_eq!(state.markdown_line_length(), MdLineLength::Wide);
+        assert_eq!(
+            Prefs::load(&dir.paths().prefs_file()).markdown_line_length,
+            Some(MdLineLength::Wide)
+        );
+        assert!(state.status_notice.is_some());
+        frames_until(
+            &ctx,
+            &repaints,
+            "the Markdown document laid out again",
+            || info_of(&state, &md).is_some_and(|i| i.generation == 1),
+        );
+        let after = info_of(&state, &md).expect("md");
+        assert_eq!(after.line_length, Some(MdLineLength::Wide));
+        assert!(after.page_sizes[0].w > before.page_sizes[0].w);
+        assert_eq!(info_of(&state, pdf.path()).expect("pdf").generation, 0);
+        refdesk_core::set_markdown_line_length(MdLineLength::Normal);
+    }
+
+    #[test]
+    fn a_link_to_a_heading_of_another_document_waits_in_its_tab() {
+        let dir = ScratchDir::new("md-anchor");
+        let md = dir.0.join("guide.md");
+        std::fs::write(&md, "# Guide\n\n## Install\n\ntext\n").expect("write");
+        let ctx = egui::Context::default();
+        let mut state = AppState::new();
+        dispatch(
+            &mut state,
+            Action::OpenAtAnchor {
+                path: md.clone(),
+                anchor: "install".into(),
+            },
+            &ctx,
+        );
+        let tab = state.focus.expect("a tab");
+        let pdf = state.tabs.pdf(tab).expect("document tab");
+        assert_eq!(pdf.ui.pending_anchor.as_deref(), Some("install"));
+        // Opening it again by a link focuses the same tab and asks again.
+        dispatch(
+            &mut state,
+            Action::OpenAtAnchor {
+                path: md,
+                anchor: "guide".into(),
+            },
+            &ctx,
+        );
+        assert_eq!(state.focus, Some(tab));
+        let pdf = state.tabs.pdf(tab).expect("document tab");
+        assert_eq!(pdf.ui.pending_anchor.as_deref(), Some("guide"));
+    }
+
+    /// An opener that records what it was asked to open.
+    #[derive(Default)]
+    struct Recorder(std::sync::Mutex<Vec<PathBuf>>);
+
+    impl crate::panels::explorer::FolderOpener for Recorder {
+        fn open_folder(&self, dir: &Path, done: crate::panels::explorer::OpenDone) {
+            self.0.lock().expect("lock").push(dir.to_path_buf());
+            done(Ok(()));
+        }
+    }
+
+    #[test]
+    fn another_local_file_opens_only_after_the_confirmation() {
+        let dir = ScratchDir::new("md-confirm");
+        let file = dir.0.join("tool.jar");
+        std::fs::write(&file, "PK").expect("write");
+        let ctx = egui::Context::default();
+        let mut state = AppState::new();
+        let opener = Arc::new(Recorder::default());
+        state.help.opener = Arc::clone(&opener) as Arc<dyn crate::panels::explorer::FolderOpener>;
+        let opened = |o: &Recorder| o.0.lock().expect("lock").clone();
+
+        // Asked, nothing opened yet.
+        dispatch(&mut state, Action::OpenWithDefaultApp(file.clone()), &ctx);
+        assert_eq!(state.open_confirm.as_deref(), Some(file.as_path()));
+        assert!(opened(&opener).is_empty());
+        // "Cancel".
+        dispatch(
+            &mut state,
+            Action::ConfirmOpenWithDefaultApp { open: false },
+            &ctx,
+        );
+        assert_eq!(state.open_confirm, None);
+        assert!(opened(&opener).is_empty());
+        // Asked again, "Open".
+        dispatch(&mut state, Action::OpenWithDefaultApp(file.clone()), &ctx);
+        dispatch(
+            &mut state,
+            Action::ConfirmOpenWithDefaultApp { open: true },
+            &ctx,
+        );
+        assert_eq!(state.open_confirm, None);
+        assert_eq!(opened(&opener), vec![file.clone()]);
+        // A file that became executable while the question was open is refused after all.
+        use std::os::unix::fs::PermissionsExt;
+        dispatch(&mut state, Action::OpenWithDefaultApp(file.clone()), &ctx);
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        dispatch(
+            &mut state,
+            Action::ConfirmOpenWithDefaultApp { open: true },
+            &ctx,
+        );
+        assert_eq!(opened(&opener).len(), 1);
+        assert!(state.status_notice.is_some());
+    }
+
+    #[test]
+    fn an_executable_a_link_points_to_is_not_started() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = ScratchDir::new("md-exec");
+        let script = dir.0.join("setup.sh");
+        std::fs::write(&script, "#!/bin/sh\n").expect("write");
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        let ctx = egui::Context::default();
+        let mut state = AppState::new();
+        dispatch(&mut state, Action::OpenWithDefaultApp(script), &ctx);
+        assert_eq!(state.open_confirm, None, "not even asked");
+        let notice = state.status_notice.expect("a notice");
+        assert_eq!(
+            notice.text,
+            crate::i18n::tr("link.not_opened").replace("{name}", "setup.sh")
+        );
     }
 }
 

@@ -46,6 +46,15 @@ pub const MAX_ZOOM: f32 = 4.0;
 /// Space between pages in the content.
 pub const PAGE_GAP: f32 = 6.0;
 
+/// The space between pages in a preview of a document of `kind`: none for Markdown, like the
+/// view (MD-3).
+pub fn preview_gap(kind: refdesk_core::DocKind) -> f32 {
+    match kind {
+        refdesk_core::DocKind::Pdf => PAGE_GAP,
+        refdesk_core::DocKind::Markdown => 0.0,
+    }
+}
+
 // ------------------------------------------------------------------------------------------------
 // Place and size
 // ------------------------------------------------------------------------------------------------
@@ -100,8 +109,8 @@ pub fn resized(rect: Rect, dx: f32, dy: f32, view: Size) -> Rect {
 // ------------------------------------------------------------------------------------------------
 
 /// The layout of the content of a pinned preview whose page area is `area`: the pages one under
-/// the other, the widest as wide as the area times `zoom`.
-pub fn content_layout(page_sizes: &[Size], area: Size, zoom: f32) -> PageLayout {
+/// the other `gap` apart (see [`preview_gap`]), the widest as wide as the area times `zoom`.
+pub fn content_layout(page_sizes: &[Size], gap: f32, area: Size, zoom: f32) -> PageLayout {
     let widest = page_sizes.iter().map(|s| s.w).fold(0.0_f32, f32::max);
     let scale = if widest > 0.0 {
         area.w / widest * zoom.clamp(MIN_ZOOM, MAX_ZOOM)
@@ -113,7 +122,7 @@ pub fn content_layout(page_sizes: &[Size], area: Size, zoom: f32) -> PageLayout 
         LayoutParams {
             viewport: area,
             zoom: ZoomMode::Custom(scale / PIXELS_PER_POINT_AT_100),
-            gap: PAGE_GAP,
+            gap,
             margin: 0.0,
             fit_page: 0,
         },
@@ -138,6 +147,7 @@ pub fn scrolled(layout: &PageLayout, anchor: Location, delta: Point, area: Size)
 /// `pointer` (relative to the page area): the document point under the pointer stays there.
 pub fn zoomed(
     page_sizes: &[Size],
+    gap: f32,
     area: Size,
     anchor: Location,
     zoom: f32,
@@ -145,10 +155,10 @@ pub fn zoomed(
     pointer: Point,
 ) -> (Location, f32) {
     let new_zoom = (zoom * factor).clamp(MIN_ZOOM, MAX_ZOOM);
-    let old = content_layout(page_sizes, area, zoom);
+    let old = content_layout(page_sizes, gap, area, zoom);
     let s = content_scroll(&old, anchor, area);
     let under = anchor_at(&old, Point::new(s.x + pointer.x, s.y + pointer.y));
-    let new = content_layout(page_sizes, area, new_zoom);
+    let new = content_layout(page_sizes, gap, area, new_zoom);
     let to = new.scroll_to_keep(under, pointer, area);
     (anchor_at(&new, to), new_zoom)
 }
@@ -429,6 +439,7 @@ pub fn show(
     let blank = crate::theme::blank_page(textures.page_colors());
     let visuals = ui.visuals().clone();
     let sizes = &env.info.page_sizes;
+    let gap = preview_gap(env.info.kind);
     let mut closed = None;
     for p in &mut state.links.pinned.items {
         let rect = from_frac(p.frac, view);
@@ -450,7 +461,7 @@ pub fn show(
                 painter.rect_filled(screen, 4.0, visuals.window_fill);
 
                 // The pages.
-                let layout = content_layout(sizes, area, p.zoom);
+                let layout = content_layout(sizes, gap, area, p.zoom);
                 let scroll = content_scroll(&layout, p.anchor, area);
                 let content_painter = painter.with_clip_rect(parts.content);
                 let uv = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
@@ -540,6 +551,7 @@ pub fn show(
                         let at = pos - parts.content.min;
                         let (anchor, zoom) = zoomed(
                             sizes,
+                            gap,
                             area,
                             p.anchor,
                             p.zoom,
@@ -550,7 +562,7 @@ pub fn show(
                         p.zoom = zoom;
                     }
                     if delta != egui::Vec2::ZERO {
-                        let layout = content_layout(sizes, area, p.zoom);
+                        let layout = content_layout(sizes, gap, area, p.zoom);
                         p.anchor =
                             scrolled(&layout, p.anchor, Point::new(-delta.x, -delta.y), area);
                     }
@@ -681,10 +693,21 @@ mod tests {
     }
 
     #[test]
+    fn markdown_pages_touch_in_a_pinned_preview_like_in_the_view() {
+        use refdesk_core::DocKind;
+        let sizes = pages();
+        let area = Size::new(400.0, 300.0);
+        let md = content_layout(&sizes, preview_gap(DocKind::Markdown), area, 1.0);
+        assert_eq!(md.page_rect(1).y0, md.page_rect(0).y1);
+        let pdf = content_layout(&sizes, preview_gap(DocKind::Pdf), area, 1.0);
+        assert!(close(pdf.page_rect(1).y0 - pdf.page_rect(0).y1, PAGE_GAP));
+    }
+
+    #[test]
     fn the_content_scrolls_through_the_pages_and_stops_at_both_ends() {
         let sizes = pages();
         let area = Size::new(400.0, 300.0);
-        let layout = content_layout(&sizes, area, 1.0);
+        let layout = content_layout(&sizes, PAGE_GAP, area, 1.0);
         // The page is as wide as the area.
         assert!(close(layout.page_rect(0).width(), 400.0));
         let start = Location::new(1, 0.0, 700.0);
@@ -710,22 +733,22 @@ mod tests {
         let area = Size::new(400.0, 300.0);
         let anchor = Location::new(1, 0.0, 100.0);
         let pointer = Point::new(200.0, 150.0);
-        let old = content_layout(&sizes, area, 1.0);
+        let old = content_layout(&sizes, PAGE_GAP, area, 1.0);
         let s = content_scroll(&old, anchor, area);
         let under = anchor_at(&old, Point::new(s.x + pointer.x, s.y + pointer.y));
-        let (a, z) = zoomed(&sizes, area, anchor, 1.0, 2.0, pointer);
+        let (a, z) = zoomed(&sizes, PAGE_GAP, area, anchor, 1.0, 2.0, pointer);
         assert!(close(z, 2.0));
-        let new = content_layout(&sizes, area, z);
+        let new = content_layout(&sizes, PAGE_GAP, area, z);
         let s2 = content_scroll(&new, a, area);
         let p = new.content_pos(under);
         assert!(close(p.x - s2.x, pointer.x) && close(p.y - s2.y, pointer.y));
         // Limited.
         assert!(close(
-            zoomed(&sizes, area, anchor, 1.0, 100.0, pointer).1,
+            zoomed(&sizes, PAGE_GAP, area, anchor, 1.0, 100.0, pointer).1,
             MAX_ZOOM
         ));
         assert!(close(
-            zoomed(&sizes, area, anchor, 1.0, 0.01, pointer).1,
+            zoomed(&sizes, PAGE_GAP, area, anchor, 1.0, 0.01, pointer).1,
             MIN_ZOOM
         ));
     }

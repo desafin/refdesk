@@ -50,7 +50,16 @@ pub(super) fn classify(uri: &str, base_dir: Option<&Path>) -> Option<LinkTarget>
         page,
         kind: DestKind::Fit,
     });
-    Some(LinkTarget::OtherDocument { path, dest })
+    // A fragment that is not a list of PDF open parameters (`page=`, `zoom=`, `nameddest=`)
+    // names a place: a heading id of a Markdown document (MD-6).
+    let fragment = fragment
+        .filter(|f| dest.is_none() && !f.is_empty() && !f.contains('='))
+        .map(|f| String::from_utf8_lossy(&percent_decode(f)).into_owned());
+    Some(LinkTarget::OtherDocument {
+        path,
+        dest,
+        fragment,
+    })
 }
 
 fn strip_prefix_ignore_case<'a>(s: &'a str, prefix: &str) -> Option<&'a str> {
@@ -122,6 +131,7 @@ mod tests {
                 page,
                 kind: DestKind::Fit,
             }),
+            fragment: None,
         })
     }
 
@@ -167,6 +177,27 @@ mod tests {
         assert_eq!(
             classify("file://d.pdf#page=1", base),
             other("/home/u/docs/d.pdf", Some(0))
+        );
+    }
+
+    #[test]
+    fn a_named_fragment_is_kept_for_the_other_document() {
+        let base = Some(Path::new("/home/u/docs"));
+        assert_eq!(
+            classify("guide/other.md#%EC%84%A4%EC%B9%98", base),
+            Some(LinkTarget::OtherDocument {
+                path: PathBuf::from("/home/u/docs/guide/other.md"),
+                dest: None,
+                fragment: Some("설치".to_string()),
+            })
+        );
+        assert_eq!(
+            classify("other.md#page=2", base),
+            other("/home/u/docs/other.md", Some(1))
+        );
+        assert_eq!(
+            classify("other.md#", base),
+            other("/home/u/docs/other.md", None)
         );
     }
 

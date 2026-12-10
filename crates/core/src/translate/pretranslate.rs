@@ -33,6 +33,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use super::segment::{SEGMENT_RULES_VERSION, covering, segments, text_hash};
 use super::{TranslateBackend, TranslateError, TranslateKind, TranslateRequest, clean_output};
 use crate::engine::{DocStatus, DocumentHandle, Notifier};
+use crate::markdown::MdLineLength;
 use crate::store::atomic::{atomic_write, quarantine};
 use crate::text::PageText;
 
@@ -235,6 +236,17 @@ pub type SharedStore = Arc<RwLock<PretranslateStore>>;
 /// The 16 hexadecimal digits of the identity's XXH3-64 that name a store file.
 pub fn identity_hash(identity: &str) -> String {
     format!("{:016x}", xxhash_rust::xxh3::xxh3_64(identity.as_bytes()))
+}
+
+/// The key a document's translations are stored under, in place of its fingerprint (see
+/// `fingerprint_file`). For a Markdown document the line length it was laid out with is part
+/// of the key (§4.17): the store keeps translations per page, so another layout is another
+/// document.
+pub fn document_key(fingerprint: &str, line_length: Option<MdLineLength>) -> String {
+    match line_length {
+        Some(line) => format!("{fingerprint}-md-{}", line.as_str()),
+        None => fingerprint.to_string(),
+    }
 }
 
 /// The store file of a document (`fingerprint`, see `fingerprint_file`) and a backend

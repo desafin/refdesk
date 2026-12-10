@@ -31,7 +31,7 @@ use std::time::Duration;
 
 use egui::Ui;
 use refdesk_core::project;
-use refdesk_core::translate::pretranslate::{list, remove_all};
+use refdesk_core::translate::pretranslate::{document_key, list, remove_all};
 use refdesk_core::translate::{
     PageSource, PretranslateJob, PretranslateOptions, PretranslateOrder, PretranslateSettings,
     PretranslateSetup, PretranslateSnapshot, PretranslateStatus, PretranslateStore, SharedStore,
@@ -1070,6 +1070,9 @@ fn load_store(
                     .map_err(|e| log::warn!("cannot read {}: {e}", doc.display()))
                     .ok()?;
                 let pages = PageSource::page_count(&handle)?;
+                // A Markdown document laid out at another line length is another document.
+                let line_length = handle.info().and_then(|i| i.line_length);
+                let fingerprint = document_key(&fingerprint, line_length);
                 let path = store_path(&data, &fingerprint, &identity);
                 let store = PretranslateStore::open(&path, &fingerprint, &identity, pages);
                 let complete = store.is_complete();

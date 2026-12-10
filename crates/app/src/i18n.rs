@@ -57,8 +57,8 @@ pub const TABLE: &[Row] = &[
     ("help.step.open.title", "폴더 열기", "Open a folder"),
     (
         "help.step.open.body",
-        "PDF 가 든 폴더를 고릅니다. 왼쪽 사이드바의 탐색기에 그 폴더의 PDF 가 나타납니다.",
-        "Choose a folder that contains PDFs. Its PDFs appear in the explorer in the left sidebar.",
+        "문서(PDF·Markdown)가 든 폴더를 고릅니다. 왼쪽 사이드바의 탐색기에 그 폴더의 문서가 나타납니다.",
+        "Choose a folder that contains documents (PDF or Markdown). They appear in the explorer in the left sidebar.",
     ),
     ("help.step.choose.title", "문서 고르기", "Choose a document"),
     (
@@ -917,8 +917,8 @@ pub const TABLE: &[Row] = &[
     ("toc.filter_hint", "목차 필터", "Filter contents"),
     (
         "toc.no_document",
-        "목차를 보려면 PDF 문서를 여세요.",
-        "Open a PDF document to see its contents.",
+        "목차를 보려면 문서를 여세요.",
+        "Open a document to see its contents.",
     ),
     (
         "toc.empty",
@@ -954,8 +954,8 @@ pub const TABLE: &[Row] = &[
     ),
     (
         "explorer.empty",
-        "이 폴더에는 PDF 파일이 없습니다",
-        "This folder has no PDF files",
+        "이 폴더에는 문서(PDF·Markdown)가 없습니다",
+        "This folder has no documents (PDF, Markdown)",
     ),
     (
         "explorer.truncated",
@@ -1042,7 +1042,7 @@ pub const TABLE: &[Row] = &[
     ),
     ("cmd.file.new_project", "새 프로젝트…", "New Project…"),
     ("cmd.file.open_project", "프로젝트 열기…", "Open Project…"),
-    ("cmd.file.import", "PDF 가져오기…", "Import PDFs…"),
+    ("cmd.file.import", "문서 가져오기…", "Import Documents…"),
     (
         "cmd.file.import_folder",
         "폴더에서 가져오기…",
@@ -1069,18 +1069,26 @@ pub const TABLE: &[Row] = &[
         "Rename Project",
     ),
     ("project.rename.ok", "바꾸기", "Rename"),
-    ("explorer.import_button", "PDF 가져오기", "Import PDFs"),
+    (
+        "explorer.import_button",
+        "문서 가져오기",
+        "Import Documents",
+    ),
     (
         "explorer.import_tip",
-        "PDF 를 이 프로젝트로 가져옵니다",
-        "Import PDFs into this project",
+        "문서(PDF·Markdown)를 이 프로젝트로 가져옵니다",
+        "Import documents (PDF, Markdown) into this project",
     ),
     (
         "explorer.project_empty",
         "이 프로젝트에는 아직 문서가 없습니다",
         "This project has no documents yet",
     ),
-    ("explorer.import_first", "PDF 가져오기…", "Import PDFs…"),
+    (
+        "explorer.import_first",
+        "문서 가져오기…",
+        "Import Documents…",
+    ),
     (
         "explorer.paste_hint",
         "파일 관리자에서 복사한 파일을 Ctrl+V 로 붙여 넣어도 됩니다",
@@ -1156,8 +1164,8 @@ pub const TABLE: &[Row] = &[
     ),
     (
         "project.new.has_pdfs",
-        "이 폴더의 PDF {n}개가 프로젝트의 문서가 됩니다",
-        "The {n} PDFs in this folder become the project's documents",
+        "이 폴더의 문서 {n}개가 프로젝트의 문서가 됩니다",
+        "The {n} documents in this folder become the project's documents",
     ),
     ("project.open_title", "프로젝트 열기", "Open Project"),
     (
@@ -1165,11 +1173,11 @@ pub const TABLE: &[Row] = &[
         "폴더가 없습니다: {}",
         "The folder does not exist: {}",
     ),
-    ("project.import_title", "가져올 PDF", "PDFs to Import"),
+    ("project.import_title", "가져올 문서", "Documents to Import"),
     (
         "project.import_folder_title",
-        "가져올 PDF 가 있는 폴더",
-        "Folder to Import PDFs From",
+        "가져올 문서가 있는 폴더",
+        "Folder to Import Documents From",
     ),
     ("project.prompt.title", "프로젝트 열기", "Open Project"),
     (
@@ -1211,8 +1219,8 @@ pub const TABLE: &[Row] = &[
     ),
     (
         "project.pick.scanning",
-        "PDF 를 찾는 중…",
-        "Looking for PDFs…",
+        "문서를 찾는 중…",
+        "Looking for documents…",
     ),
     ("project.pick.filter", "경로로 거르기", "Filter by path"),
     ("project.pick.all", "모두 선택", "Select All"),
@@ -1261,7 +1269,11 @@ pub const TABLE: &[Row] = &[
         "이미 있음: {}",
         "already there: {}",
     ),
-    ("project.detail.not_pdf", "PDF 가 아님", "not a PDF"),
+    (
+        "project.detail.not_pdf",
+        "PDF·Markdown 문서가 아님",
+        "not a PDF or Markdown document",
+    ),
     ("project.detail.hidden", "숨김 파일", "hidden file"),
     (
         "project.detail.inside",
@@ -1276,8 +1288,13 @@ pub const TABLE: &[Row] = &[
     ("project.detail.failed", "실패: {}", "failed: {}"),
     (
         "project.detail.not_pdf_count",
-        "PDF 가 아닌 파일 {n}개는 건너뜀",
-        "{n} files that are not PDFs were left out",
+        "문서(PDF·Markdown)가 아닌 파일 {n}개는 건너뜀",
+        "{n} files that are not documents (PDF, Markdown) were left out",
+    ),
+    (
+        "project.detail.images_outside",
+        "Markdown 문서 폴더 밖에 있는 그림 {n}개는 복사하지 않음",
+        "{n} images outside the folder of their Markdown document were not copied",
     ),
     ("project.name.empty", "이름을 입력하세요", "Enter a name"),
     (
@@ -1363,8 +1380,8 @@ pub const TABLE: &[Row] = &[
     ("time.years", "{n}년 전", "{n} years ago"),
     (
         "start.hint",
-        "PDF 파일을 열어 읽기 시작하세요.",
-        "Open a PDF file to start reading.",
+        "PDF 나 Markdown 파일을 열어 읽기 시작하세요.",
+        "Open a PDF or Markdown file to start reading.",
     ),
     ("doc.path", "경로", "Path"),
     ("doc.loading", "여는 중…", "Opening…"),
@@ -1376,9 +1393,48 @@ pub const TABLE: &[Row] = &[
     ),
     ("doc.failed", "열 수 없습니다: {}", "Could not open: {}"),
     ("doc.retry", "다시 시도", "Try Again"),
-    ("dialog.title", "PDF 파일 열기", "Open PDF files"),
-    ("dialog.filter", "PDF 문서", "PDF documents"),
+    ("dialog.title", "문서 열기", "Open documents"),
+    (
+        "dialog.filter",
+        "PDF·Markdown 문서",
+        "PDF and Markdown documents",
+    ),
+    (
+        "link.not_opened",
+        "{name} 은(는) 없거나 실행할 수 있는 파일이라 열지 않았습니다",
+        "{name} was not opened: it is missing or a file that can run",
+    ),
+    (
+        "link.open_confirm_title",
+        "다른 프로그램으로 열까요?",
+        "Open with another program?",
+    ),
+    (
+        "link.open_confirm_body",
+        "링크가 가리키는 이 파일은 문서가 아니어서, 이 형식의 기본 프로그램으로 엽니다. 믿을 수 있는 파일일 때만 여세요.",
+        "The link points to this file, which is not a document; it opens with the default program for its type. Open it only if you trust it.",
+    ),
+    ("link.open_confirm_open", "열기", "Open"),
+    ("link.open_confirm_cancel", "취소", "Cancel"),
     ("dialog.folder_title", "폴더 열기", "Open a folder"),
+    (
+        "menu.markdown_line_length",
+        "Markdown 한 줄 길이",
+        "Markdown Line Length",
+    ),
+    ("md.line.narrow", "좁게", "Narrow"),
+    ("md.line.normal", "보통", "Normal"),
+    ("md.line.wide", "넓게", "Wide"),
+    (
+        "md.line.note",
+        "바꾸면 열린 Markdown 문서를 다시 배치합니다. 하이라이트·책갈피·마크의 위치가 어긋날 수 있습니다.",
+        "Changing it lays open Markdown documents out again. Highlights, bookmarks and marks may end up in the wrong place.",
+    ),
+    (
+        "status.markdown_line_length",
+        "Markdown 한 줄 길이: {}",
+        "Markdown line length: {}",
+    ),
     (
         "cli.help",
         "사용법:
@@ -1389,7 +1445,7 @@ pub const TABLE: &[Row] = &[
 
 옵션:
   --find 글              연 뒤 열린 모든 문서에서 그 글을 찾는다
-  --diff A B             두 PDF 를 비교한다
+  --diff A B             두 문서를 비교한다
   --translate 글         설정된 모델로 번역해 출력하고 끝낸다 (창을 띄우지 않는다)
   --no-single-instance   실행 중인 인스턴스를 찾지 않고 새로 띄운다 (개발용)
   --no-restore           마지막 세션을 복원하지 않는다
@@ -1407,7 +1463,7 @@ pub const TABLE: &[Row] = &[
 
 Options:
   --find text            search all open documents for the text once they are open
-  --diff A B             compare two PDF files
+  --diff A B             compare two documents
   --translate text       translate the text with the configured model, print it and exit (no window)
   --no-single-instance   start a new instance without looking for a running one (for development)
   --no-restore           do not restore the last session
@@ -1585,8 +1641,8 @@ If refdesk is already running, the files open as tabs in its window instead of a
     ("diff.dialog_close", "닫기", "Close"),
     (
         "diff.dialog_file_title",
-        "비교할 PDF 고르기",
-        "Choose a PDF to compare",
+        "비교할 문서 고르기",
+        "Choose a document to compare",
     ),
     ("cmd.view.goto_page", "쪽으로 이동…", "Go to Page…"),
     ("cmd.nav.back", "뒤로", "Back"),

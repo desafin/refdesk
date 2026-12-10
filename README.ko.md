@@ -50,6 +50,7 @@ cd refdesk-<버전>
   프로젝트는 백그라운드에서 미리 번역한다.
 - **프로젝트와 표시**: PDF 를 모으는 프로젝트(**파일 ▸ 새 프로젝트…**), 책갈피·마크·메모 달린
   하이라이트. 파일은 바꾸지 않는다.
+- **Markdown 도 읽기**: `.md` 파일을 목차·링크·그림이 있는 쪽으로 열고, 위의 기능이 모두 된다.
 
 <img src="docs/images/compare.png" width="900" alt="한 문서의 두 판을 비교한 화면과 변경 목록">
 
@@ -65,11 +66,11 @@ cd refdesk-<버전>
 | 주제 | |
 |---|---|
 | [시작하기](docs/guide/ko/getting-started.md) | 실행, 시작 화면, 파일과 폴더 열기, 창의 구성 |
-| [읽기](docs/guide/ko/reading.md) | 탭·분할·여러 창, 줌, 링크, 목차, 기록, 썸네일, 복사 |
+| [읽기](docs/guide/ko/reading.md) | 탭·분할·여러 창, 줌, 링크, 목차, 기록, 썸네일, 복사, Markdown 문서 |
 | [찾기](docs/guide/ko/search.md) | 문서 안에서 찾기와 열린 모든 문서에서 찾기 |
 | [책갈피·마크·하이라이트](docs/guide/ko/marks.md) | PDF 밖에 남기는 자리와 메모 |
 | [버전 비교](docs/guide/ko/compare.md) | 두 판을 나란히, 변경 목록 |
-| [프로젝트](docs/guide/ko/projects.md) | PDF 모으기와 가져오기, 프로젝트 휴지통 |
+| [프로젝트](docs/guide/ko/projects.md) | 문서 모으기와 가져오기, 프로젝트 휴지통 |
 | [번역](docs/guide/ko/translation.md) | 번역 쓰기와 번역 엔진 설정 |
 | [단축키](docs/guide/ko/shortcuts.md) | 모든 단축키를 메뉴별로 |
 | [설정과 자료](docs/guide/ko/settings.md) | 설정 파일과 자료를 두는 곳 |

@@ -15,6 +15,7 @@ use super::atomic::{Loaded, atomic_write, load_with};
 use super::config::{Config, Theme, TranslateConfig};
 use super::{FORMAT_VERSION, json_version, warn_if_newer};
 use crate::diff::{MarginSide, Margins};
+use crate::markdown::MdLineLength;
 use crate::recolor::PageColorsPref;
 
 /// Smallest scroll speed multiplier that is accepted.
@@ -46,6 +47,9 @@ pub struct Prefs {
     /// The scroll speed multiplier picked in the menu. `None` means "use `config.toml`".
     #[serde(skip_serializing_if = "Option::is_none")]
     pub scroll_speed: Option<f32>,
+    /// The Markdown line length picked in the menu (MD-8). `None` means "use `config.toml`".
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub markdown_line_length: Option<MdLineLength>,
     /// Whether translation mode is on. `None` (never switched) means off.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub translate_mode: Option<bool>,
@@ -65,6 +69,7 @@ impl Default for Prefs {
             theme: None,
             page_colors: None,
             scroll_speed: None,
+            markdown_line_length: None,
             translate_mode: None,
             translate_model: None,
             diff_margins: Margins::default(),
@@ -115,12 +120,14 @@ impl Prefs {
                 }
             };
             let diff_margins = load_margins(obj.get("diff_margins"));
+            let markdown_line_length = enum_field(&obj, "markdown_line_length");
             Ok(Loaded {
                 value: Prefs {
                     version: FORMAT_VERSION,
                     theme,
                     page_colors,
                     scroll_speed,
+                    markdown_line_length,
                     translate_mode,
                     translate_model,
                     diff_margins,
@@ -192,6 +199,14 @@ fn enum_field<T: serde::de::DeserializeOwned>(
 /// The theme to use: the preference if there is one, else `config.toml`'s (VIEW-7).
 pub fn effective_theme(prefs: &Prefs, config: &Config) -> Theme {
     prefs.theme.unwrap_or(config.theme)
+}
+
+/// The Markdown line length to use (MD-8): the preference if there is one, else
+/// `config.toml`'s.
+pub fn effective_markdown_line_length(prefs: &Prefs, config: &Config) -> MdLineLength {
+    prefs
+        .markdown_line_length
+        .unwrap_or(config.markdown_line_length)
 }
 
 /// `speed` limited to [`MIN_SCROLL_SPEED`]..=[`MAX_SCROLL_SPEED`]; something that is not a
@@ -450,6 +465,49 @@ mod tests {
             !text.contains("theme") && !text.contains("page_colors"),
             "{text}"
         );
+    }
+
+    #[test]
+    fn the_markdown_line_length_comes_from_the_menu_then_the_config() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("prefs.json");
+        assert_eq!(Config::default().markdown_line_length, MdLineLength::Normal);
+        assert_eq!(
+            config_from("markdown_line_length = \"wide\"\n").markdown_line_length,
+            MdLineLength::Wide
+        );
+        // An unknown value takes the default; the rest of the file is kept.
+        let c = config_from("markdown_line_length = \"huge\"\nscroll_speed = 3.0\n");
+        assert_eq!(
+            (c.markdown_line_length, c.scroll_speed),
+            (MdLineLength::Normal, 3.0)
+        );
+        let prefs = Prefs {
+            markdown_line_length: Some(MdLineLength::Narrow),
+            ..Prefs::default()
+        };
+        prefs.save(&path).unwrap();
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(
+            text.contains("\"markdown_line_length\": \"narrow\""),
+            "{text}"
+        );
+        let back = Prefs::load(&path);
+        assert_eq!(back, prefs);
+        let config = Config {
+            markdown_line_length: MdLineLength::Wide,
+            ..Config::default()
+        };
+        assert_eq!(
+            effective_markdown_line_length(&back, &config),
+            MdLineLength::Narrow
+        );
+        assert_eq!(
+            effective_markdown_line_length(&Prefs::default(), &config),
+            MdLineLength::Wide
+        );
+        fs::write(&path, r#"{"markdown_line_length": "tiny"}"#).unwrap();
+        assert_eq!(Prefs::load(&path).markdown_line_length, None);
     }
 
     #[test]
