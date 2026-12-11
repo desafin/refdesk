@@ -52,6 +52,23 @@ run() {
     fi
 }
 
+# GTK and GNOME Shell trust an icon-theme.cache in a theme folder as long as the folder itself is
+# not newer than the cache, and adding or removing a file in scalable/apps does not change the
+# folder. A cache that another program left there would hide the change until it is rebuilt.
+# Without a cache GTK reads the folders, so nothing is done then.
+refresh_icon_cache() {
+    local theme_dir="$1" tool
+    [ -f "$theme_dir/icon-theme.cache" ] || return 0
+    for tool in gtk-update-icon-cache gtk4-update-icon-cache; do
+        if command -v "$tool" >/dev/null 2>&1; then
+            run "$tool" --force --ignore-theme-index --quiet "$theme_dir" \
+                || echo "note: could not rebuild $theme_dir/icon-theme.cache" >&2
+            return 0
+        fi
+    done
+    echo "note: rebuild $theme_dir/icon-theme.cache with gtk-update-icon-cache to show the change" >&2
+}
+
 if [ "$dry_run" -eq 1 ]; then
     echo "dry run: nothing will be changed"
 fi
@@ -63,6 +80,7 @@ for file in "$bin_dir/refdesk" "$apps_dir/refdesk.desktop" "$icons_dir/refdesk.s
         echo "not installed: $file"
     fi
 done
+refresh_icon_cache "$prefix/share/icons/hicolor"
 
 if command -v update-desktop-database >/dev/null 2>&1 && [ -d "$apps_dir" ]; then
     run update-desktop-database "$apps_dir"
