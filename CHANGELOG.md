@@ -6,6 +6,8 @@ All notable changes to refdesk are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-11
+
 ### Markdown
 
 - Markdown files (`.md`, `.markdown`) open for reading wherever a PDF opens: the file chooser, the
@@ -177,3 +179,4 @@ once, for Linux x86_64 (GNOME on Wayland; built on Ubuntu 24.04).
 [0.1.0]: https://github.com/desafin/refdesk/releases/tag/v0.1.0
 [0.2.0]: https://github.com/desafin/refdesk/releases/tag/v0.2.0
 [0.3.0]: https://github.com/desafin/refdesk/releases/tag/v0.3.0
+[0.4.0]: https://github.com/desafin/refdesk/releases/tag/v0.4.0
