@@ -6,6 +6,8 @@ All notable changes to refdesk are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-11
+
 ### Markdown
 
 - Markdown files (`.md`, `.markdown`) open for reading wherever a PDF opens: the file chooser, the
@@ -27,6 +29,14 @@ All notable changes to refdesk are listed here. The format follows
   folder, at the same relative place; the summary counts images outside the folder.
 - Characters missing from a document's fonts (Korean, symbols) are now taken from the system's fonts
   instead of showing as boxes, in PDFs too.
+
+### App icon
+
+- A new app icon, two pages side by side on a blue tile, replaces the placeholder. It appears in the
+  application menu, the dock and the window switcher once refdesk is installed (`install.sh` or the
+  `.deb`).
+- The README, the user guide, **Help ▸ About** and the application menu entry now mention
+  Markdown.
 
 ## [0.3.0] - 2026-12-02
 
@@ -169,3 +179,4 @@ once, for Linux x86_64 (GNOME on Wayland; built on Ubuntu 24.04).
 [0.1.0]: https://github.com/desafin/refdesk/releases/tag/v0.1.0
 [0.2.0]: https://github.com/desafin/refdesk/releases/tag/v0.2.0
 [0.3.0]: https://github.com/desafin/refdesk/releases/tag/v0.3.0
+[0.4.0]: https://github.com/desafin/refdesk/releases/tag/v0.4.0
