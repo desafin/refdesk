@@ -368,6 +368,50 @@ mod script_tests {
         let _ = std::fs::remove_dir_all(&home);
     }
 
+    /// A stale icon cache in the user's hicolor folder (Chrome leaves one) hides a newly
+    /// installed icon, so both scripts rebuild a cache that is there and leave a missing one alone.
+    #[test]
+    fn scripts_rebuild_an_icon_cache_only_when_there_is_one() {
+        let home = scratch_home("icon-cache");
+        let hicolor = home.join(".local/share/icons/hicolor");
+        let run = |script: &str| {
+            let output = Command::new("bash")
+                .arg(scripts_dir().join(script))
+                .arg("--dry-run")
+                .env("HOME", &home)
+                .output()
+                .expect("run script");
+            assert!(
+                output.status.success(),
+                "{script}: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            // Either the rebuild command or, without the tool, a note naming it.
+            format!(
+                "{}{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            )
+        };
+        for script in ["install.sh", "uninstall.sh"] {
+            let text = run(script);
+            assert!(!text.contains("update-icon-cache"), "{script}:\n{text}");
+        }
+        std::fs::create_dir_all(&hicolor).expect("create hicolor");
+        let cache = hicolor.join("icon-theme.cache");
+        std::fs::write(&cache, b"stale").expect("write cache");
+        for script in ["install.sh", "uninstall.sh"] {
+            let text = run(script);
+            assert!(text.contains("update-icon-cache"), "{script}:\n{text}");
+            assert!(
+                text.contains(&*hicolor.to_string_lossy()),
+                "{script}:\n{text}"
+            );
+        }
+        assert_eq!(std::fs::read(&cache).expect("read cache"), b"stale");
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
     #[test]
     fn unknown_script_options_are_refused() {
         let output = Command::new("bash")

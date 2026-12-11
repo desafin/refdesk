@@ -35,6 +35,8 @@ All notable changes to refdesk are listed here. The format follows
 - A new app icon, two pages side by side on a blue tile, replaces the placeholder. It appears in the
   application menu, the dock and the window switcher once refdesk is installed (`install.sh` or the
   `.deb`).
+- `install.sh` and `uninstall.sh` rebuild the icon cache in `~/.local/share/icons/hicolor` when
+  there is one. A cache left by another program (Chrome makes one) hid the new icon.
 - The README, the user guide, **Help ▸ About** and the application menu entry now mention
   Markdown.
 
