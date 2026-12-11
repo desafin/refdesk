@@ -1,8 +1,10 @@
+<img src="assets/refdesk.svg" width="96" alt="refdesk 아이콘">
+
 # refdesk
 
 [English](README.md)
 
-큰 기술 PDF 여러 개를 나란히 읽고 비교하는 Linux 데스크톱 뷰어.
+큰 기술 PDF와 Markdown 문서 여러 개를 나란히 읽고 비교하는 Linux 데스크톱 뷰어.
 Rust, MuPDF, egui로 만들었다.
 
 <img src="docs/images/overview.png" width="900" alt="문서 두 개를 나란히 띄운 refdesk">
@@ -17,15 +19,16 @@ cd refdesk-<버전>
 ./bin/refdesk
 ```
 
-선택: `./install.sh` 는 refdesk 를 프로그램 메뉴에 등록한다(`--set-default` 를 붙이면 기본 PDF 뷰어로도
-정한다). Debian/Ubuntu 에서는 `.deb` 로 설치해도 된다: `sudo apt install ./refdesk_<버전>_amd64.deb`.
+선택: `./install.sh` 는 refdesk 를 아이콘과 함께 프로그램 메뉴에 등록한다(`--set-default` 를 붙이면
+기본 PDF 뷰어로도 정한다). Debian/Ubuntu 에서는 `.deb` 로 설치해도 된다: `sudo apt install ./refdesk_<버전>_amd64.deb`.
 릴리스 빌드는 glibc 2.39 이상(Ubuntu 24.04 이상)이 필요하다.
 
 그다음은 모두 앱 안에서 한다. **도움말 ▸ 시작하기** 가 첫 단계를 안내한다.
 
 ## 첫 5분
 
-1. **폴더 열기**: **파일 ▸ 폴더 열기…**(`Ctrl+Shift+O`). 폴더의 PDF 가 왼쪽 탐색기에 나온다.
+1. **폴더 열기**: **파일 ▸ 폴더 열기…**(`Ctrl+Shift+O`). 폴더의 PDF 와 Markdown 파일이 왼쪽
+   탐색기에 나온다.
    ([자세히](docs/guide/ko/getting-started.md#파일과-폴더-열기))
 2. **문서 고르기**: 탐색기에서 문서를 누른다. 탐색기 아래에 목차가 나오고, 제목을 누르면 그곳으로 간다.
    ([자세히](docs/guide/ko/reading.md#목차와-절-경로))
@@ -48,7 +51,7 @@ cd refdesk-<버전>
 - **버전 비교**: **보기 ▸ 문서 비교…** 가 두 판을 글 기준으로 맞추고 변경을 절별로 보인다.
 - **읽으며 번역**: 포인터 아래 단어나 선택한 글을 Ollama, OpenAI 호환 서비스, 내장 엔진으로 번역한다.
   프로젝트는 백그라운드에서 미리 번역한다.
-- **프로젝트와 표시**: PDF 를 모으는 프로젝트(**파일 ▸ 새 프로젝트…**), 책갈피·마크·메모 달린
+- **프로젝트와 표시**: 문서를 모으는 프로젝트(**파일 ▸ 새 프로젝트…**), 책갈피·마크·메모 달린
   하이라이트. 파일은 바꾸지 않는다.
 - **Markdown 도 읽기**: `.md` 파일을 목차·링크·그림이 있는 쪽으로 열고, 위의 기능이 모두 된다.
 
@@ -97,7 +100,7 @@ cd refdesk-<버전>
 - 단축키 변경은 지원하지 않는다.
 - PDF 내용이 바뀌어도 하이라이트는 기존 쪽 위치에 남는다.
 - 비교는 텍스트 기반이라 그림 안의 변경은 찾지 못한다.
-- PDF 편집과 인쇄는 지원하지 않는다.
+- 문서 편집과 인쇄는 지원하지 않는다.
 
 ## 라이선스와 참고 자료
 

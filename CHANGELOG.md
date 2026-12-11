@@ -28,6 +28,14 @@ All notable changes to refdesk are listed here. The format follows
 - Characters missing from a document's fonts (Korean, symbols) are now taken from the system's fonts
   instead of showing as boxes, in PDFs too.
 
+### App icon
+
+- A new app icon, two pages side by side on a blue tile, replaces the placeholder. It appears in the
+  application menu, the dock and the window switcher once refdesk is installed (`install.sh` or the
+  `.deb`).
+- The README, the user guide, **Help ▸ About** and the application menu entry now mention
+  Markdown.
+
 ## [0.3.0] - 2026-12-02
 
 ### Help

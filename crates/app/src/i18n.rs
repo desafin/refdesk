@@ -115,8 +115,8 @@ pub const TABLE: &[Row] = &[
     ("help.about.version", "버전 {version}", "Version {version}"),
     (
         "help.about.description",
-        "큰 기술 PDF 여러 개를 나란히 읽고 비교하는 Linux 데스크톱 뷰어.",
-        "A Linux desktop viewer for reading and comparing large technical PDFs side by side.",
+        "큰 기술 PDF와 Markdown 문서 여러 개를 나란히 읽고 비교하는 Linux 데스크톱 뷰어.",
+        "A Linux desktop viewer for reading and comparing large technical PDFs and Markdown documents side by side.",
     ),
     (
         "help.about.license",

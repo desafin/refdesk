@@ -2,9 +2,9 @@
 
 # refdesk user guide
 
-refdesk is a Linux desktop viewer for reading and comparing large technical PDFs side by side.
-This guide shows how to use it from its menus and buttons. Menu paths are written as
-**File ▸ Open Folder…**, with the keyboard shortcut in brackets.
+refdesk is a Linux desktop viewer for reading and comparing large technical PDFs and Markdown
+documents side by side. This guide shows how to use it from its menus and buttons. Menu paths are
+written as **File ▸ Open Folder…**, with the keyboard shortcut in brackets.
 
 ## Contents
 

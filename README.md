@@ -1,9 +1,11 @@
+<img src="assets/refdesk.svg" width="96" alt="refdesk icon">
+
 # refdesk
 
 [한국어](README.ko.md)
 
-A Linux desktop viewer for reading and comparing large technical PDFs side by side.
-Built with Rust, MuPDF and egui.
+A Linux desktop viewer for reading and comparing large technical PDFs and Markdown documents side
+by side. Built with Rust, MuPDF and egui.
 
 <img src="docs/images/overview.png" width="900" alt="refdesk showing two documents side by side">
 
@@ -18,8 +20,8 @@ cd refdesk-<version>
 ./bin/refdesk
 ```
 
-Optional: `./install.sh` adds refdesk to the application menu (`--set-default` also makes it the
-default PDF viewer). On Debian or Ubuntu you can install the `.deb` instead:
+Optional: `./install.sh` adds refdesk and its icon to the application menu (`--set-default` also
+makes it the default PDF viewer). On Debian or Ubuntu you can install the `.deb` instead:
 `sudo apt install ./refdesk_<version>_amd64.deb`. Release builds need glibc 2.39 or newer
 (Ubuntu 24.04 or newer).
 
@@ -27,8 +29,8 @@ Everything else is done in the app. **Help ▸ Getting Started** walks you throu
 
 ## The first five minutes
 
-1. **Open a folder**: **File ▸ Open Folder…** (`Ctrl+Shift+O`). Its PDFs appear in the explorer on
-   the left. ([More](docs/guide/en/getting-started.md#opening-files-and-folders))
+1. **Open a folder**: **File ▸ Open Folder…** (`Ctrl+Shift+O`). Its PDFs and Markdown files appear in
+   the explorer on the left. ([More](docs/guide/en/getting-started.md#opening-files-and-folders))
 2. **Choose a document**: click it in the explorer. Its outline appears below the explorer; click a
    heading to go there. ([More](docs/guide/en/reading.md#outline-and-section-path))
 3. **Preview a link**: rest the pointer on a link. A popup shows the target; click the pin to keep
@@ -53,7 +55,7 @@ Everything else is done in the app. **Help ▸ Getting Started** walks you throu
   changes by section.
 - **Translate as you read**: a word under the pointer or a selected passage, through Ollama, an
   OpenAI-compatible service or a built-in engine; projects can translate in the background.
-- **Keep project notes**: projects that collect PDFs (**File ▸ New Project…**), bookmarks, marks
+- **Keep project notes**: projects that collect documents (**File ▸ New Project…**), bookmarks, marks
   and highlights with notes, stored without changing the files.
 - **Read Markdown too**: `.md` files open as pages with an outline, links and images, and every
   feature above works on them.
@@ -103,7 +105,7 @@ Common shortcuts (all of them: **Help ▸ Keyboard Shortcuts**, `F1`):
 - Shortcuts cannot yet be customized.
 - Highlights stay at their page positions if the PDF content changes.
 - Comparison is text-based; changes inside images are not detected.
-- PDF editing and printing are not supported.
+- Documents cannot be edited or printed.
 
 ## License and acknowledgements
 
