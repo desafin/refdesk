@@ -601,9 +601,15 @@ mod tests {
 
     #[test]
     fn normalize_handles_dot_and_dotdot_for_missing_files() {
-        let a = normalize_path(Path::new("/refdesk-test-missing/dir/./a.pdf"));
-        let b = normalize_path(Path::new("/refdesk-test-missing/other/../dir/a.pdf"));
-        assert_eq!(a, PathBuf::from("/refdesk-test-missing/dir/a.pdf"));
+        let a = normalize_path(Path::new(concat!(test_path!(""), "-missing/dir/./a.pdf")));
+        let b = normalize_path(Path::new(concat!(
+            test_path!(""),
+            "-missing/other/../dir/a.pdf"
+        )));
+        assert_eq!(
+            a,
+            PathBuf::from(concat!(test_path!(""), "-missing/dir/a.pdf"))
+        );
         assert_eq!(a, b);
     }
 
@@ -617,6 +623,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn normalize_resolves_symlinks_of_existing_files() {
         let dir = std::env::temp_dir().join(format!(
             "refdesk-wp14-{}-{:?}",

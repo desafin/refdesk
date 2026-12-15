@@ -16,7 +16,7 @@ pub use crate::commands::shortcut_label;
 use crate::action::Action;
 use crate::commands::{self, COMMANDS, MenuGroup};
 use crate::i18n::{Lang, current_lang, lookup, tr};
-use crate::panels::explorer::{FolderOpener, XdgOpen};
+use crate::panels::explorer::{FolderOpener, SystemOpener};
 use crate::state::{AppState, Tab, TabId};
 
 /// The project's home page.
@@ -109,7 +109,7 @@ pub struct HelpApp {
 impl Default for HelpApp {
     fn default() -> HelpApp {
         HelpApp {
-            opener: Arc::new(XdgOpen),
+            opener: Arc::new(SystemOpener),
             failures: Arc::default(),
             about_open: false,
         }
@@ -1013,7 +1013,7 @@ mod tests {
         assert_eq!(state.main_window().dock.tabs(), vec![first]);
         dispatch(
             &mut state,
-            Action::OpenFiles(vec![OpenTarget::parse("/refdesk-test/a.pdf")]),
+            Action::OpenFiles(vec![OpenTarget::parse(test_path!("/a.pdf"))]),
             &ctx,
         );
         assert_ne!(state.focus, Some(first));
@@ -1199,7 +1199,7 @@ mod tests {
         // Once a document was opened, the start page lists it instead.
         state
             .doc_db
-            .record_folder(Path::new("/refdesk-test/specs"), 100);
+            .record_folder(Path::new(test_path!("/specs")), 100);
         let nodes = named_nodes(&ctx, &mut state);
         assert!(!has(&nodes, tr("start.first_run")));
     }
@@ -1210,14 +1210,14 @@ mod tests {
         let empty = (DocStateDb::default(), Session::default());
         assert!(crate::session::is_first_run(&empty.0, &empty.1));
         let mut folders = DocStateDb::default();
-        folders.record_folder(Path::new("/refdesk-test/specs"), 100);
+        folders.record_folder(Path::new(test_path!("/specs")), 100);
         assert!(!crate::session::is_first_run(&folders, &Session::default()));
         let mut session = Session::default();
         session.tabs.insert(
             "t0".to_owned(),
             refdesk_core::SessionTab::Diff {
-                left: PathBuf::from("/refdesk-test/a.pdf"),
-                right: PathBuf::from("/refdesk-test/b.pdf"),
+                left: PathBuf::from(test_path!("/a.pdf")),
+                right: PathBuf::from(test_path!("/b.pdf")),
             },
         );
         assert!(!crate::session::is_first_run(

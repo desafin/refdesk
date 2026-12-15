@@ -23,10 +23,16 @@ egui_dock.workspace = true
 rfd.workspace = true
 log.workspace = true
 png.workspace = true
-# Local time for capture file names; pure Rust, reads the system time zone itself.
-jiff = { version = "0.2", default-features = false, features = ["std", "tz-system"] }
+# Local time for capture file names; pure Rust, reads the system time zone itself. Windows has no
+# system tz database: `tzdb-bundle-platform` compiles one in there (and nowhere else).
+jiff = { version = "0.2", default-features = false, features = ["std", "tz-system", "tzdb-bundle-platform"] }
 # The clipboard's file list (Ctrl+V of files copied in a file manager). Already built for
 # egui-winit with the same features; named here because egui does not expose file lists.
+arboard = { version = "3.7", default-features = false }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# File dialogs through the xdg-desktop-portal; the Wayland clipboard (as egui-winit builds it).
+rfd = { workspace = true, features = ["xdg-portal", "wayland"] }
 arboard = { version = "3.7", default-features = false, features = ["wayland-data-control"] }
 
 [features]

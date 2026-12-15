@@ -1597,14 +1597,14 @@ mod tests {
             );
             state.focus.expect("focus")
         };
-        let a = open(&mut state, "/refdesk-test/wp55/doc10.pdf");
-        let b = open(&mut state, "/refdesk-test/wp55/doc2.pdf");
+        let a = open(&mut state, test_path!("/wp55/doc10.pdf"));
+        let b = open(&mut state, test_path!("/wp55/doc2.pdf"));
         dispatch(&mut state, Action::DuplicateTab(a), &ctx);
         dispatch(
             &mut state,
             Action::StartDiff {
-                left: PathBuf::from("/refdesk-test/wp55/old.pdf"),
-                right: PathBuf::from("/refdesk-test/wp55/new.pdf"),
+                left: PathBuf::from(test_path!("/wp55/old.pdf")),
+                right: PathBuf::from(test_path!("/wp55/new.pdf")),
             },
             &ctx,
         );

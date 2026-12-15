@@ -1,0 +1,705 @@
+//! The Windows side of [`crate::platform`].
+//!
+//! Filled in by WP-100: the data folders (PORT-3), the single-instance pipe (PORT-4, §4.11),
+//! documents read into memory (PORT-6), `mtime`, `file:` URI bytes and replacing files. The
+//! other functions are safe placeholders that later work packages replace (marked `WP-10x`).
+
+use std::cell::Cell;
+use std::ffi::{OsStr, OsString};
+use std::fs::Metadata;
+use std::io::{self, Read, Write};
+use std::os::windows::ffi::OsStrExt;
+use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+use std::path::{Path, PathBuf};
+use std::ptr;
+use std::sync::Arc;
+use std::time::{Duration, UNIX_EPOCH};
+
+use windows_sys::Win32::Foundation::{
+    ERROR_ACCESS_DENIED, ERROR_BROKEN_PIPE, ERROR_FILE_NOT_FOUND, ERROR_IO_PENDING,
+    ERROR_LOCK_VIOLATION, ERROR_PIPE_BUSY, ERROR_PIPE_CONNECTED, ERROR_PIPE_NOT_CONNECTED,
+    ERROR_SHARING_VIOLATION, ERROR_SUCCESS, FALSE, GENERIC_READ, GENERIC_WRITE, HANDLE,
+    INVALID_HANDLE_VALUE, LocalFree, TRUE, WAIT_OBJECT_0, WAIT_TIMEOUT,
+};
+use windows_sys::Win32::Security::Authorization::{
+    ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, GetSecurityInfo,
+    SDDL_REVISION_1, SE_KERNEL_OBJECT,
+};
+use windows_sys::Win32::Security::{
+    EqualSid, GetTokenInformation, OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID,
+    SECURITY_ATTRIBUTES, TOKEN_QUERY, TOKEN_USER, TokenUser,
+};
+use windows_sys::Win32::Storage::FileSystem::{
+    CreateFileW, FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAG_OVERLAPPED, FILE_SHARE_NONE,
+    OPEN_EXISTING, PIPE_ACCESS_DUPLEX, ReadFile, SECURITY_IDENTIFICATION, SECURITY_SQOS_PRESENT,
+    WriteFile,
+};
+use windows_sys::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
+use windows_sys::Win32::System::Pipes::{
+    ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, PIPE_READMODE_BYTE,
+    PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_WAIT, WaitNamedPipeW,
+};
+use windows_sys::Win32::System::RemoteDesktop::ProcessIdToSessionId;
+use windows_sys::Win32::System::Threading::{
+    CreateEventW, GetCurrentProcess, GetCurrentProcessId, INFINITE, OpenProcessToken,
+    WaitForSingleObject,
+};
+use windows_sys::Win32::UI::WindowsAndMessaging::{ASFW_ANY, AllowSetForegroundWindow};
+
+use super::DocumentSource;
+use crate::store::Paths;
+
+/// Where every single-instance pipe lives.
+const PIPE_PREFIX: &str = r"\\.\pipe\";
+
+/// How often [`replace_file`] tries, and how long it waits in between.
+const REPLACE_TRIES: u32 = 20;
+const REPLACE_PAUSE: Duration = Duration::from_millis(50);
+
+/// The pipe's buffer sizes; a request is one short line.
+const PIPE_BUFFER: u32 = 64 * 1024;
+
+/// How long a server waits, per read, for the client to read its answer and close its end
+/// before disconnecting. A client reads its answer at once; this only bounds a misbehaving one,
+/// which holds the single pipe instance meanwhile.
+const LINGER: Duration = Duration::from_millis(250);
+
+pub(super) fn default_paths() -> Paths {
+    let var = |name: &str| {
+        std::env::var_os(name)
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+    };
+    let base = || directories::BaseDirs::new();
+    let user = directories::UserDirs::new();
+    let app_data = var("APPDATA").or_else(|| base().map(|b| b.config_dir().to_path_buf()));
+    let local_app_data =
+        var("LOCALAPPDATA").or_else(|| base().map(|b| b.data_local_dir().to_path_buf()));
+    let pictures = user
+        .as_ref()
+        .and_then(|u| u.picture_dir().map(Path::to_path_buf));
+    let documents = user
+        .as_ref()
+        .and_then(|u| u.document_dir().map(Path::to_path_buf));
+    let pipe = pipe_name().unwrap_or_else(|err| {
+        // Still private (the pipe's ACL names this user), just not unique per user.
+        log::warn!("cannot read this user's SID or session: {err}");
+        PathBuf::from(format!("{PIPE_PREFIX}refdesk-unknown-user"))
+    });
+    Paths::from_windows_values(
+        app_data,
+        local_app_data,
+        pictures,
+        documents,
+        pipe,
+        &std::env::temp_dir(),
+    )
+}
+
+pub(super) fn mtime_secs(meta: &Metadata) -> i64 {
+    let Ok(modified) = meta.modified() else {
+        return 0;
+    };
+    let secs = |d: Duration| i64::try_from(d.as_secs()).unwrap_or(i64::MAX);
+    match modified.duration_since(UNIX_EPOCH) {
+        Ok(after) => secs(after),
+        // Before 1970: round down, as `st_mtime` does.
+        Err(before) => {
+            let d = before.duration();
+            -secs(d) - i64::from(d.subsec_nanos() > 0)
+        }
+    }
+}
+
+pub(super) fn os_string_from_bytes(bytes: Vec<u8>) -> Option<OsString> {
+    String::from_utf8(bytes).ok().map(OsString::from)
+}
+
+pub(super) fn sync_dir(_dir: &Path) -> io::Result<()> {
+    Ok(())
+}
+
+pub(super) fn replace_file(from: &Path, to: &Path) -> io::Result<()> {
+    let mut tries = 1;
+    loop {
+        match std::fs::rename(from, to) {
+            Err(err) if tries < REPLACE_TRIES && held_open(&err) => {
+                tries += 1;
+                std::thread::sleep(REPLACE_PAUSE);
+            }
+            result => return result,
+        }
+    }
+}
+
+/// Whether a rename failed because another program has the target open.
+fn held_open(err: &io::Error) -> bool {
+    [
+        ERROR_SHARING_VIOLATION,
+        ERROR_ACCESS_DENIED,
+        ERROR_LOCK_VIOLATION,
+    ]
+    .iter()
+    .any(|&code| is_os_error(err, code))
+}
+
+pub(super) fn read_document(path: &Path) -> io::Result<DocumentSource> {
+    std::fs::read(path).map(DocumentSource::Bytes)
+}
+
+pub(super) fn is_executable(_meta: &Metadata) -> bool {
+    // WP-102: executable types (PATHEXT and friends).
+    false
+}
+
+pub(super) fn is_dangerous_to_open(path: &Path, _meta: &Metadata) -> bool {
+    // WP-102: the list of dangerous types and AssocIsDangerous. Until then only documents pass.
+    !super::is_document_name(path)
+}
+
+pub(super) fn is_remote(path: &Path) -> bool {
+    // WP-102: refines this (reserved device names, `file://server/` URIs).
+    super::is_unc_or_device_path(&path.to_string_lossy())
+}
+
+pub(super) fn on_battery() -> Option<bool> {
+    // WP-103: GetSystemPowerStatus.
+    None
+}
+
+pub(super) fn ui_language() -> Option<String> {
+    // WP-103: the user's display language.
+    None
+}
+
+// ------------------------------------------------------------------------------------------------
+// Win32 helpers
+// ------------------------------------------------------------------------------------------------
+
+fn is_os_error(err: &io::Error, code: u32) -> bool {
+    err.raw_os_error() == i32::try_from(code).ok()
+}
+
+/// `text` as a NUL-terminated UTF-16 string.
+fn wide(text: &OsStr) -> Vec<u16> {
+    text.encode_wide().chain(std::iter::once(0)).collect()
+}
+
+/// Memory the system allocated with `LocalAlloc`, freed on drop.
+struct LocalMemory(*mut core::ffi::c_void);
+
+impl Drop for LocalMemory {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            // SAFETY: the pointer came from a function documented to allocate with LocalAlloc,
+            // and nothing else frees it.
+            unsafe { LocalFree(self.0) };
+        }
+    }
+}
+
+/// Calls `f` with the SID of the user this process runs as.
+fn with_user_sid<T>(f: impl FnOnce(PSID) -> io::Result<T>) -> io::Result<T> {
+    let mut token: HANDLE = ptr::null_mut();
+    // SAFETY: the pseudo handle of this process needs no closing; `token` receives a new handle.
+    if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) } == FALSE {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: `token` is a handle this function owns from here on.
+    let token = unsafe { OwnedHandle::from_raw_handle(token) };
+    let mut len = 0u32;
+    // SAFETY: asks for the size only (no buffer); fails with ERROR_INSUFFICIENT_BUFFER.
+    unsafe {
+        GetTokenInformation(
+            token.as_raw_handle(),
+            TokenUser,
+            ptr::null_mut(),
+            0,
+            &mut len,
+        )
+    };
+    if len == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // u64 elements: TOKEN_USER holds pointers, so the buffer must be aligned for them.
+    let mut buf = vec![0u64; (len as usize).div_ceil(8)];
+    // SAFETY: `buf` has room for `len` bytes.
+    let ok = unsafe {
+        GetTokenInformation(
+            token.as_raw_handle(),
+            TokenUser,
+            buf.as_mut_ptr().cast(),
+            len,
+            &mut len,
+        )
+    };
+    if ok == FALSE {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: the call filled `buf` with a TOKEN_USER whose SID points into `buf`, which lives
+    // until `f` returns.
+    let user = unsafe { &*buf.as_ptr().cast::<TOKEN_USER>() };
+    f(user.User.Sid)
+}
+
+/// `S-1-5-21-…`.
+fn sid_string(sid: PSID) -> io::Result<String> {
+    let mut text: *mut u16 = ptr::null_mut();
+    // SAFETY: `sid` is a valid SID; `text` receives a LocalAlloc'ed string.
+    if unsafe { ConvertSidToStringSidW(sid, &mut text) } == FALSE {
+        return Err(io::Error::last_os_error());
+    }
+    let _free = LocalMemory(text.cast());
+    // SAFETY: the string is NUL-terminated and stays allocated until `_free` drops.
+    let units = unsafe {
+        let len = (0..).take_while(|&i| *text.add(i) != 0).count();
+        std::slice::from_raw_parts(text, len)
+    };
+    Ok(String::from_utf16_lossy(units))
+}
+
+/// `\\.\pipe\refdesk-<user SID>-<session ID>`: one per user and logon session (PORT-4).
+fn pipe_name() -> io::Result<PathBuf> {
+    let sid = with_user_sid(sid_string)?;
+    let mut session = 0u32;
+    // SAFETY: plain call with a valid out pointer.
+    if unsafe { ProcessIdToSessionId(GetCurrentProcessId(), &mut session) } == FALSE {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(PathBuf::from(format!(
+        "{PIPE_PREFIX}refdesk-{sid}-{session}"
+    )))
+}
+
+fn is_pipe_name(endpoint: &Path) -> bool {
+    endpoint
+        .to_str()
+        .and_then(|s| s.get(..PIPE_PREFIX.len()))
+        .is_some_and(|p| p.eq_ignore_ascii_case(PIPE_PREFIX))
+}
+
+fn not_a_pipe(endpoint: &Path) -> io::Error {
+    io::Error::new(
+        io::ErrorKind::InvalidInput,
+        format!("{} is not a pipe name", endpoint.display()),
+    )
+}
+
+/// A security descriptor owned by this user whose only entry gives this user full access.
+fn owner_only_descriptor() -> io::Result<LocalMemory> {
+    let sid = with_user_sid(sid_string)?;
+    let sddl = wide(OsStr::new(&format!("O:{sid}D:P(A;;GA;;;{sid})")));
+    let mut descriptor: PSECURITY_DESCRIPTOR = ptr::null_mut();
+    // SAFETY: `sddl` is NUL-terminated; `descriptor` receives a LocalAlloc'ed descriptor.
+    let ok = unsafe {
+        ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            sddl.as_ptr(),
+            SDDL_REVISION_1,
+            &mut descriptor,
+            ptr::null_mut(),
+        )
+    };
+    if ok == FALSE {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(LocalMemory(descriptor))
+}
+
+/// Fails unless this user owns the pipe at the other end of `pipe`: a pipe of our name made
+/// by someone else (before refdesk started) must not receive our file names.
+fn check_owner(pipe: &OwnedHandle, endpoint: &Path) -> io::Result<()> {
+    let mut owner: PSID = ptr::null_mut();
+    let mut descriptor: PSECURITY_DESCRIPTOR = ptr::null_mut();
+    // SAFETY: valid handle and out pointers; the owner points into `descriptor`.
+    let status = unsafe {
+        GetSecurityInfo(
+            pipe.as_raw_handle(),
+            SE_KERNEL_OBJECT,
+            OWNER_SECURITY_INFORMATION,
+            &mut owner,
+            ptr::null_mut(),
+            ptr::null_mut(),
+            ptr::null_mut(),
+            &mut descriptor,
+        )
+    };
+    if status != ERROR_SUCCESS {
+        return Err(io::Error::from_raw_os_error(status as i32));
+    }
+    let _free = LocalMemory(descriptor);
+    // SAFETY: both are valid SIDs while `_free` and the token buffer live.
+    let ours = with_user_sid(|me| Ok(unsafe { EqualSid(me, owner) } != FALSE))?;
+    if ours {
+        Ok(())
+    } else {
+        Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            format!("{} belongs to another user", endpoint.display()),
+        ))
+    }
+}
+
+fn timeout_ms(timeout: Option<Duration>) -> u32 {
+    match timeout {
+        None => INFINITE,
+        Some(t) => u32::try_from(t.as_millis()).map_or(INFINITE - 1, |ms| ms.min(INFINITE - 1)),
+    }
+}
+
+/// Starts one overlapped operation on `handle` with `start` and waits for it, at most
+/// `timeout`. Returns the number of bytes transferred. On a timeout the operation is cancelled
+/// and waited for, so the buffers it uses are free again when this returns.
+fn overlapped(
+    handle: HANDLE,
+    timeout: Option<Duration>,
+    start: impl FnOnce(*mut OVERLAPPED) -> windows_sys::core::BOOL,
+) -> io::Result<u32> {
+    // SAFETY: plain call; no name, no security attributes. Manual reset, not signalled.
+    let event = unsafe { CreateEventW(ptr::null(), TRUE, FALSE, ptr::null()) };
+    if event.is_null() {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: a new handle that nothing else owns.
+    let event = unsafe { OwnedHandle::from_raw_handle(event) };
+    let mut ov = OVERLAPPED {
+        hEvent: event.as_raw_handle(),
+        ..OVERLAPPED::default()
+    };
+    if start(&mut ov) == FALSE {
+        let err = io::Error::last_os_error();
+        if !is_os_error(&err, ERROR_IO_PENDING) {
+            return Err(err);
+        }
+        // SAFETY: `ov.hEvent` is the event above.
+        let waited = unsafe { WaitForSingleObject(ov.hEvent, timeout_ms(timeout)) };
+        if waited != WAIT_OBJECT_0 {
+            let mut done = 0u32;
+            // SAFETY: cancels this one operation, then waits for it to finish so that `ov`
+            // and the caller's buffer are no longer in use.
+            let finished = unsafe {
+                CancelIoEx(handle, &ov);
+                GetOverlappedResult(handle, &ov, &mut done, TRUE)
+            };
+            if finished != FALSE {
+                // It completed just before the cancellation.
+                return Ok(done);
+            }
+            return Err(if waited == WAIT_TIMEOUT {
+                io::Error::new(io::ErrorKind::TimedOut, "the pipe did not answer in time")
+            } else {
+                io::Error::last_os_error()
+            });
+        }
+    }
+    let mut done = 0u32;
+    // SAFETY: the operation has completed; this only reads its result.
+    if unsafe { GetOverlappedResult(handle, &ov, &mut done, FALSE) } == FALSE {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(done)
+}
+
+// ------------------------------------------------------------------------------------------------
+// Single instance: a named pipe (docs/ARCHITECTURE.md §4.11)
+// ------------------------------------------------------------------------------------------------
+
+/// One connection of the single-instance pipe.
+pub(crate) struct IpcStream {
+    pipe: Arc<OwnedHandle>,
+    /// The server's end of the one pipe instance (disconnected on drop) or a client's handle.
+    server: bool,
+    timeout: Cell<Option<Duration>>,
+    /// The server wrote something the client may not have read yet.
+    answered: Cell<bool>,
+}
+
+impl IpcStream {
+    fn new(pipe: Arc<OwnedHandle>, server: bool) -> IpcStream {
+        IpcStream {
+            pipe,
+            server,
+            timeout: Cell::new(None),
+            answered: Cell::new(false),
+        }
+    }
+
+    /// Limits every later read and write to `timeout`.
+    pub(crate) fn set_timeout(&self, timeout: Duration) -> io::Result<()> {
+        self.timeout.set(Some(timeout));
+        Ok(())
+    }
+
+    fn handle(&self) -> HANDLE {
+        self.pipe.as_raw_handle()
+    }
+}
+
+impl Read for &IpcStream {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if buf.is_empty() {
+            return Ok(0);
+        }
+        let handle = self.handle();
+        let len = u32::try_from(buf.len()).unwrap_or(u32::MAX);
+        let data = buf.as_mut_ptr();
+        // SAFETY: `buf` outlives the operation (`overlapped` waits for it); no byte count
+        // pointer with an OVERLAPPED, as documented.
+        let read = overlapped(handle, self.timeout.get(), |ov| unsafe {
+            ReadFile(handle, data, len, ptr::null_mut(), ov)
+        });
+        match read {
+            Ok(n) => Ok(n as usize),
+            // The other end closed: the end of the stream.
+            Err(err)
+                if is_os_error(&err, ERROR_BROKEN_PIPE)
+                    || is_os_error(&err, ERROR_PIPE_NOT_CONNECTED) =>
+            {
+                Ok(0)
+            }
+            Err(err) => Err(err),
+        }
+    }
+}
+
+impl Write for &IpcStream {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        if buf.is_empty() {
+            return Ok(0);
+        }
+        let handle = self.handle();
+        let len = u32::try_from(buf.len()).unwrap_or(u32::MAX);
+        let data = buf.as_ptr();
+        // SAFETY: as in `read`.
+        let written = overlapped(handle, self.timeout.get(), |ov| unsafe {
+            WriteFile(handle, data, len, ptr::null_mut(), ov)
+        })?;
+        if self.server {
+            self.answered.set(true);
+        }
+        Ok(written as usize)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+impl Drop for IpcStream {
+    fn drop(&mut self) {
+        if !self.server {
+            return;
+        }
+        if self.answered.get() {
+            // Disconnecting throws away what the client has not read yet, so wait (briefly)
+            // until it has read the answer and closed its end.
+            let me: &IpcStream = self;
+            me.timeout.set(Some(LINGER));
+            let mut rest = [0u8; 256];
+            for _ in 0..4 {
+                match (&*me).read(&mut rest) {
+                    Ok(n) if n > 0 => {}
+                    _ => break,
+                }
+            }
+        }
+        // SAFETY: the server's handle of the pipe; makes the instance ready for the next client.
+        unsafe { DisconnectNamedPipe(self.handle()) };
+    }
+}
+
+/// The server's end of the single-instance pipe: one pipe instance that serves one client
+/// after the other, so the name never disappears while refdesk runs.
+pub(crate) struct IpcServer {
+    pipe: Arc<OwnedHandle>,
+}
+
+impl IpcServer {
+    /// Creates the pipe `endpoint` (`\\.\pipe\…`): only this user may open it (its ACL names
+    /// only this user, who also owns it), clients on other computers are refused, and if a pipe
+    /// of that name already exists — another instance, or someone trying to take the name — it
+    /// fails with [`io::ErrorKind::AddrInUse`] instead of joining it.
+    pub(crate) fn bind(endpoint: &Path) -> io::Result<IpcServer> {
+        if !is_pipe_name(endpoint) {
+            return Err(not_a_pipe(endpoint));
+        }
+        let name = wide(endpoint.as_os_str());
+        let descriptor = owner_only_descriptor()?;
+        let attributes = SECURITY_ATTRIBUTES {
+            nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
+            lpSecurityDescriptor: descriptor.0,
+            bInheritHandle: FALSE,
+        };
+        // SAFETY: `name` is NUL-terminated; `attributes` and its descriptor live across the call.
+        let pipe = unsafe {
+            CreateNamedPipeW(
+                name.as_ptr(),
+                PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED | FILE_FLAG_FIRST_PIPE_INSTANCE,
+                PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
+                1,
+                PIPE_BUFFER,
+                PIPE_BUFFER,
+                0,
+                &attributes,
+            )
+        };
+        if pipe == INVALID_HANDLE_VALUE {
+            let err = io::Error::last_os_error();
+            if is_os_error(&err, ERROR_ACCESS_DENIED) || is_os_error(&err, ERROR_PIPE_BUSY) {
+                return Err(io::Error::new(
+                    io::ErrorKind::AddrInUse,
+                    format!("another instance is listening on {}", endpoint.display()),
+                ));
+            }
+            return Err(err);
+        }
+        // SAFETY: a new handle that nothing else owns.
+        let pipe = unsafe { OwnedHandle::from_raw_handle(pipe) };
+        Ok(IpcServer {
+            pipe: Arc::new(pipe),
+        })
+    }
+
+    /// Waits for the next client. The previous connection must have been dropped.
+    pub(crate) fn accept(&self) -> io::Result<IpcStream> {
+        let handle = self.pipe.as_raw_handle();
+        // SAFETY: the server handle; `overlapped` waits for the operation to finish.
+        let connected = overlapped(handle, None, |ov| unsafe { ConnectNamedPipe(handle, ov) });
+        match connected {
+            Ok(_) => {}
+            // A client came between the last disconnect and this call: connected already.
+            Err(err) if is_os_error(&err, ERROR_PIPE_CONNECTED) => {}
+            Err(err) => {
+                // For example a client that left before we got to it (ERROR_NO_DATA): free the
+                // instance for the next one.
+                // SAFETY: the server handle.
+                unsafe { DisconnectNamedPipe(handle) };
+                return Err(err);
+            }
+        }
+        Ok(IpcStream::new(Arc::clone(&self.pipe), true))
+    }
+}
+
+pub(super) fn ipc_connect(endpoint: &Path, wait: Duration) -> io::Result<Option<IpcStream>> {
+    if !is_pipe_name(endpoint) {
+        return Err(not_a_pipe(endpoint));
+    }
+    let name = wide(endpoint.as_os_str());
+    let mut waited = false;
+    loop {
+        // SAFETY: `name` is NUL-terminated. The identification level keeps the server from
+        // acting as this user.
+        let pipe = unsafe {
+            CreateFileW(
+                name.as_ptr(),
+                GENERIC_READ | GENERIC_WRITE,
+                FILE_SHARE_NONE,
+                ptr::null(),
+                OPEN_EXISTING,
+                FILE_FLAG_OVERLAPPED | SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION,
+                ptr::null_mut(),
+            )
+        };
+        if pipe != INVALID_HANDLE_VALUE {
+            // SAFETY: a new handle that nothing else owns.
+            let pipe = unsafe { OwnedHandle::from_raw_handle(pipe) };
+            check_owner(&pipe, endpoint)?;
+            // Lets the running instance bring its window forward when it gets the request
+            // (PORT-4). A failure only means its window may flash instead.
+            // SAFETY: plain call.
+            unsafe { AllowSetForegroundWindow(ASFW_ANY) };
+            return Ok(Some(IpcStream::new(Arc::new(pipe), false)));
+        }
+        let err = io::Error::last_os_error();
+        if is_os_error(&err, ERROR_FILE_NOT_FOUND) {
+            return Ok(None);
+        }
+        if !is_os_error(&err, ERROR_PIPE_BUSY) {
+            return Err(err);
+        }
+        if waited {
+            // Still serving someone else after `wait`: like a peer that does not answer.
+            return Ok(None);
+        }
+        waited = true;
+        // SAFETY: `name` is NUL-terminated. Returns when the instance is free or on timeout;
+        // either way the open is tried once more.
+        unsafe { WaitNamedPipeW(name.as_ptr(), timeout_ms(Some(wait))) };
+    }
+}
+
+pub(super) fn ipc_remove_endpoint(_endpoint: &Path) {
+    // A pipe goes away with its last handle.
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_pipe_name_carries_the_user_and_the_session() {
+        let name = pipe_name().unwrap();
+        let name = name.to_str().unwrap();
+        assert!(name.starts_with(r"\\.\pipe\refdesk-S-1-5-"), "{name}");
+        assert!(is_pipe_name(Path::new(name)));
+        assert_eq!(Paths::from_env().socket_path, PathBuf::from(name));
+    }
+
+    #[test]
+    fn a_pipe_is_owned_by_this_user_and_refuses_a_second_server() {
+        let name = PathBuf::from(format!(
+            r"\\.\pipe\refdesk-test-owner-{}",
+            std::process::id()
+        ));
+        let _server = IpcServer::bind(&name).unwrap();
+        let client = ipc_connect(&name, Duration::from_secs(1)).unwrap();
+        assert!(client.is_some(), "check_owner accepted our own pipe");
+        let err = IpcServer::bind(&name).err().unwrap();
+        assert_eq!(err.kind(), io::ErrorKind::AddrInUse);
+    }
+
+    #[test]
+    fn a_path_that_is_not_a_pipe_name_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("r.sock");
+        assert_eq!(
+            IpcServer::bind(&file).err().unwrap().kind(),
+            io::ErrorKind::InvalidInput
+        );
+        assert!(ipc_connect(&file, Duration::ZERO).is_err());
+    }
+
+    #[test]
+    fn a_missing_pipe_is_nobody() {
+        let name = PathBuf::from(format!(
+            r"\\.\pipe\refdesk-test-missing-{}",
+            std::process::id()
+        ));
+        assert!(ipc_connect(&name, Duration::ZERO).unwrap().is_none());
+    }
+
+    #[test]
+    fn mtime_before_1970_rounds_down() {
+        // Only the arithmetic: Windows file times can predate 1970.
+        let d = Duration::from_millis(1500);
+        let secs = |d: Duration| i64::try_from(d.as_secs()).unwrap();
+        assert_eq!(-secs(d) - i64::from(d.subsec_nanos() > 0), -2);
+    }
+
+    #[test]
+    fn non_utf8_uri_bytes_are_refused() {
+        assert_eq!(os_string_from_bytes(vec![b'a', 0xff]), None);
+    }
+
+    #[test]
+    fn data_folders_follow_appdata_and_localappdata() {
+        // Reads the variables of this test process only; nothing is created.
+        let paths = default_paths();
+        if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+            assert_eq!(paths.state_dir, PathBuf::from(local).join("refdesk"));
+        }
+        if let Some(roaming) = std::env::var_os("APPDATA") {
+            assert_eq!(paths.config_dir, PathBuf::from(roaming).join("refdesk"));
+        }
+    }
+}

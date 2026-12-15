@@ -442,7 +442,7 @@ mod tests {
             ZoomMode::FitPage,
             ZoomMode::Custom(1.25),
         ] {
-            let mut view = ViewState::new(std::path::PathBuf::from("/refdesk-test/a.pdf"));
+            let mut view = ViewState::new(std::path::PathBuf::from(test_path!("/a.pdf")));
             view.zoom = mode;
             let mut ui = PdfViewUiState::default();
             ui.sync(
@@ -519,7 +519,7 @@ mod tests {
         );
         dispatch(
             &mut state,
-            Action::OpenFiles(vec![OpenTarget::parse("/refdesk-test/a.pdf")]),
+            Action::OpenFiles(vec![OpenTarget::parse(test_path!("/a.pdf"))]),
             &ctx,
         );
         let (tab, _) = state.focused_pdf().expect("pdf tab");
@@ -584,7 +584,7 @@ mod tests {
         let mut state = AppState::new();
         dispatch(
             &mut state,
-            Action::OpenFiles(vec![OpenTarget::parse("/refdesk-test/a.pdf")]),
+            Action::OpenFiles(vec![OpenTarget::parse(test_path!("/a.pdf"))]),
             &ctx,
         );
         let (tab, _) = state.focused_pdf().expect("pdf tab");

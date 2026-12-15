@@ -379,14 +379,14 @@ impl Slugs {
 fn css(g: &MdGeometry) -> String {
     format!(
         r#"@page {{ margin: {my}pt {mx}pt; }}
-body {{ font-family: "Noto Sans CJK KR", "Noto Sans KR", "NanumGothic", sans-serif; line-height: 1.45; margin: 0; padding: {pad}pt 0; }}
+body {{ font-family: "Noto Sans CJK KR", "Noto Sans KR", "NanumGothic", "Malgun Gothic", sans-serif; line-height: 1.45; margin: 0; padding: {pad}pt 0; }}
 h1 {{ font-size: 1.9em; border-bottom: 1px solid #d0d7de; padding-bottom: 0.2em; margin: 0.4em 0 0.6em 0; }}
 h2 {{ font-size: 1.45em; border-bottom: 1px solid #d0d7de; padding-bottom: 0.15em; margin: 1.2em 0 0.5em 0; }}
 h3 {{ font-size: 1.2em; margin: 1.1em 0 0.4em 0; }}
 h4, h5, h6 {{ font-size: 1em; margin: 1em 0 0.4em 0; }}
 p {{ margin: 0.5em 0; }}
-code {{ font-family: "Noto Sans Mono CJK KR", "D2Coding", "NanumGothicCoding", monospace; font-size: 0.9em; background-color: #eff1f3; }}
-pre {{ font-family: "Noto Sans Mono CJK KR", "D2Coding", "NanumGothicCoding", monospace; font-size: 0.85em; white-space: pre-wrap; background-color: #f6f8fa; border: 1px solid #d0d7de; padding: 8pt; margin: 0.7em 0; }}
+code {{ font-family: "Noto Sans Mono CJK KR", "D2Coding", "NanumGothicCoding", "Consolas", monospace; font-size: 0.9em; background-color: #eff1f3; }}
+pre {{ font-family: "Noto Sans Mono CJK KR", "D2Coding", "NanumGothicCoding", "Consolas", monospace; font-size: 0.85em; white-space: pre-wrap; background-color: #f6f8fa; border: 1px solid #d0d7de; padding: 8pt; margin: 0.7em 0; }}
 pre code {{ background-color: transparent; font-size: 1em; }}
 blockquote {{ margin: 0.7em 0; padding: 0 0 0 10pt; border-left: 3pt solid #d0d7de; color: #57606a; }}
 table {{ border-collapse: collapse; margin: 0.7em 0; }}
@@ -1219,6 +1219,10 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        windows,
+        ignore = "WP-102: an absolute Windows path (C:\\…) in a Markdown link"
+    )]
     fn local_images_lists_existing_local_files_once() {
         let dir = tempfile::tempdir().expect("tempdir");
         std::fs::create_dir(dir.path().join("img")).expect("mkdir");

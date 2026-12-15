@@ -16,7 +16,8 @@
 //!   popup starts a job and while the model loads; the job does not send a segment while it is up.
 //! * Popups read the stores of the open project documents ([`Lookup`]); a store is read on a
 //!   thread when its document opens, and the job fills the same copy.
-//! * It pauses on battery power ([`on_battery`], read every 30 seconds on a thread) unless
+//! * It pauses on battery power ([`refdesk_core::platform::on_battery`], read every 30 seconds on a
+//!   thread) unless
 //!   `[translate] pretranslate_on_battery` says otherwise.
 //!
 //! Only `dispatch` changes this state through [`toggle`], [`toggle_pause`] and [`clear`] (R-6);
@@ -51,8 +52,6 @@ pub const RESUME_DELAY: f64 = 10.0;
 pub const PAGE_SETTLE: f64 = 0.5;
 /// How often the power supply is read.
 pub const POWER_POLL: Duration = Duration::from_secs(30);
-/// Where the power supplies are described.
-pub const POWER_SUPPLY_DIR: &str = "/sys/class/power_supply";
 /// Seconds a notice stays in the status bar.
 const NOTICE_SECS: f64 = 3.0;
 /// How long a clearing waits for the job thread to let go of its store.
@@ -61,29 +60,6 @@ const CLEAR_WAIT: Duration = Duration::from_secs(10);
 // ------------------------------------------------------------------------------------------------
 // Pure decisions
 // ------------------------------------------------------------------------------------------------
-
-/// Whether the machine runs on battery: there are mains supplies (`type` is `Mains`) under
-/// `dir` and none is `online`. A machine without one (a desktop) is on mains.
-pub fn on_battery(dir: &Path) -> bool {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return false;
-    };
-    let mut mains = 0;
-    let mut online = 0;
-    for entry in entries.flatten() {
-        let path = entry.path();
-        let kind = std::fs::read_to_string(path.join("type")).unwrap_or_default();
-        if kind.trim() != "Mains" {
-            continue;
-        }
-        mains += 1;
-        let state = std::fs::read_to_string(path.join("online")).unwrap_or_default();
-        if state.trim() == "1" {
-            online += 1;
-        }
-    }
-    mains > 0 && online == 0
-}
 
 /// Why the job is paused, if it is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -667,14 +643,15 @@ impl Drop for PowerWatch {
 }
 
 impl PowerWatch {
-    fn start(flag: Arc<AtomicBool>, dir: PathBuf, ctx: &egui::Context) -> Option<PowerWatch> {
+    fn start(flag: Arc<AtomicBool>, ctx: &egui::Context) -> Option<PowerWatch> {
         let stop = Arc::new(AtomicBool::new(false));
         let (s, ctx) = (Arc::clone(&stop), ctx.clone());
         let spawned = std::thread::Builder::new()
             .name("refdesk-power".into())
             .spawn(move || {
                 while !s.load(Ordering::Relaxed) {
-                    let battery = on_battery(&dir);
+                    // Unknown (Windows until WP-103) counts as mains.
+                    let battery = refdesk_core::platform::on_battery().unwrap_or(false);
                     if flag.swap(battery, Ordering::Relaxed) != battery {
                         ctx.request_repaint();
                     }
@@ -699,11 +676,7 @@ impl PowerWatch {
 /// At start: the power thread.
 pub fn start(state: &mut AppState, ctx: &egui::Context) {
     let p = &mut state.pretranslate;
-    p.power = PowerWatch::start(
-        Arc::clone(&p.on_battery),
-        PathBuf::from(POWER_SUPPLY_DIR),
-        ctx,
-    );
+    p.power = PowerWatch::start(Arc::clone(&p.on_battery), ctx);
 }
 
 fn notice(state: &mut AppState, text: String, ctx: &egui::Context) {
@@ -1423,37 +1396,8 @@ mod tests {
     }
 
     // ---- power ----
-
-    fn supply(dir: &Path, name: &str, kind: &str, online: Option<&str>) {
-        let d = dir.join(name);
-        std::fs::create_dir_all(&d).unwrap();
-        std::fs::write(d.join("type"), format!("{kind}\n")).unwrap();
-        if let Some(o) = online {
-            std::fs::write(d.join("online"), format!("{o}\n")).unwrap();
-        }
-    }
-
-    #[test]
-    fn battery_is_read_from_the_mains_supplies() {
-        let dir = ScratchDir::new("power");
-        let root = dir.0.join("power_supply");
-        // No folder, no supplies: a desktop on mains.
-        assert!(!on_battery(&root));
-        std::fs::create_dir_all(&root).unwrap();
-        assert!(!on_battery(&root));
-        // A battery alone says nothing about the mains.
-        supply(&root, "BAT1", "Battery", None);
-        assert!(!on_battery(&root));
-        supply(&root, "ADP1", "Mains", Some("0"));
-        assert!(on_battery(&root));
-        supply(&root, "ADP1", "Mains", Some("1"));
-        assert!(!on_battery(&root));
-        // Two mains supplies: one online is enough.
-        supply(&root, "USB0", "Mains", Some("0"));
-        assert!(!on_battery(&root));
-        supply(&root, "ADP1", "Mains", Some("0"));
-        assert!(on_battery(&root));
-    }
+    // Reading the power supply moved to `refdesk_core::platform` (`power_supply_on_battery`),
+    // with its test.
 
     #[test]
     fn the_pause_in_effect() {

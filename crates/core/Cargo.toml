@@ -33,6 +33,24 @@ base64.workspace = true
 # Optional: compiles llama.cpp (needs cmake, libclang and a C++ compiler). Off by default.
 llama-cpp-2 = { workspace = true, optional = true }
 
+[target.'cfg(target_os = "linux")'.dependencies]
+# Must match eframe's fontconfig mode (dlopen); see the workspace Cargo.toml.
+font-kit = { workspace = true, features = ["source-fontconfig-dlopen"] }
+
+[target.'cfg(windows)'.dependencies]
+# `platform::windows` only: named pipes for the single instance, the user's SID and session.
+windows-sys = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_Storage_FileSystem",
+    "Win32_System_IO",
+    "Win32_System_Pipes",
+    "Win32_System_RemoteDesktop",
+    "Win32_System_Threading",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
 [features]
 # Test PDF generator (`testutil` module). Enabled for this crate's own tests through the
 # self dev-dependency below, so `cargo test --workspace` needs no extra flags.

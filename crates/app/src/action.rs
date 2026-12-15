@@ -1584,7 +1584,10 @@ mod markdown_tests {
     #[test]
     fn another_local_file_opens_only_after_the_confirmation() {
         let dir = ScratchDir::new("md-confirm");
-        let file = dir.0.join("tool.jar");
+        // On Windows only documents may go to their program for now (WP-102).
+        let file = dir
+            .0
+            .join(if cfg!(unix) { "tool.jar" } else { "manual.pdf" });
         std::fs::write(&file, "PK").expect("write");
         let ctx = egui::Context::default();
         let mut state = AppState::new();
@@ -1614,18 +1617,22 @@ mod markdown_tests {
         assert_eq!(state.open_confirm, None);
         assert_eq!(opened(&opener), vec![file.clone()]);
         // A file that became executable while the question was open is refused after all.
-        use std::os::unix::fs::PermissionsExt;
-        dispatch(&mut state, Action::OpenWithDefaultApp(file.clone()), &ctx);
-        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).expect("chmod");
-        dispatch(
-            &mut state,
-            Action::ConfirmOpenWithDefaultApp { open: true },
-            &ctx,
-        );
-        assert_eq!(opened(&opener).len(), 1);
-        assert!(state.status_notice.is_some());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            dispatch(&mut state, Action::OpenWithDefaultApp(file.clone()), &ctx);
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+            dispatch(
+                &mut state,
+                Action::ConfirmOpenWithDefaultApp { open: true },
+                &ctx,
+            );
+            assert_eq!(opened(&opener).len(), 1);
+            assert!(state.status_notice.is_some());
+        }
     }
 
+    #[cfg(unix)]
     #[test]
     fn an_executable_a_link_points_to_is_not_started() {
         use std::os::unix::fs::PermissionsExt;
@@ -1797,7 +1804,7 @@ mod tests {
     fn open_files_creates_a_document_and_a_focused_tab() {
         let ctx = egui::Context::default();
         let mut state = AppState::new();
-        open(&mut state, &ctx, "/refdesk-test/a.pdf");
+        open(&mut state, &ctx, test_path!("/a.pdf"));
 
         assert_eq!(state.docs.len(), 1);
         // The start page made room for the document.
@@ -1806,7 +1813,7 @@ mod tests {
         assert_eq!(state.focus, Some(tab));
         let pdf = state.tabs.pdf(tab).expect("a pdf tab");
         let doc = state.docs.get(pdf.doc).expect("the document exists");
-        assert_eq!(doc.path(), Path::new("/refdesk-test/a.pdf"));
+        assert_eq!(doc.path(), Path::new(test_path!("/a.pdf")));
     }
 
     #[test]
@@ -1816,8 +1823,8 @@ mod tests {
         dispatch(
             &mut state,
             Action::OpenFiles(vec![
-                OpenTarget::parse("/refdesk-test/a.pdf"),
-                OpenTarget::parse("/refdesk-test/b.pdf#page=3"),
+                OpenTarget::parse(test_path!("/a.pdf")),
+                OpenTarget::parse(test_path!("/b.pdf#page=3")),
             ]),
             &ctx,
         );
@@ -1833,7 +1840,7 @@ mod tests {
     fn opening_a_missing_file_still_creates_a_tab() {
         let ctx = egui::Context::default();
         let mut state = AppState::new();
-        open(&mut state, &ctx, "/refdesk-test/does/not/exist.pdf");
+        open(&mut state, &ctx, test_path!("/does/not/exist.pdf"));
         assert_eq!(state.docs.len(), 1);
         assert!(state.focused_pdf().is_some());
     }
@@ -1842,12 +1849,12 @@ mod tests {
     fn opening_the_same_path_twice_focuses_the_existing_tab() {
         let ctx = egui::Context::default();
         let mut state = AppState::new();
-        open(&mut state, &ctx, "/refdesk-test/a.pdf");
-        open(&mut state, &ctx, "/refdesk-test/b.pdf");
+        open(&mut state, &ctx, test_path!("/a.pdf"));
+        open(&mut state, &ctx, test_path!("/b.pdf"));
         let first = state.main_window().dock.tabs()[0];
         assert_ne!(state.focus, Some(first));
 
-        open(&mut state, &ctx, "/refdesk-test/a.pdf");
+        open(&mut state, &ctx, test_path!("/a.pdf"));
         assert_eq!(state.docs.len(), 2);
         assert_eq!(state.main_window().dock.tabs().len(), 2);
         assert_eq!(state.focus, Some(first));
@@ -1873,10 +1880,10 @@ mod tests {
     fn reopening_with_a_page_jumps_the_existing_tab() {
         let ctx = egui::Context::default();
         let mut state = AppState::new();
-        open(&mut state, &ctx, "/refdesk-test/a.pdf");
+        open(&mut state, &ctx, test_path!("/a.pdf"));
         dispatch(
             &mut state,
-            Action::OpenFiles(vec![OpenTarget::parse("/refdesk-test/a.pdf#page=5")]),
+            Action::OpenFiles(vec![OpenTarget::parse(test_path!("/a.pdf#page=5"))]),
             &ctx,
         );
         assert_eq!(state.main_window().dock.tabs().len(), 1);
@@ -1889,7 +1896,7 @@ mod tests {
     fn duplicate_tab_makes_a_second_tab_on_the_same_document() {
         let ctx = egui::Context::default();
         let mut state = AppState::new();
-        open(&mut state, &ctx, "/refdesk-test/a.pdf");
+        open(&mut state, &ctx, test_path!("/a.pdf"));
         let (tab, _) = state.focused_pdf().expect("pdf tab");
         dispatch(
             &mut state,
@@ -1926,7 +1933,7 @@ mod tests {
     fn closing_the_last_tab_of_a_document_drops_the_document() {
         let ctx = egui::Context::default();
         let mut state = AppState::new();
-        open(&mut state, &ctx, "/refdesk-test/a.pdf");
+        open(&mut state, &ctx, test_path!("/a.pdf"));
         let (tab, _) = state.focused_pdf().expect("pdf tab");
         dispatch(&mut state, Action::DuplicateTab(tab), &ctx);
         assert_eq!(state.docs.len(), 1);
@@ -1939,7 +1946,7 @@ mod tests {
         // The last one goes: the document goes too.
         dispatch(&mut state, Action::CloseTab(rest), &ctx);
         assert_eq!(state.docs.len(), 0);
-        assert!(state.docs.find(Path::new("/refdesk-test/a.pdf")).is_none());
+        assert!(state.docs.find(Path::new(test_path!("/a.pdf"))).is_none());
     }
 
     #[test]
@@ -1947,7 +1954,7 @@ mod tests {
         let ctx = egui::Context::default();
         let mut state = AppState::new();
         for name in ["a", "b", "c"] {
-            open(&mut state, &ctx, &format!("/refdesk-test/{name}.pdf"));
+            open(&mut state, &ctx, &format!(test_path!("/{}.pdf"), name));
         }
         let tabs = state.main_window().dock.tabs();
         dispatch(&mut state, Action::FocusTab(tabs[1]), &ctx);
@@ -1965,8 +1972,8 @@ mod tests {
     fn closing_an_inactive_tab_keeps_the_active_one() {
         let ctx = egui::Context::default();
         let mut state = AppState::new();
-        open(&mut state, &ctx, "/refdesk-test/a.pdf");
-        open(&mut state, &ctx, "/refdesk-test/b.pdf");
+        open(&mut state, &ctx, test_path!("/a.pdf"));
+        open(&mut state, &ctx, test_path!("/b.pdf"));
         let tabs = state.main_window().dock.tabs();
         dispatch(&mut state, Action::CloseTab(tabs[0]), &ctx);
         assert_eq!(active(&state), Some(tabs[1]));
@@ -1977,7 +1984,7 @@ mod tests {
     fn closing_the_last_tab_shows_the_start_page() {
         let ctx = egui::Context::default();
         let mut state = AppState::new();
-        open(&mut state, &ctx, "/refdesk-test/a.pdf");
+        open(&mut state, &ctx, test_path!("/a.pdf"));
         let (tab, _) = state.focused_pdf().expect("pdf tab");
         dispatch(&mut state, Action::CloseTab(tab), &ctx);
 
@@ -1999,7 +2006,7 @@ mod tests {
         let ctx = egui::Context::default();
         let mut state = AppState::new();
         for name in ["a", "b", "c"] {
-            open(&mut state, &ctx, &format!("/refdesk-test/{name}.pdf"));
+            open(&mut state, &ctx, &format!(test_path!("/{}.pdf"), name));
         }
         let tabs = state.main_window().dock.tabs();
         assert_eq!(active(&state), Some(tabs[2]));
@@ -2026,7 +2033,7 @@ mod tests {
             },
             &ctx,
         );
-        open(&mut state, &ctx, "/refdesk-test/a.pdf");
+        open(&mut state, &ctx, test_path!("/a.pdf"));
         let (tab, _) = state.focused_pdf().expect("pdf tab");
         dispatch(
             &mut state,
@@ -2046,7 +2053,7 @@ mod tests {
     fn go_to_page_moves_to_the_top_of_the_page_and_records_history() {
         let ctx = egui::Context::default();
         let mut state = AppState::new();
-        open(&mut state, &ctx, "/refdesk-test/a.pdf");
+        open(&mut state, &ctx, test_path!("/a.pdf"));
         let (tab, _) = state.focused_pdf().expect("pdf tab");
         dispatch(&mut state, Action::ShowGoToPage(tab), &ctx);
         assert!(state.tabs.pdf(tab).expect("tab").ui.goto.is_some());
@@ -2084,7 +2091,7 @@ mod tests {
     fn duplicated_tabs_start_with_a_fresh_view_state() {
         let ctx = egui::Context::default();
         let mut state = AppState::new();
-        open(&mut state, &ctx, "/refdesk-test/a.pdf");
+        open(&mut state, &ctx, test_path!("/a.pdf"));
         let (tab, _) = state.focused_pdf().expect("pdf tab");
         dispatch(&mut state, Action::ShowGoToPage(tab), &ctx);
         dispatch(&mut state, Action::DuplicateTab(tab), &ctx);
@@ -2107,8 +2114,8 @@ mod tests {
         dispatch(
             &mut state,
             Action::StartDiff {
-                left: PathBuf::from("/refdesk-test/old.pdf"),
-                right: PathBuf::from("/refdesk-test/new.pdf"),
+                left: PathBuf::from(test_path!("/old.pdf")),
+                right: PathBuf::from(test_path!("/new.pdf")),
             },
             &ctx,
         );
@@ -2119,11 +2126,11 @@ mod tests {
         let path_of = |doc: DocId| state.docs.get(doc).expect("document").path().to_path_buf();
         assert_eq!(
             path_of(diff.left.doc),
-            PathBuf::from("/refdesk-test/old.pdf")
+            PathBuf::from(test_path!("/old.pdf"))
         );
         assert_eq!(
             path_of(diff.right.doc),
-            PathBuf::from("/refdesk-test/new.pdf")
+            PathBuf::from(test_path!("/new.pdf"))
         );
         assert_eq!(state.focus, Some(tabs[0]));
     }
@@ -2136,8 +2143,8 @@ mod tests {
             dispatch(
                 &mut state,
                 Action::StartDiff {
-                    left: PathBuf::from("/refdesk-test/same.pdf"),
-                    right: PathBuf::from("/refdesk-test/same.pdf"),
+                    left: PathBuf::from(test_path!("/same.pdf")),
+                    right: PathBuf::from(test_path!("/same.pdf")),
                 },
                 &ctx,
             );
@@ -2161,8 +2168,8 @@ mod tests {
         dispatch(
             &mut state,
             Action::StartDiff {
-                left: PathBuf::from("/refdesk-test/old.pdf"),
-                right: PathBuf::from("/refdesk-test/new.pdf"),
+                left: PathBuf::from(test_path!("/old.pdf")),
+                right: PathBuf::from(test_path!("/new.pdf")),
             },
             &ctx,
         );
@@ -2194,9 +2201,11 @@ mod tests {
     fn dispatch_queued_runs_actions_in_order_and_empties_the_queue() {
         let ctx = egui::Context::default();
         let mut state = AppState::new();
-        state.actions.push(Action::OpenFiles(vec![OpenTarget::parse(
-            "/refdesk-test/a.pdf",
-        )]));
+        state
+            .actions
+            .push(Action::OpenFiles(vec![OpenTarget::parse(test_path!(
+                "/a.pdf"
+            ))]));
         state.actions.push(Action::OpenFileDialog);
         dispatch_queued(&mut state, &ctx);
         assert!(state.actions.is_empty());
@@ -2225,15 +2234,15 @@ mod tests {
     fn opening_a_file_adds_its_tab_to_the_focused_pane() {
         let ctx = egui::Context::default();
         let mut state = AppState::new();
-        open(&mut state, &ctx, "/refdesk-test/a.pdf");
+        open(&mut state, &ctx, test_path!("/a.pdf"));
         let (a, _) = state.focused_pdf().expect("pdf tab");
         let a2 = split(&mut state, &ctx, a, SplitDir::Right);
-        open(&mut state, &ctx, "/refdesk-test/b.pdf");
+        open(&mut state, &ctx, test_path!("/b.pdf"));
         let (b, _) = state.focused_pdf().expect("pdf tab");
         assert_eq!(panes(&state), vec![vec![a], vec![a2, b]]);
 
         dispatch(&mut state, Action::FocusTab(a), &ctx);
-        open(&mut state, &ctx, "/refdesk-test/c.pdf");
+        open(&mut state, &ctx, test_path!("/c.pdf"));
         let (c, _) = state.focused_pdf().expect("pdf tab");
         assert_eq!(panes(&state), vec![vec![a, c], vec![a2, b]]);
         assert_eq!(state.main_window().dock.focused_tab(), Some(c));
@@ -2243,7 +2252,7 @@ mod tests {
     fn splitting_shows_two_independent_views_of_one_document() {
         let ctx = egui::Context::default();
         let mut state = AppState::new();
-        open(&mut state, &ctx, "/refdesk-test/a.pdf");
+        open(&mut state, &ctx, test_path!("/a.pdf"));
         let (a, _) = state.focused_pdf().expect("pdf tab");
         let b = split(&mut state, &ctx, a, SplitDir::Down);
 
@@ -2296,7 +2305,7 @@ mod tests {
         let ctx = egui::Context::default();
         let mut state = AppState::new();
         for name in ["a", "b", "c"] {
-            open(&mut state, &ctx, &format!("/refdesk-test/{name}.pdf"));
+            open(&mut state, &ctx, &format!(test_path!("/{}.pdf"), name));
         }
         let tabs = state.main_window().dock.tabs();
         let other = split(&mut state, &ctx, tabs[0], SplitDir::Right);
@@ -2311,8 +2320,8 @@ mod tests {
     fn closing_the_last_tab_of_a_pane_removes_the_pane_and_focuses_another() {
         let ctx = egui::Context::default();
         let mut state = AppState::new();
-        open(&mut state, &ctx, "/refdesk-test/a.pdf");
-        open(&mut state, &ctx, "/refdesk-test/b.pdf");
+        open(&mut state, &ctx, test_path!("/a.pdf"));
+        open(&mut state, &ctx, test_path!("/b.pdf"));
         let (b, _) = state.focused_pdf().expect("pdf tab");
         let b2 = split(&mut state, &ctx, b, SplitDir::Right);
 
@@ -2326,7 +2335,7 @@ mod tests {
     fn closing_a_tab_in_another_pane_keeps_the_focus() {
         let ctx = egui::Context::default();
         let mut state = AppState::new();
-        open(&mut state, &ctx, "/refdesk-test/a.pdf");
+        open(&mut state, &ctx, test_path!("/a.pdf"));
         let (a, _) = state.focused_pdf().expect("pdf tab");
         let a2 = split(&mut state, &ctx, a, SplitDir::Right);
         dispatch(&mut state, Action::CloseTab(a), &ctx);
@@ -2338,7 +2347,7 @@ mod tests {
     fn closing_every_tab_of_a_split_window_shows_the_start_page() {
         let ctx = egui::Context::default();
         let mut state = AppState::new();
-        open(&mut state, &ctx, "/refdesk-test/a.pdf");
+        open(&mut state, &ctx, test_path!("/a.pdf"));
         let (a, _) = state.focused_pdf().expect("pdf tab");
         let a2 = split(&mut state, &ctx, a, SplitDir::Down);
         dispatch(&mut state, Action::CloseTab(a), &ctx);
@@ -2354,7 +2363,7 @@ mod tests {
     fn reopening_a_closed_tab_restores_its_place() {
         let ctx = egui::Context::default();
         let mut state = AppState::new();
-        open(&mut state, &ctx, "/refdesk-test/a.pdf");
+        open(&mut state, &ctx, test_path!("/a.pdf"));
         let (a, _) = state.focused_pdf().expect("pdf tab");
         dispatch(&mut state, Action::GoToPage { tab: a, page: 12 }, &ctx);
         dispatch(
@@ -2391,7 +2400,7 @@ mod tests {
     fn reopening_a_view_of_a_still_open_document_adds_a_view() {
         let ctx = egui::Context::default();
         let mut state = AppState::new();
-        open(&mut state, &ctx, "/refdesk-test/a.pdf");
+        open(&mut state, &ctx, test_path!("/a.pdf"));
         let (a, _) = state.focused_pdf().expect("pdf tab");
         dispatch(&mut state, Action::DuplicateTab(a), &ctx);
         let (copy, _) = state.focused_pdf().expect("copy");
@@ -2411,18 +2420,18 @@ mod tests {
         let ctx = egui::Context::default();
         let mut state = AppState::new();
         for i in 0..25 {
-            open(&mut state, &ctx, &format!("/refdesk-test/{i}.pdf"));
+            open(&mut state, &ctx, &format!(test_path!("/{}.pdf"), i));
             let (tab, _) = state.focused_pdf().expect("pdf tab");
             dispatch(&mut state, Action::CloseTab(tab), &ctx);
         }
         assert_eq!(state.closed_tabs.len(), MAX_CLOSED_TABS);
         assert_eq!(
             state.closed_tabs.first().map(|c| c.path.clone()),
-            Some(PathBuf::from("/refdesk-test/5.pdf"))
+            Some(PathBuf::from(test_path!("/5.pdf")))
         );
         assert_eq!(
             state.closed_tabs.last().map(|c| c.path.clone()),
-            Some(PathBuf::from("/refdesk-test/24.pdf"))
+            Some(PathBuf::from(test_path!("/24.pdf")))
         );
     }
 
@@ -2431,7 +2440,7 @@ mod tests {
         let ctx = egui::Context::default();
         let mut state = AppState::new();
         for name in ["a", "b", "c"] {
-            open(&mut state, &ctx, &format!("/refdesk-test/{name}.pdf"));
+            open(&mut state, &ctx, &format!(test_path!("/{}.pdf"), name));
         }
         let tabs = state.main_window().dock.tabs();
         let other = split(&mut state, &ctx, tabs[2], SplitDir::Right);
@@ -2447,8 +2456,8 @@ mod tests {
     fn next_tab_and_focus_next_pane_stay_inside_their_scope() {
         let ctx = egui::Context::default();
         let mut state = AppState::new();
-        open(&mut state, &ctx, "/refdesk-test/a.pdf");
-        open(&mut state, &ctx, "/refdesk-test/b.pdf");
+        open(&mut state, &ctx, test_path!("/a.pdf"));
+        open(&mut state, &ctx, test_path!("/b.pdf"));
         let tabs = state.main_window().dock.tabs();
         let right = split(&mut state, &ctx, tabs[1], SplitDir::Right);
 
@@ -2471,12 +2480,12 @@ mod tests {
     fn reopening_an_open_document_focuses_its_tab_in_another_pane() {
         let ctx = egui::Context::default();
         let mut state = AppState::new();
-        open(&mut state, &ctx, "/refdesk-test/a.pdf");
+        open(&mut state, &ctx, test_path!("/a.pdf"));
         let (a, _) = state.focused_pdf().expect("pdf tab");
-        open(&mut state, &ctx, "/refdesk-test/b.pdf");
+        open(&mut state, &ctx, test_path!("/b.pdf"));
         let (b, _) = state.focused_pdf().expect("pdf tab");
         split(&mut state, &ctx, b, SplitDir::Right);
-        open(&mut state, &ctx, "/refdesk-test/a.pdf");
+        open(&mut state, &ctx, test_path!("/a.pdf"));
         assert_eq!(state.focus, Some(a));
         assert_eq!(state.main_window().dock.focused_tab(), Some(a));
         assert_eq!(state.tabs.len(), 3);
@@ -2494,7 +2503,7 @@ mod tests {
     fn navigate_here_moves_the_view_and_back_returns_to_the_exact_spot() {
         let ctx = egui::Context::default();
         let mut state = AppState::new();
-        open(&mut state, &ctx, "/refdesk-test/a.pdf");
+        open(&mut state, &ctx, test_path!("/a.pdf"));
         let (tab, _) = state.focused_pdf().expect("pdf tab");
         // The reader has scrolled into the middle of page 2.
         if let Some(Tab::Pdf(pdf)) = state.tabs.get_mut(tab) {
@@ -2516,7 +2525,7 @@ mod tests {
 
         // Going back leads to where the reader was, including the position inside the page.
         let current = Place {
-            doc: PathBuf::from("/refdesk-test/a.pdf"),
+            doc: PathBuf::from(test_path!("/a.pdf")),
             loc: to,
         };
         let mut history = view(&state, tab).history.clone();
@@ -2532,7 +2541,7 @@ mod tests {
     fn back_and_forward_return_to_the_place_that_was_left_without_new_entries() {
         let ctx = egui::Context::default();
         let mut state = AppState::new();
-        open(&mut state, &ctx, "/refdesk-test/a.pdf");
+        open(&mut state, &ctx, test_path!("/a.pdf"));
         let (tab, _) = state.focused_pdf().expect("pdf tab");
         let start = at(1, 12.0, 250.0);
         let to = at(5, 0.0, 120.0);
@@ -2566,7 +2575,7 @@ mod tests {
     fn back_and_forward_with_nowhere_to_go_change_nothing() {
         let ctx = egui::Context::default();
         let mut state = AppState::new();
-        open(&mut state, &ctx, "/refdesk-test/a.pdf");
+        open(&mut state, &ctx, test_path!("/a.pdf"));
         let (tab, _) = state.focused_pdf().expect("pdf tab");
         let before = view(&state, tab).clone();
         dispatch(&mut state, Action::Back(tab), &ctx);
@@ -2585,7 +2594,7 @@ mod tests {
     fn jumps_back_and_forward_mark_the_place_they_arrive_at() {
         let ctx = egui::Context::default();
         let mut state = AppState::new();
-        open(&mut state, &ctx, "/refdesk-test/a.pdf");
+        open(&mut state, &ctx, test_path!("/a.pdf"));
         let (tab, _) = state.focused_pdf().expect("pdf tab");
         let arrival = |state: &AppState| match state.tabs.get(tab) {
             Some(Tab::Pdf(pdf)) => pdf.ui.links.arrival,
@@ -2622,7 +2631,7 @@ mod tests {
     fn navigating_to_the_same_spot_does_not_grow_the_history() {
         let ctx = egui::Context::default();
         let mut state = AppState::new();
-        open(&mut state, &ctx, "/refdesk-test/a.pdf");
+        open(&mut state, &ctx, test_path!("/a.pdf"));
         let (tab, _) = state.focused_pdf().expect("pdf tab");
         let to = at(3, 0.0, 80.0);
         for _ in 0..3 {
@@ -2655,7 +2664,7 @@ mod tests {
     fn go_to_page_uses_the_same_path_as_navigate() {
         let ctx = egui::Context::default();
         let mut state = AppState::new();
-        open(&mut state, &ctx, "/refdesk-test/a.pdf");
+        open(&mut state, &ctx, test_path!("/a.pdf"));
         let (a, _) = state.focused_pdf().expect("pdf tab");
         dispatch(&mut state, Action::DuplicateTab(a), &ctx);
         let (b, _) = state.focused_pdf().expect("pdf tab");
@@ -2677,7 +2686,7 @@ mod tests {
     fn navigate_in_a_new_tab_leaves_the_original_where_it_was() {
         let ctx = egui::Context::default();
         let mut state = AppState::new();
-        open(&mut state, &ctx, "/refdesk-test/a.pdf");
+        open(&mut state, &ctx, test_path!("/a.pdf"));
         let (a, _) = state.focused_pdf().expect("pdf tab");
         let before = view(&state, a).clone();
         let to = at(7, 0.0, 33.0);
@@ -2711,7 +2720,7 @@ mod tests {
     fn navigate_to_a_split_adds_a_pane() {
         let ctx = egui::Context::default();
         let mut state = AppState::new();
-        open(&mut state, &ctx, "/refdesk-test/a.pdf");
+        open(&mut state, &ctx, test_path!("/a.pdf"));
         let (a, _) = state.focused_pdf().expect("pdf tab");
         let before = view(&state, a).clone();
         assert_eq!(state.main_window().dock.pane_count(), 1);
@@ -2907,14 +2916,14 @@ mod preview_tests {
     fn a_single_click_opens_a_preview_tab_and_the_next_one_replaces_it_in_place() {
         let ctx = egui::Context::default();
         let mut state = AppState::new();
-        open(&mut state, &ctx, "/refdesk-test/wp72/left.pdf");
-        open(&mut state, &ctx, "/refdesk-test/wp72/right.pdf");
+        open(&mut state, &ctx, test_path!("/wp72/left.pdf"));
+        open(&mut state, &ctx, test_path!("/wp72/right.pdf"));
         let left = state.main_window().dock.tabs()[0];
         dispatch(&mut state, Action::FocusTab(left), &ctx);
         explorer_open(
             &mut state,
             &ctx,
-            "/refdesk-test/wp72/a.pdf",
+            test_path!("/wp72/a.pdf"),
             ExplorerOpen::Preview,
         );
         let first = state.focus.expect("focus");
@@ -2935,7 +2944,7 @@ mod preview_tests {
         explorer_open(
             &mut state,
             &ctx,
-            "/refdesk-test/wp72/b.pdf",
+            test_path!("/wp72/b.pdf"),
             ExplorerOpen::Preview,
         );
         assert_eq!(
@@ -2950,12 +2959,12 @@ mod preview_tests {
         let second = state.focus.expect("focus");
         assert_eq!(
             path_of(&state, second),
-            Path::new("/refdesk-test/wp72/b.pdf")
+            Path::new(test_path!("/wp72/b.pdf"))
         );
         assert!(
             state
                 .docs
-                .find(Path::new("/refdesk-test/wp72/a.pdf"))
+                .find(Path::new(test_path!("/wp72/a.pdf")))
                 .is_none(),
             "the replaced document is closed"
         );
@@ -2969,7 +2978,7 @@ mod preview_tests {
         explorer_open(
             &mut state,
             &ctx,
-            "/refdesk-test/wp72/a.pdf",
+            test_path!("/wp72/a.pdf"),
             ExplorerOpen::Preview,
         );
         let preview = state.focus.expect("focus");
@@ -2983,37 +2992,34 @@ mod preview_tests {
         explorer_open(
             &mut state,
             &ctx,
-            "/refdesk-test/wp72/b.pdf",
+            test_path!("/wp72/b.pdf"),
             ExplorerOpen::Preview,
         );
         assert!(
             state
                 .docs
-                .find(Path::new("/refdesk-test/wp72/a.pdf"))
+                .find(Path::new(test_path!("/wp72/a.pdf")))
                 .is_some()
         );
-        assert_eq!(
-            path_of(&state, other),
-            Path::new("/refdesk-test/wp72/a.pdf")
-        );
+        assert_eq!(path_of(&state, other), Path::new(test_path!("/wp72/a.pdf")));
     }
 
     #[test]
     fn a_single_click_on_an_open_document_goes_to_its_tab_and_keeps_the_preview() {
         let ctx = egui::Context::default();
         let mut state = AppState::new();
-        let pinned = open(&mut state, &ctx, "/refdesk-test/wp72/pinned.pdf");
+        let pinned = open(&mut state, &ctx, test_path!("/wp72/pinned.pdf"));
         explorer_open(
             &mut state,
             &ctx,
-            "/refdesk-test/wp72/a.pdf",
+            test_path!("/wp72/a.pdf"),
             ExplorerOpen::Preview,
         );
         let preview = state.focus.expect("focus");
         explorer_open(
             &mut state,
             &ctx,
-            "/refdesk-test/wp72/pinned.pdf",
+            test_path!("/wp72/pinned.pdf"),
             ExplorerOpen::Preview,
         );
         assert_eq!(state.focus, Some(pinned));
@@ -3024,7 +3030,7 @@ mod preview_tests {
         explorer_open(
             &mut state,
             &ctx,
-            "/refdesk-test/wp72/a.pdf",
+            test_path!("/wp72/a.pdf"),
             ExplorerOpen::Preview,
         );
         assert_eq!(state.focus, Some(preview));
@@ -3039,14 +3045,14 @@ mod preview_tests {
         explorer_open(
             &mut state,
             &ctx,
-            "/refdesk-test/wp72/a.pdf",
+            test_path!("/wp72/a.pdf"),
             ExplorerOpen::Preview,
         );
         let a = state.focus.expect("focus");
         explorer_open(
             &mut state,
             &ctx,
-            "/refdesk-test/wp72/a.pdf",
+            test_path!("/wp72/a.pdf"),
             ExplorerOpen::Pinned,
         );
         assert_eq!(state.focus, Some(a));
@@ -3059,7 +3065,7 @@ mod preview_tests {
         explorer_open(
             &mut state,
             &ctx,
-            "/refdesk-test/wp72/b.pdf",
+            test_path!("/wp72/b.pdf"),
             ExplorerOpen::Preview,
         );
         assert_eq!(
@@ -3071,7 +3077,7 @@ mod preview_tests {
         explorer_open(
             &mut state,
             &ctx,
-            "/refdesk-test/wp72/c.pdf",
+            test_path!("/wp72/c.pdf"),
             ExplorerOpen::Pinned,
         );
         assert_eq!(main_tabs(&state)[2], ("c.pdf".into(), false));
@@ -3116,7 +3122,7 @@ mod preview_tests {
                     s,
                     Action::StartDiff {
                         left,
-                        right: PathBuf::from("/refdesk-test/wp72/other.pdf"),
+                        right: PathBuf::from(test_path!("/wp72/other.pdf")),
                     },
                     c,
                 );
@@ -3124,11 +3130,11 @@ mod preview_tests {
         ];
         for (what, use_it) in uses {
             let mut state = AppState::new();
-            open(&mut state, &ctx, "/refdesk-test/wp72/keep.pdf");
+            open(&mut state, &ctx, test_path!("/wp72/keep.pdf"));
             explorer_open(
                 &mut state,
                 &ctx,
-                "/refdesk-test/wp72/a.pdf",
+                test_path!("/wp72/a.pdf"),
                 ExplorerOpen::Preview,
             );
             let tab = state.focus.expect("focus");
@@ -3152,12 +3158,12 @@ mod preview_tests {
         let mut state = AppState::new();
         let pin = crate::commands::command("tab.pin").expect("command");
         assert!(!(pin.enabled)(&state));
-        open(&mut state, &ctx, "/refdesk-test/wp72/keep.pdf");
+        open(&mut state, &ctx, test_path!("/wp72/keep.pdf"));
         assert!(!(pin.enabled)(&state));
         explorer_open(
             &mut state,
             &ctx,
-            "/refdesk-test/wp72/a.pdf",
+            test_path!("/wp72/a.pdf"),
             ExplorerOpen::Preview,
         );
         let tab = state.focus.expect("focus");
@@ -3168,13 +3174,13 @@ mod preview_tests {
     fn each_pane_has_its_own_preview_tab() {
         let ctx = egui::Context::default();
         let mut state = AppState::new();
-        let x = open(&mut state, &ctx, "/refdesk-test/wp72/x.pdf");
+        let x = open(&mut state, &ctx, test_path!("/wp72/x.pdf"));
         let copy = split_tab(&mut state, x, SplitDir::Right).expect("split");
         // The right pane has the focus.
         explorer_open(
             &mut state,
             &ctx,
-            "/refdesk-test/wp72/a.pdf",
+            test_path!("/wp72/a.pdf"),
             ExplorerOpen::Preview,
         );
         let right_preview = state.focus.expect("focus");
@@ -3187,7 +3193,7 @@ mod preview_tests {
         explorer_open(
             &mut state,
             &ctx,
-            "/refdesk-test/wp72/b.pdf",
+            test_path!("/wp72/b.pdf"),
             ExplorerOpen::Preview,
         );
         let left_preview = state.focus.expect("focus");
@@ -3197,18 +3203,18 @@ mod preview_tests {
         explorer_open(
             &mut state,
             &ctx,
-            "/refdesk-test/wp72/c.pdf",
+            test_path!("/wp72/c.pdf"),
             ExplorerOpen::Preview,
         );
         let left_now = state.focus.expect("focus");
         assert_eq!(
             path_of(&state, left_now),
-            Path::new("/refdesk-test/wp72/c.pdf")
+            Path::new(test_path!("/wp72/c.pdf"))
         );
         assert_eq!(state.main_window().dock.pane_tabs(x), [x, left_now]);
         assert_eq!(
             path_of(&state, right_preview),
-            Path::new("/refdesk-test/wp72/a.pdf")
+            Path::new(test_path!("/wp72/a.pdf"))
         );
         assert!(is_preview(&state, right_preview));
     }
@@ -3217,14 +3223,14 @@ mod preview_tests {
     fn a_click_in_the_explorer_of_the_second_window_opens_there() {
         let ctx = egui::Context::default();
         let mut state = AppState::new();
-        let first = open(&mut state, &ctx, "/refdesk-test/wp72/main.pdf");
+        let first = open(&mut state, &ctx, test_path!("/wp72/main.pdf"));
         let second = transfer::new_window(&mut state);
         // The keyboard is back in the main window; the click is in the second window.
         dispatch(&mut state, Action::FocusTab(first), &ctx);
         explorer_open_in(
             &mut state,
             &ctx,
-            "/refdesk-test/wp72/a.pdf",
+            test_path!("/wp72/a.pdf"),
             ExplorerOpen::Preview,
             second,
         );
@@ -3243,13 +3249,13 @@ mod preview_tests {
     fn a_middle_click_opens_an_ordinary_tab_behind_the_current_one() {
         let ctx = egui::Context::default();
         let mut state = AppState::new();
-        let x = open(&mut state, &ctx, "/refdesk-test/wp72/x.pdf");
-        let y = open(&mut state, &ctx, "/refdesk-test/wp72/y.pdf");
+        let x = open(&mut state, &ctx, test_path!("/wp72/x.pdf"));
+        let y = open(&mut state, &ctx, test_path!("/wp72/y.pdf"));
         dispatch(&mut state, Action::FocusTab(x), &ctx);
         explorer_open(
             &mut state,
             &ctx,
-            "/refdesk-test/wp72/a.pdf",
+            test_path!("/wp72/a.pdf"),
             ExplorerOpen::Background,
         );
         assert_eq!(state.focus, Some(x), "the focus stays");
@@ -3259,14 +3265,14 @@ mod preview_tests {
         assert_eq!((tabs[0], tabs[2]), (x, y), "right after the current tab");
         assert_eq!(
             path_of(&state, tabs[1]),
-            Path::new("/refdesk-test/wp72/a.pdf")
+            Path::new(test_path!("/wp72/a.pdf"))
         );
         assert!(!is_preview(&state, tabs[1]));
         // On an open document nothing new opens.
         explorer_open(
             &mut state,
             &ctx,
-            "/refdesk-test/wp72/y.pdf",
+            test_path!("/wp72/y.pdf"),
             ExplorerOpen::Background,
         );
         assert_eq!(state.main_window().dock.tab_count(), 3);
@@ -3276,7 +3282,7 @@ mod preview_tests {
         explorer_open(
             &mut fresh,
             &ctx,
-            "/refdesk-test/wp72/a.pdf",
+            test_path!("/wp72/a.pdf"),
             ExplorerOpen::Background,
         );
         let only = fresh.main_window().dock.tabs();
@@ -3288,11 +3294,11 @@ mod preview_tests {
     fn opening_beside_and_in_a_new_window_make_ordinary_views() {
         let ctx = egui::Context::default();
         let mut state = AppState::new();
-        let x = open(&mut state, &ctx, "/refdesk-test/wp72/x.pdf");
+        let x = open(&mut state, &ctx, test_path!("/wp72/x.pdf"));
         explorer_open(
             &mut state,
             &ctx,
-            "/refdesk-test/wp72/a.pdf",
+            test_path!("/wp72/a.pdf"),
             ExplorerOpen::SplitSide,
         );
         let beside = state.focus.expect("focus");
@@ -3303,7 +3309,7 @@ mod preview_tests {
         explorer_open(
             &mut state,
             &ctx,
-            "/refdesk-test/wp72/a.pdf",
+            test_path!("/wp72/a.pdf"),
             ExplorerOpen::NewWindow,
         );
         let in_window = state.focus.expect("focus");
@@ -3320,7 +3326,7 @@ mod preview_tests {
         explorer_open(
             &mut state,
             &ctx,
-            "/refdesk-test/wp72/a.pdf",
+            test_path!("/wp72/a.pdf"),
             ExplorerOpen::Preview,
         );
         let tab = state.focus.expect("focus");
@@ -3340,14 +3346,14 @@ mod preview_tests {
         explorer_open(
             &mut state,
             &ctx,
-            "/refdesk-test/wp72/a.pdf",
+            test_path!("/wp72/a.pdf"),
             ExplorerOpen::Preview,
         );
         let tab = state.focus.expect("focus");
         dispatch(&mut state, Action::CloseTab(tab), &ctx);
         dispatch(&mut state, Action::ReopenClosedTab, &ctx);
         let back = state.focus.expect("focus");
-        assert_eq!(path_of(&state, back), Path::new("/refdesk-test/wp72/a.pdf"));
+        assert_eq!(path_of(&state, back), Path::new(test_path!("/wp72/a.pdf")));
         assert!(!is_preview(&state, back));
     }
 
@@ -3355,11 +3361,11 @@ mod preview_tests {
     fn the_preview_flag_survives_a_session_round_trip() {
         let ctx = egui::Context::default();
         let mut state = AppState::new();
-        open(&mut state, &ctx, "/refdesk-test/wp72/kept.pdf");
+        open(&mut state, &ctx, test_path!("/wp72/kept.pdf"));
         explorer_open(
             &mut state,
             &ctx,
-            "/refdesk-test/wp72/a.pdf",
+            test_path!("/wp72/a.pdf"),
             ExplorerOpen::Preview,
         );
         let saved = session::to_session(&state);

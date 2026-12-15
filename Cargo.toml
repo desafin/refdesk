@@ -19,8 +19,9 @@ mupdf = { version = "0.8.0", default-features = false, features = ["system-fonts
 eframe = "0.37"
 egui = "0.37"
 egui_dock = "0.22"
-# eframe's system_fonts (fontique) enables fontconfig in dlopen mode; font-kit must match or the build breaks.
-font-kit = { version = "0.14", features = ["source-fontconfig-dlopen"] }
+# eframe's system_fonts (fontique) enables fontconfig in dlopen mode; font-kit must match or the build
+# breaks. That feature is Linux-only: the crates add it under [target.'cfg(target_os = "linux")'].
+font-kit = "0.14"
 
 similar = "3.2.1"
 serde = { version = "1.0.229", features = ["derive"] }
@@ -28,8 +29,10 @@ serde_json = "1.0.154"
 toml = "1.2.2"
 thiserror = "2.0.21"
 log = "0.4.35"
-# xdg-desktop-portal backend only: the GTK backends need system development packages.
-rfd = { version = "0.18.0", default-features = false, features = ["xdg-portal", "wayland"] }
+# On Linux the xdg-desktop-portal backend only (the GTK backends need system development packages):
+# the app adds `xdg-portal` and `wayland` under [target.'cfg(target_os = "linux")']. Windows needs no
+# feature (Win32 dialogs).
+rfd = { version = "0.18.0", default-features = false }
 notify = "9.0.0"
 directories = "6.0.0"
 xxhash-rust = { version = "0.8.21", features = ["xxh3"] }
@@ -48,6 +51,10 @@ imagesize = { version = "0.15.0", default-features = false, features = ["png", "
 base64 = "0.23.1"
 
 egui_kittest = "0.37.0"
+
+# Win32 API for the Windows side of the `platform` modules only (R-11, docs/ARCHITECTURE.md §4.18).
+# Each crate turns on the API features it uses.
+windows-sys = "0.61.2"
 
 refdesk-core = { path = "crates/core" }
 

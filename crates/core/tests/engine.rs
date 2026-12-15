@@ -307,6 +307,32 @@ fn render_wait_size_and_content() {
     ));
 }
 
+/// PORT-6: an open document does not keep others from replacing, renaming or deleting its file
+/// (Windows locks files MuPDF opens, so there the engine reads them into memory), and the open
+/// document keeps working.
+#[test]
+fn the_file_of_an_open_document_can_be_replaced_renamed_and_deleted() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("open.pdf");
+    std::fs::copy(text_and_blank().path(), &path).unwrap();
+    let doc = Doc::open(&path);
+    doc.ready();
+    assert!(doc.handle.render_wait(key(0, 500, 0)).is_ok());
+
+    let newer = dir.path().join("newer.pdf");
+    std::fs::copy(pages_with_text(3).path(), &newer).unwrap();
+    std::fs::rename(&newer, &path).expect("replace the open file");
+    let moved = dir.path().join("moved.pdf");
+    std::fs::rename(&path, &moved).expect("rename the open file");
+    std::fs::remove_file(&moved).expect("delete the open file");
+
+    // Still the document that was opened.
+    assert_eq!(doc.handle.info().unwrap().page_sizes.len(), 2);
+    assert!(!all_white(
+        &doc.handle.render_wait(key(0, 500, 0)).unwrap().rgb
+    ));
+}
+
 #[test]
 fn render_region_size_content_and_clipping() {
     let pdf = text_and_blank();

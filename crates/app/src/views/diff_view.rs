@@ -1839,35 +1839,35 @@ mod tests {
 
     #[test]
     fn the_dialog_compares_the_two_chosen_documents() {
-        let mut dialog = DiffDialog::new(Some(PathBuf::from("/refdesk-test/a.pdf")), None);
+        let mut dialog = DiffDialog::new(Some(PathBuf::from(test_path!("/a.pdf"))), None);
         assert!(!dialog.can_compare());
         assert_eq!(dialog.action(), None);
-        dialog.set(Side::Right, PathBuf::from("/refdesk-test/a.pdf"));
+        dialog.set(Side::Right, PathBuf::from(test_path!("/a.pdf")));
         assert!(
             dialog.can_compare(),
             "the same file on both sides is allowed"
         );
-        dialog.set(Side::Right, PathBuf::from("/refdesk-test/x.pdf"));
+        dialog.set(Side::Right, PathBuf::from(test_path!("/x.pdf")));
         assert_eq!(
             dialog.action(),
             Some(Action::StartDiff {
-                left: PathBuf::from("/refdesk-test/a.pdf"),
-                right: PathBuf::from("/refdesk-test/x.pdf"),
+                left: PathBuf::from(test_path!("/a.pdf")),
+                right: PathBuf::from(test_path!("/x.pdf")),
             })
         );
         let choices = dialog_choices(
             &dialog,
             &[
-                PathBuf::from("/refdesk-test/b.pdf"),
-                PathBuf::from("/refdesk-test/a.pdf"),
+                PathBuf::from(test_path!("/b.pdf")),
+                PathBuf::from(test_path!("/a.pdf")),
             ],
         );
         assert_eq!(
             choices,
             vec![
-                PathBuf::from("/refdesk-test/a.pdf"),
-                PathBuf::from("/refdesk-test/b.pdf"),
-                PathBuf::from("/refdesk-test/x.pdf"),
+                PathBuf::from(test_path!("/a.pdf")),
+                PathBuf::from(test_path!("/b.pdf")),
+                PathBuf::from(test_path!("/x.pdf")),
             ]
         );
     }
@@ -1875,7 +1875,7 @@ mod tests {
     #[test]
     fn the_dialog_draws_without_a_window() {
         let ctx = egui::Context::default();
-        let mut dialog = DiffDialog::new(Some(PathBuf::from("/refdesk-test/a.pdf")), None);
+        let mut dialog = DiffDialog::new(Some(PathBuf::from(test_path!("/a.pdf"))), None);
         let mut queue = Vec::new();
         for _ in 0..2 {
             let mut keep = false;
@@ -1883,7 +1883,7 @@ mod tests {
                 keep = show_dialog(
                     ui.ctx(),
                     &mut dialog,
-                    &[PathBuf::from("/refdesk-test/b.pdf")],
+                    &[PathBuf::from(test_path!("/b.pdf"))],
                     &mut queue,
                 );
             })
@@ -2127,8 +2127,8 @@ mod tests {
         dispatch(
             &mut state,
             Action::StartDiff {
-                left: PathBuf::from("/refdesk-test/old.pdf"),
-                right: PathBuf::from("/refdesk-test/new.pdf"),
+                left: PathBuf::from(test_path!("/old.pdf")),
+                right: PathBuf::from(test_path!("/new.pdf")),
             },
             &ctx,
         );
@@ -2138,8 +2138,8 @@ mod tests {
         assert_eq!(state.focus, Some(tabs[0]));
         let d = diff(&state, tabs[0]);
         let path = |id| state.docs.get(id).expect("doc").path().to_path_buf();
-        assert_eq!(path(d.left.doc), PathBuf::from("/refdesk-test/old.pdf"));
-        assert_eq!(path(d.right.doc), PathBuf::from("/refdesk-test/new.pdf"));
+        assert_eq!(path(d.left.doc), PathBuf::from(test_path!("/old.pdf")));
+        assert_eq!(path(d.right.doc), PathBuf::from(test_path!("/new.pdf")));
         assert!(d.job.is_some(), "the comparison runs");
         let title = crate::windows::tab_title(&state, tabs[0]);
         assert!(
@@ -2148,8 +2148,8 @@ mod tests {
         );
         assert!(d.to_session(&state.docs).is_some_and(|s| s
             == SessionTab::Diff {
-                left: PathBuf::from("/refdesk-test/old.pdf"),
-                right: PathBuf::from("/refdesk-test/new.pdf"),
+                left: PathBuf::from(test_path!("/old.pdf")),
+                right: PathBuf::from(test_path!("/new.pdf")),
             }));
     }
 
@@ -2159,9 +2159,9 @@ mod tests {
         let mut state = AppState::new();
         dispatch(
             &mut state,
-            Action::OpenFiles(vec![refdesk_core::OpenTarget::parse(
-                "/refdesk-test/old.pdf",
-            )]),
+            Action::OpenFiles(vec![refdesk_core::OpenTarget::parse(test_path!(
+                "/old.pdf"
+            ))]),
             &ctx,
         );
         let (pdf, p) = state.focused_pdf().expect("pdf tab");
@@ -2169,8 +2169,8 @@ mod tests {
         dispatch(
             &mut state,
             Action::StartDiff {
-                left: PathBuf::from("/refdesk-test/old.pdf"),
-                right: PathBuf::from("/refdesk-test/new.pdf"),
+                left: PathBuf::from(test_path!("/old.pdf")),
+                right: PathBuf::from(test_path!("/new.pdf")),
             },
             &ctx,
         );
@@ -2185,9 +2185,9 @@ mod tests {
         // Opening it again adds a tab on the same document instead of opening it twice.
         dispatch(
             &mut state,
-            Action::OpenFiles(vec![refdesk_core::OpenTarget::parse(
-                "/refdesk-test/old.pdf",
-            )]),
+            Action::OpenFiles(vec![refdesk_core::OpenTarget::parse(test_path!(
+                "/old.pdf"
+            ))]),
             &ctx,
         );
         let (again, p) = state.focused_pdf().expect("pdf tab");
@@ -2474,11 +2474,7 @@ mod tests {
     fn a_missing_file_ends_in_an_error_message() {
         let f = write(&paragraphs(3, "m"), "wp62-missing");
         let path = f.path().to_path_buf();
-        let mut fx = start(
-            Path::new("/refdesk-test/does/not/exist.pdf"),
-            &path,
-            vec![f],
-        );
+        let mut fx = start(Path::new(test_path!("/does/not/exist.pdf")), &path, vec![f]);
         fx.frame();
         let outcome = fx.finish();
         let message = outcome.expect_err("an error");
@@ -2536,7 +2532,7 @@ mod tests {
         }
         dispatch(
             &mut state,
-            Action::OpenFiles(vec![refdesk_core::OpenTarget::parse("/refdesk-test/a.pdf")]),
+            Action::OpenFiles(vec![refdesk_core::OpenTarget::parse(test_path!("/a.pdf"))]),
             &ctx,
         );
         for id in ["diff.next_change", "diff.prev_change"] {
@@ -2569,12 +2565,12 @@ mod tests {
         let mut state = AppState::new();
         dispatch(
             &mut state,
-            Action::OpenFiles(vec![refdesk_core::OpenTarget::parse("/refdesk-test/a.pdf")]),
+            Action::OpenFiles(vec![refdesk_core::OpenTarget::parse(test_path!("/a.pdf"))]),
             &ctx,
         );
         dispatch(&mut state, Action::ShowDiffDialog, &ctx);
         let dialog = state.diff_dialog.as_ref().expect("dialog");
-        assert_eq!(dialog.left, Some(PathBuf::from("/refdesk-test/a.pdf")));
+        assert_eq!(dialog.left, Some(PathBuf::from(test_path!("/a.pdf"))));
         assert_eq!(dialog.right, None);
         // Drawing the window with the dialog does not panic.
         let mut queue = Vec::new();
@@ -2852,8 +2848,8 @@ mod tests {
         assert_eq!(point.fraction, want);
         // A view that is not laid out does not move.
         let mut fresh = DiffTab::new(
-            side_tab(DocId::for_test(1), PathBuf::from("/refdesk-test/a.pdf")),
-            side_tab(DocId::for_test(2), PathBuf::from("/refdesk-test/b.pdf")),
+            side_tab(DocId::for_test(1), PathBuf::from(test_path!("/a.pdf"))),
+            side_tab(DocId::for_test(2), PathBuf::from(test_path!("/b.pdf"))),
         );
         assert!(!center_on(&mut fresh.left, Location::new(0, 0.0, 100.0)));
     }
@@ -2940,7 +2936,7 @@ mod tests {
         assert_eq!(toggle.run(&state), None);
         dispatch(
             &mut state,
-            Action::OpenFiles(vec![refdesk_core::OpenTarget::parse("/refdesk-test/a.pdf")]),
+            Action::OpenFiles(vec![refdesk_core::OpenTarget::parse(test_path!("/a.pdf"))]),
             &ctx,
         );
         assert!(!(toggle.enabled)(&state), "a pdf tab");

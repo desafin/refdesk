@@ -683,7 +683,7 @@ mod tests {
 
     #[test]
     fn the_first_region_zoom_is_remembered_and_a_copy_keeps_only_that() {
-        let mut v = ViewState::new("/refdesk-test/a.pdf".into());
+        let mut v = ViewState::new(test_path!("/a.pdf").into());
         v.zoom = ZoomMode::FitPage;
         v.anchor = Location::new(3, 0.0, 40.0);
         let mut rz = RegionZoom::default();

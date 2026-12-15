@@ -1,5 +1,38 @@
 //! refdesk application entry point.
 
+/// An absolute path for tests: the literal on Linux, `C:` and the literal on Windows.
+#[cfg(test)]
+#[cfg(unix)]
+macro_rules! test_abs {
+    ($path:literal) => {
+        $path
+    };
+}
+#[cfg(test)]
+#[cfg(windows)]
+macro_rules! test_abs {
+    ($path:literal) => {
+        concat!("C:", $path)
+    };
+}
+
+/// An absolute path for tests that never touch the disk: `/refdesk-test…` on Linux,
+/// `C:/refdesk-test…` on Windows (where `/refdesk-test` has no drive and is not absolute).
+#[cfg(test)]
+#[cfg(unix)]
+macro_rules! test_path {
+    ($rest:literal) => {
+        concat!("/refdesk-test", $rest)
+    };
+}
+#[cfg(test)]
+#[cfg(windows)]
+macro_rules! test_path {
+    ($rest:literal) => {
+        concat!("C:/refdesk-test", $rest)
+    };
+}
+
 mod action;
 mod app;
 mod cli;
@@ -7,6 +40,7 @@ mod commands;
 mod i18n;
 mod overlays;
 mod panels;
+mod platform;
 mod session;
 mod state;
 mod theme;
@@ -274,6 +308,7 @@ mod log_tests {
 }
 
 #[cfg(test)]
+#[cfg(unix)]
 mod script_tests {
     //! The install scripts change the user's home directory, so they are only ever run with
     //! `--dry-run` and a throwaway `HOME`.

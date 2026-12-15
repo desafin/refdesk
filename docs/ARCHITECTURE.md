@@ -44,7 +44,7 @@ references/                참고용 외부 소스(gitignore)
 이 머신에서 함께 빌드됨을 확인한 것:
 
 ```toml
-mupdf     = { version = "0.8.0", default-features = false, features = ["system-fonts", "base14-fonts"] }
+mupdf     = { version = "0.8.0", default-features = false, features = ["system-fonts", "base14-fonts"] }  # vendor/ 의 패치본, 아래
 eframe    = "0.37"
 egui_dock = "0.22"
 # eframe 의 system_fonts(fontique)가 fontconfig 를 dlopen 모드로 켠다. font-kit 도 맞추지 않으면 컴파일이 깨진다.
@@ -61,11 +61,22 @@ Markdown(WP-98, §4.17): `mupdf` 에 기능 `html`, `svg` 를 더한다(MuPDF �
 `pulldown-cmark` 0.13(`default-features = false, features = ["html"]`), `imagesize` 0.15(그림 파일의 가로·세로만 읽는다.
 기능은 `png`, `jpeg`, `gif` 만), `base64`(의존성 트리에 이미 있던 0.23).
 
-Windows(§4.18, §9): `windows-sys`(Win32 API — 이름 있는 파이프, `ShellExecuteExW`, `AssocIsDangerous`, `GetSystemPowerStatus`,
-`AllowSetForegroundWindow`, AppUserModelID, 사용자 언어. 기능은 쓰는 것만 켠다), app 의 빌드 의존성 `winresource`(실행 파일에 아이콘과
+Windows(§4.18, §9): `windows-sys` 0.61(Win32 API — 이름 있는 파이프, `ShellExecuteExW`, `AssocIsDangerous`, `GetSystemPowerStatus`,
+`AllowSetForegroundWindow`, AppUserModelID, 사용자 언어. `[target.'cfg(windows)'.dependencies]` 에 두고 기능은 쓰는 것만 켠다.
+WP-100 이 core 에 켠 것: `Win32_Foundation`, `Win32_Security`, `Win32_Security_Authorization`, `Win32_Storage_FileSystem`,
+`Win32_System_IO`, `Win32_System_Pipes`, `Win32_System_RemoteDesktop`, `Win32_System_Threading`, `Win32_UI_WindowsAndMessaging`), app 의 빌드 의존성 `winresource`(실행 파일에 아이콘과
 매니페스트를 넣는다), `jiff` 에 `tzdb-bundle-platform`(Windows 에는 시스템 tzdb 가 없다). Linux 전용 기능은 대상별로 가른다:
 `rfd` 의 `xdg-portal`·`wayland`, `arboard` 의 `wayland-data-control`, `font-kit` 의 `source-fontconfig-dlopen`
 (`[target.'cfg(target_os = "linux")'.dependencies]`).
+
+**mupdf 는 패치한 사본을 쓴다(WP-100)**: mupdf 0.8.0 은 Windows(MSVC)에서 컴파일되지 않는다
+(`error[E0425]: cannot find type max_align_t`, `src/device/native.rs`). 최신 LLVM(22)의 bindgen 이 `mupdf-sys` 바인딩에
+`max_align_t` 를 내지 않아서다. 상류는 고쳤지만(mupdf-rs 커밋 80e7792, 2026-11-16) 아직 릴리스하지 않았다. 그래서 0.8.0 의 크레이트
+소스(`Cargo.toml`, `LICENSE`, `README.md`, `src/` — 예제·테스트는 빼고, `Cargo.toml` 에서 그 항목도 지웠다)를 `vendor/mupdf-0.8.0/` 에 두고
+그 수정 한 군데(`#[cfg(target_env = "msvc")] struct max_align_t(f64)`, 출처 주석 포함)만 적용해 작업 공간 `Cargo.toml` 의
+`[patch.crates-io] mupdf = { path = "vendor/mupdf-0.8.0" }` 로 쓴다. `target_env = "msvc"` 에서만 바뀌므로 Linux 빌드는 그대로다.
+`vendor/` 는 작업 공간 멤버가 아니다(`exclude`). 고지에는 `mupdf | 0.8.0 (patched copy in vendor/mupdf-0.8.0)` 로 나온다.
+상류가 수정을 릴리스하면 `vendor/` 와 패치 항목을 지우고 버전을 올린다. `mupdf-sys` 는 crates.io 의 것 그대로다.
 
 새 의존성을 더할 때는 WP 보고에 이유를 적는다. C 라이브러리나 시스템 패키지를 요구하는 크레이트는 더하지 않는다.
 
@@ -453,11 +464,16 @@ impl DiffJob {
 ### 4.10 store — 저장
 
 ```rust
-pub struct Paths { pub state_dir: PathBuf, pub config_dir: PathBuf, pub socket_path: PathBuf, pub capture_dir: PathBuf }
+pub struct Paths { pub state_dir: PathBuf, pub config_dir: PathBuf, pub socket_path: PathBuf, pub capture_dir: PathBuf,
+                   pub data_dir: PathBuf, pub projects_dir: PathBuf }
 impl Paths {
-    pub fn from_env() -> Paths;         // $XDG_STATE_HOME/refdesk, $XDG_CONFIG_HOME/refdesk, $XDG_RUNTIME_DIR/refdesk.sock, ~/Pictures/refdesk
-                                        // Windows: %LOCALAPPDATA%\refdesk, %APPDATA%\refdesk, \\.\pipe\refdesk-<SID>-<세션>, 사진\refdesk (§4.18)
-    pub fn under(root: &Path) -> Paths; // 테스트용: 모든 경로를 root 아래로
+    pub fn from_env() -> Paths;         // = platform::default_paths()
+                                        // Linux: $XDG_STATE_HOME/refdesk, $XDG_CONFIG_HOME/refdesk, $XDG_RUNTIME_DIR/refdesk.sock, ~/Pictures/refdesk
+                                        // Windows: %LOCALAPPDATA%\refdesk(상태·모델), %APPDATA%\refdesk, \\.\pipe\refdesk-<SID>-<세션>, 사진\refdesk, 문서\refdesk (§4.18)
+    pub fn from_values(state_home, config_home, runtime_dir, home: Option<PathBuf>) -> Paths;   // Linux 규칙(순수 함수)
+    pub fn from_windows_values(app_data, local_app_data, pictures, documents: Option<PathBuf>,
+                               pipe: PathBuf, fallback: &Path) -> Paths;                       // Windows 규칙(순수 함수, 양쪽에서 테스트)
+    pub fn under(root: &Path) -> Paths; // 테스트용: 모든 경로를 root 아래로(socket_path 는 Windows 에서 파이프 이름이 아니다)
 }
 pub fn atomic_write(path: &Path, bytes: &[u8]) -> io::Result<()>;   // 임시 파일 → fsync → rename (R-8)
 // Windows: 폴더 fsync 는 하지 않고, 대상 파일을 다른 프로그램(백신, 색인)이 잠깐 열고 있어 rename 이 공유 위반으로
@@ -512,9 +528,14 @@ impl DocStateDb {
 > `IpcRequest::Open` 에는 `find: Option<String>` 이 있다(FIND-12, 없으면 직렬화하지 않는다). 받은 쪽은 파일을 연 뒤 그 글로 모든 문서 찾기를 시작한다.
 
 `socket_path()` 의 유닉스 소켓에 한 줄짜리 JSON 을 보낸다. Windows 에서는 같은 자리의 값이 이름 있는 파이프
-`\\.\pipe\refdesk-<사용자 SID>-<로그인 세션 ID>` 이고, 프로토콜(한 줄 JSON, 응답)은 같다. 전송만 `platform` 이 한다(§4.18):
-파이프는 소유자만 접근하는 DACL, `FILE_FLAG_FIRST_PIPE_INSTANCE`(이름 가로채기 방지), `PIPE_REJECT_REMOTE_CLIENTS` 로 만든다.
-보내는 쪽은 보내기 전에 `AllowSetForegroundWindow(ASFW_ANY)` 를 불러 받는 창이 앞으로 올 수 있게 한다.
+`\\.\pipe\refdesk-<사용자 SID>-<로그인 세션 ID>` 이고, 프로토콜(한 줄 JSON, 응답, 1초 시간 제한)은 같다. 전송만 `platform` 이 한다(§4.18,
+`platform::{IpcServer, IpcStream, ipc_connect, ipc_remove_endpoint}`, 크레이트 안에서만 공개):
+파이프는 소유자가 이 사용자이고 이 사용자만 접근하는 DACL(`O:<SID>D:P(A;;GA;;;<SID>)`), `FILE_FLAG_FIRST_PIPE_INSTANCE`(이름 가로채기 방지),
+`PIPE_REJECT_REMOTE_CLIENTS`, 인스턴스 하나(`nMaxInstances = 1`)로 만든다. 한 인스턴스가 손님을 차례로 받으므로 refdesk 가 도는 동안 이름이
+사라지지 않는다. 서버는 답을 쓴 뒤 손님이 읽고 닫을 때까지(최대 1초) 기다렸다가 `DisconnectNamedPipe` 한다(끊으면 읽지 않은 답이 버려진다).
+읽기·쓰기는 overlapped I/O 로 시간 제한을 건다. 보내는 쪽은 식별 수준(`SECURITY_IDENTIFICATION`)으로 열고, 파이프의 소유자가 자기인지
+확인한 뒤(아니면 `PermissionDenied`), `AllowSetForegroundWindow(ASFW_ANY)` 를 불러 받는 창이 앞으로 올 수 있게 한다. 파이프가 없으면
+`Ok(false)`, 다른 손님을 받는 중이면 1초 기다렸다 한 번 더 열어 보고 안 되면 `Ok(false)`. 이미 있는 이름에 `listen` 하면 `AddrInUse`.
 
 ```rust
 pub enum IpcRequest { Open { targets: Vec<OpenTarget> }, Diff { left: PathBuf, right: PathBuf } }
@@ -684,45 +705,74 @@ impl TranslationCache { pub fn get(&mut self, identity: &str, req: &TranslateReq
 ### 4.18 platform — 운영체제마다 다른 것 (Windows 지원, PORT-1 ~ 11)
 
 R-11 에 따라 운영체제마다 다른 코드는 여기에만 있다. 판단 로직(위험한 파일 형식, 이름 규칙, 경로 비교)도 core 의 `platform` 에
-두고 양쪽 운영체제에서 단위 테스트한다(R-10). 아래는 계약의 뼈대다. 정확한 시그니처는 처음 구현하는 WP 가 정하고 이 절을 고친다.
+두고 양쪽 운영체제에서 단위 테스트한다(R-10). 운영체제와 상관없이 정할 수 있는 판단은 `mod.rs` 의 순수 함수로 두어 양쪽에서 테스트한다.
 
 ```
-crates/core/src/platform/mod.rs      공통 API (아래), 운영체제별 구현을 고른다
-crates/core/src/platform/unix.rs     지금 코드에 흩어져 있는 Linux 구현을 옮긴 것
-crates/core/src/platform/windows.rs  Windows 구현
-crates/app/src/platform/{mod,unix,windows}.rs   화면·셸과 닿는 것
+crates/core/src/platform/mod.rs      공통 API(문서 주석에 Linux·Windows 동작), 순수 판단 함수, 운영체제별 구현을 고른다
+crates/core/src/platform/unix.rs     지금까지 흩어져 있던 Linux 구현을 옮긴 것(동작 그대로)
+crates/core/src/platform/windows.rs  Windows 구현(windows-sys)
+crates/app/src/platform/{mod,unix,windows}.rs   다른 프로그램·클립보드와 닿는 것
 ```
 
-**core::platform**
+**core::platform** (WP-100 이 만든 실제 시그니처. "WP-10x" 는 그 WP 가 Windows 쪽을 채울 때까지의 안전한 기본값)
 
-| 함수(이름은 예) | Linux | Windows |
+```rust
+pub fn default_paths() -> Paths;                                  // Paths::from_env 가 부른다
+pub fn mtime_secs(meta: &Metadata) -> i64;
+pub fn os_string_from_bytes(bytes: Vec<u8>) -> Option<OsString>;  // file: URI 의 퍼센트 디코딩 결과
+pub fn sync_dir(dir: &Path) -> io::Result<()>;
+pub fn replace_file(from: &Path, to: &Path) -> io::Result<()>;
+pub enum DocumentSource { Path(String), Bytes(Vec<u8>) }
+pub fn read_document(path: &Path) -> io::Result<DocumentSource>;
+pub fn is_executable(meta: &Metadata) -> bool;
+pub fn is_dangerous_to_open(path: &Path, meta: &Metadata) -> bool;
+pub fn is_remote(path: &Path) -> bool;
+pub fn on_battery() -> Option<bool>;
+pub fn ui_language() -> Option<String>;
+// 순수 함수(양쪽에서 테스트)
+pub fn power_supply_on_battery(dir: &Path) -> bool;               // /sys/class/power_supply 형식의 폴더
+pub fn is_unc_or_device_path(name: &str) -> bool;                 // \\서버\…, //서버/…, \\?\UNC\…, \\.\… (\\?\C:\… 는 아님)
+pub fn is_document_name(path: &Path) -> bool;                     // .pdf, .md, .markdown
+// 크레이트 안(ipc.rs 가 쓴다, §4.11)
+pub(crate) struct IpcServer;   // bind(&Path) -> io::Result<IpcServer>, accept(&self) -> io::Result<IpcStream>
+pub(crate) struct IpcStream;   // set_timeout(&self, Duration), Read·Write for &IpcStream
+pub(crate) fn ipc_connect(endpoint: &Path, wait: Duration) -> io::Result<Option<IpcStream>>;
+pub(crate) fn ipc_remove_endpoint(endpoint: &Path);
+```
+
+| 함수 | Linux | Windows |
 |---|---|---|
-| `default_dirs()` | `XDG_*`, `HOME` (지금의 `Paths::from_env`) | `%APPDATA%`(설정), `%LOCALAPPDATA%`(상태·모델·캐시), 사진·문서 폴더 (PORT-3). 환경 변수 `APPDATA`·`LOCALAPPDATA` 를 먼저 읽고 없을 때만 알려진 폴더를 묻는다 — Linux 의 `XDG_*` 처럼 확인용 실행이 사용자 데이터를 건드리지 않게 바꿔 줄 수 있도록 |
-| `ipc` 전송: `listen`, `connect` | 유닉스 소켓(0600), 낡은 소켓 파일 정리 | 이름 있는 파이프(§4.11) |
-| `mtime_secs(&Metadata)` | `MetadataExt::mtime` | `modified()` 를 유닉스 초로 |
-| `os_string_from_bytes(Vec<u8>)` | `OsString::from_vec` | UTF-8 이어야 한다(`file:` URI 의 퍼센트 디코딩 결과) |
-| `canonical(&Path)` | `canonicalize` | `canonicalize` 후 `\\?\C:\…` → `C:\…`(보통 경로로 쓸 수 있을 때) (PORT-5) |
-| `path_key(&Path)` | 경로 그대로 | 대소문자를 접은 비교 키. 문서 목록·별칭·`starts_with(root)` 비교는 이 키로 (PORT-5) |
-| `is_remote(&Path)` | `false` | UNC(`\\서버\…`, `\\?\UNC\…`), 장치 경로(`\\.\…`), 예약 장치 이름 (PORT-7) |
-| `is_hidden(&Path, &Metadata)` | 이름이 `.` 으로 시작 | 그것 또는 숨김·시스템 속성 (PORT-8) |
-| `check_file_name(&str)`, `sanitize_file_name(&str)` | `/`, 제어 문자 | 그것과 `\ : * ? " < > \|`, 끝의 점·공백, 예약 이름 (PORT-8) |
-| `same_entry(a, b)` | 바이트 비교 | 대소문자 무시 + 끝의 점·공백 무시 — `.refdesk` 보호, 대소문자만 바꾸는 이름 바꾸기 (PORT-8) |
-| `is_dangerous_to_open(&Path)` | 실행 비트 또는 `.desktop` | 실행 형식 확장자 목록 + `PATHEXT` + `AssocIsDangerous` (PORT-7) |
-| `replace_file(tmp, dst)` | `rename` | `rename` + 공유 위반이면 짧게 다시 시도 |
-| `read_document(&Path)` | 경로로 연다(지금처럼) | 파일 전체를 메모리로 읽는다 — MuPDF 가 파일을 잡고 있지 않게 (PORT-6). `engine/backend.rs` 는 바이트로 `Document::from_bytes` 를 부른다(R-2 는 그대로) |
-| `on_battery()` | `/sys/class/power_supply` | `GetSystemPowerStatus` (TR-18) |
-| `ui_language()` | `LANG` | 사용자 기본 표시 언어 (PORT-9) |
-| `fallback_fonts(script)`, Markdown CSS 글꼴 목록 | Noto CJK, Nanum, D2Coding … | 맑은 고딕, Yu Gothic, Segoe UI Symbol/Emoji, Consolas … (PORT-9) |
+| `default_paths()` | `XDG_*`, `HOME` (`Paths::from_values`) | 환경 변수 `APPDATA`·`LOCALAPPDATA` 를 먼저, 없으면 알려진 폴더(`directories`). 사진·문서 폴더. 아무것도 없으면 임시 폴더 아래(`/tmp` 같은 Unix 기본값은 없다) (PORT-3, `Paths::from_windows_values`) |
+| ipc 전송 | 유닉스 소켓(0600), 낡은 소켓 파일 정리 | 이름 있는 파이프(§4.11의 보안 조건 전부) |
+| `mtime_secs` | `st_mtime` | `modified()` 를 유닉스 초로(1970 이전은 내림) |
+| `os_string_from_bytes` | 아무 바이트나 | UTF-8 이 아니면 `None`(그 링크는 따라가지 않는다) |
+| `sync_dir` | 폴더 fsync | 하지 않음 |
+| `replace_file` | `rename` | `rename`, 공유 위반·접근 거부·잠금 위반이면 50ms 간격으로 20번까지 |
+| `read_document` | `Path`(지금처럼 MuPDF 가 연다). 경로가 UTF-8 이 아니면 `Bytes` | 늘 `Bytes` — MuPDF 가 파일을 잡고 있지 않게 (PORT-6). `engine/backend.rs` 가 `Document::from_bytes(…, "application/pdf")` 를 부른다(R-2 는 그대로) |
+| `is_executable` | 실행 비트 | `false` (WP-102) |
+| `is_dangerous_to_open` | 실행 비트 또는 `.desktop` | 문서(`.pdf`, `.md`, `.markdown`)가 아니면 `true` (WP-102: 실행 형식 목록 + `PATHEXT` + `AssocIsDangerous`) |
+| `is_remote` | `false` | `is_unc_or_device_path` (WP-102: 예약 장치 이름, `file://서버/`) |
+| `on_battery` | `power_supply_on_battery("/sys/class/power_supply")` | `None` — 모름, 전원으로 친다 (WP-103: `GetSystemPowerStatus`) |
+| `ui_language` | `LANG` | `None` — 영어 (WP-103: 사용자 표시 언어) |
+| 글꼴 목록(`engine/backend.rs` 의 대체 글꼴, Markdown CSS) | Noto CJK, Nanum, D2Coding … | 같은 목록 끝에 `Malgun Gothic`(한글), `Consolas`(코드)를 덧붙였을 뿐 (WP-103: Yu Gothic, Segoe UI Symbol/Emoji …) |
+
+아직 없는 것(그 WP 가 더한다): `canonical`, `path_key`, `is_hidden`, `check_file_name`·`sanitize_file_name`, `same_entry` (WP-101, PORT-5·8).
 
 **app::platform**
 
-| 함수(이름은 예) | Linux | Windows |
+```rust
+pub fn open_with_default(target: &OsStr) -> Result<(), String>;   // 블록한다. 스레드에서 부른다(explorer::SystemOpener)
+pub fn wl_copy_program() -> Option<PathBuf>;                       // 캡처의 이미지 복사
+```
+
+| 함수 | Linux | Windows |
 |---|---|---|
-| `open_with_default(&OsStr)`, `reveal_in_file_manager(&Path)` | `xdg-open` | `ShellExecuteExW("open")`, `explorer.exe /select,` — `cmd /c start` 는 쓰지 않는다 |
-| `set_app_identity()`, 창 아이콘 | `with_app_id("refdesk")` | AppUserModelID + 실행 파일 아이콘 리소스 + `with_icon` (PORT-9) |
-| `attach_console()` | 없음 | GUI 서브시스템으로 빌드하고 `--help`·`--version` 때 부모 콘솔에 붙는다 (PORT-10) |
-| `allow_foreground()` | 없음 | `AllowSetForegroundWindow(ASFW_ANY)` (PORT-4) |
-| 캡처의 이미지 복사 | `wl-copy` 를 먼저 시도 | arboard/egui 만 |
+| `open_with_default` | `xdg-open` | 오류를 돌려준다 (WP-103: `ShellExecuteExW("open")`, `explorer.exe /select,` — `cmd /c start` 는 쓰지 않는다) |
+| `wl_copy_program` | Wayland 세션이면 `PATH` 의 `wl-copy` | `None`(arboard/egui 만) |
+
+WP-103 이 더할 것: `set_app_identity()`·창 아이콘(Linux `with_app_id("refdesk")`, Windows AppUserModelID + 실행 파일 아이콘 리소스),
+`attach_console()`(GUI 서브시스템으로 빌드하고 `--help`·`--version` 때 부모 콘솔에 붙는다, PORT-10).
+`AllowSetForegroundWindow(ASFW_ANY)` 는 앱이 아니라 core 의 `ipc_connect`(Windows)가 보내기 직전에 부른다(PORT-4).
 
 끌어다 놓기(PORT-11)는 egui 의 `dropped_files` 를 받아 `Action` 으로 바꾸는 것이라 운영체제와 무관하다(Wayland 에서는 그 이벤트가 오지 않을 뿐).
 
@@ -1011,8 +1061,9 @@ pub fn dispatch(state: &mut AppState, action: Action, ctx: &egui::Context);
 Rust 1.95 `x86_64-pc-windows-msvc`, Git, 내장 엔진용 CMake·LLVM(`LIBCLANG_PATH`, bindgen)·Vulkan SDK(`VULKAN_SDK`), 설치 프로그램용 Inno Setup 6.
 MSBuild 의 경로 길이 제한 때문에 빌드 폴더는 짧게 둔다(`CARGO_TARGET_DIR=C:\t`).
 
-**CI**(`.github/workflows/ci.yml`): `windows-latest` 작업을 더한다 — 기본 기능으로 fmt·clippy·전체 테스트, `embedded`(CPU)로 빌드와 테스트,
-`embedded-vulkan` 은 빌드만(러너에 GPU 가 없다). 릴리스 워크플로는 Windows 묶음(설치 프로그램 exe, zip)을 만들어 같은 릴리스에 붙인다.
+**CI**(`.github/workflows/ci.yml`): `windows-latest` 작업(WP-100) — Linux 와 같은 게이트(fmt, clippy `--features embedded -D warnings`,
+test `--features embedded`)를 `CARGO_TARGET_DIR=C:\t`, `LIBCLANG_PATH`(러너의 LLVM), `MUPDF_MSVC_PLATFORM_TOOLSET=v143`(러너는 Visual Studio 2026 이라
+mupdf-sys 가 v142 를 고른다), cargo 캐시로 돈다. `embedded-vulkan` 빌드는 WP-104(러너에 Vulkan SDK 가 없다). 릴리스 워크플로는 Windows 묶음(설치 프로그램 exe, zip)을 만들어 같은 릴리스에 붙인다.
 서드파티 고지는 대상마다 의존성이 달라(`windows-sys`, `dwrote` …) 두 대상의 합으로 만든다.
 
 **로컬 가상 머신**: VirtualBox 의 `refdesk-win11`(Windows 11 Pro 25H2 한국어, CPU 8, 메모리 16GB, GPU 없음). 이 머신에서

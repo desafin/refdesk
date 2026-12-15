@@ -4,8 +4,6 @@
 //! resolved; what is left is either an address for another program (`https:`, `mailto:` ...) or
 //! a file (`GoToR` and `Launch` actions become `file:` URIs, see `pdf-link.c` in MuPDF).
 
-use std::ffi::OsString;
-use std::os::unix::ffi::OsStringExt;
 use std::path::{Path, PathBuf};
 
 use crate::link::LinkTarget;
@@ -39,7 +37,10 @@ pub(super) fn classify(uri: &str, base_dir: Option<&Path>) -> Option<LinkTarget>
     if path_part.is_empty() {
         return None;
     }
-    let path = PathBuf::from(OsString::from_vec(percent_decode(path_part)));
+    // Not a file name this system can have (bytes that are not UTF-8, on Windows).
+    let path = PathBuf::from(crate::platform::os_string_from_bytes(percent_decode(
+        path_part,
+    ))?);
     let path = match base_dir {
         Some(dir) if path.is_relative() => dir.join(path),
         _ => path,

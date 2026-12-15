@@ -1526,7 +1526,7 @@ mod tests {
         assert!(!(back.enabled)(&state) && !(forward.enabled)(&state));
         dispatch(
             &mut state,
-            Action::OpenFiles(vec![OpenTarget::parse("/refdesk-test/a.pdf")]),
+            Action::OpenFiles(vec![OpenTarget::parse(test_path!("/a.pdf"))]),
             &ctx,
         );
         let tab = state.focus.expect("focus");
@@ -1625,7 +1625,7 @@ mod tests {
         assert!(TAB_MENU.iter().all(|e| !(e.enabled)(&state, start)));
         dispatch(
             &mut state,
-            Action::OpenFiles(vec![OpenTarget::parse("/refdesk-test/a.pdf")]),
+            Action::OpenFiles(vec![OpenTarget::parse(test_path!("/a.pdf"))]),
             &ctx,
         );
         let (a, _) = state.focused_pdf().expect("pdf tab");
@@ -1654,7 +1654,7 @@ mod tests {
         }
         dispatch(
             &mut state,
-            Action::OpenFiles(vec![OpenTarget::parse("/refdesk-test/a.pdf")]),
+            Action::OpenFiles(vec![OpenTarget::parse(test_path!("/a.pdf"))]),
             &ctx,
         );
         let (a, _) = state.focused_pdf().expect("pdf tab");
@@ -1742,8 +1742,8 @@ mod tests {
         dispatch(
             &mut state,
             Action::StartDiff {
-                left: "/refdesk-test/a.pdf".into(),
-                right: "/refdesk-test/b.pdf".into(),
+                left: test_path!("/a.pdf").into(),
+                right: test_path!("/b.pdf").into(),
             },
             &ctx,
         );
@@ -1808,7 +1808,7 @@ mod tests {
 
         dispatch(
             &mut state,
-            Action::OpenFiles(vec![OpenTarget::parse("/refdesk-test/a.pdf")]),
+            Action::OpenFiles(vec![OpenTarget::parse(test_path!("/a.pdf"))]),
             &ctx,
         );
         let (a, _) = state.focused_pdf().expect("pdf tab");
@@ -1954,7 +1954,7 @@ mod tests {
         );
         dispatch(
             &mut state,
-            Action::OpenFolder(std::path::PathBuf::from("/refdesk-test/wp71-folder")),
+            Action::OpenFolder(std::path::PathBuf::from(test_path!("/wp71-folder"))),
             &ctx,
         );
         assert_eq!(run(&state, "file.close_folder"), Some(Action::CloseFolder));
@@ -2049,7 +2049,7 @@ mod tests {
 
         dispatch(
             &mut state,
-            Action::OpenFiles(vec![OpenTarget::parse("/refdesk-test/a.pdf")]),
+            Action::OpenFiles(vec![OpenTarget::parse(test_path!("/a.pdf"))]),
             &ctx,
         );
         for id in [
@@ -2064,7 +2064,7 @@ mod tests {
         assert!(find("tab.next").run(&state).is_none());
         dispatch(
             &mut state,
-            Action::OpenFiles(vec![OpenTarget::parse("/refdesk-test/b.pdf")]),
+            Action::OpenFiles(vec![OpenTarget::parse(test_path!("/b.pdf"))]),
             &ctx,
         );
         assert_eq!(find("tab.next").run(&state), Some(Action::NextTab));
@@ -2077,7 +2077,7 @@ mod tests {
         let mut state = AppState::new();
         dispatch(
             &mut state,
-            Action::OpenFiles(vec![OpenTarget::parse("/refdesk-test/a.pdf")]),
+            Action::OpenFiles(vec![OpenTarget::parse(test_path!("/a.pdf"))]),
             &ctx,
         );
         let (tab, _) = state.focused_pdf().expect("pdf tab");
@@ -2166,7 +2166,7 @@ mod tests {
         // A document that cannot open has no pages to go to.
         dispatch(
             &mut state,
-            Action::OpenFiles(vec![OpenTarget::parse("/refdesk-test/missing.pdf")]),
+            Action::OpenFiles(vec![OpenTarget::parse(test_path!("/missing.pdf"))]),
             &ctx,
         );
         assert!(find("view.goto_page").run(&state).is_none());
@@ -2206,7 +2206,7 @@ mod tests {
         for i in 0..n {
             dispatch(
                 &mut state,
-                Action::OpenFiles(vec![OpenTarget::parse(&format!("/refdesk-test/{i}.pdf"))]),
+                Action::OpenFiles(vec![OpenTarget::parse(&format!(test_path!("/{}.pdf"), i))]),
                 ctx,
             );
         }

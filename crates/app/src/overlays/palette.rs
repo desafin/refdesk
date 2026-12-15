@@ -1144,7 +1144,7 @@ mod tests {
         let mut state = AppState::new();
         let tabs = names
             .iter()
-            .map(|n| open_pdf(&mut state, ctx, &format!("/refdesk-test/{n}.pdf")))
+            .map(|n| open_pdf(&mut state, ctx, &format!(test_path!("/{}.pdf"), n)))
             .collect();
         (state, tabs)
     }
@@ -1334,7 +1334,12 @@ mod tests {
             .find(|i| i.target == QuickTarget::Tab(tabs[2]))
             .expect("row");
         assert_eq!(c.name, "c.pdf");
-        assert_eq!(c.path, "/refdesk-test/c.pdf");
+        assert_eq!(
+            c.path,
+            crate::state::normalize_path(Path::new(test_path!("/c.pdf")))
+                .display()
+                .to_string()
+        );
     }
 
     #[test]
@@ -1383,15 +1388,15 @@ mod tests {
         let ctx = Context::default();
         let (mut state, _) = state_with(&ctx, &["a", "b"]);
         let recent = vec![
-            PathBuf::from("/docs/r1.pdf"),
-            PathBuf::from("/refdesk-test/a.pdf"),
-            PathBuf::from("/docs/r2.pdf"),
+            PathBuf::from(test_abs!("/docs/r1.pdf")),
+            PathBuf::from(test_path!("/a.pdf")),
+            PathBuf::from(test_abs!("/docs/r2.pdf")),
         ];
         let items = quick_items(&state, "", &recent);
         assert_eq!(names(&items), ["a.pdf", "b.pdf", "r1.pdf", "r2.pdf"]);
         assert_eq!(
             items[2].target,
-            QuickTarget::Recent(PathBuf::from("/docs/r1.pdf"))
+            QuickTarget::Recent(PathBuf::from(test_abs!("/docs/r1.pdf")))
         );
         assert_eq!(items[2].window, None);
         // The source is asked with the state; it decides what is recent.
@@ -1612,7 +1617,7 @@ mod tests {
     fn choosing_a_recent_document_opens_it() {
         let ctx = Context::default();
         let (mut state, _) = state_with(&ctx, &["a"]);
-        let source = |_: &AppState| vec![PathBuf::from("/docs/old.pdf")];
+        let source = |_: &AppState| vec![PathBuf::from(test_abs!("/docs/old.pdf"))];
         open_palette(&mut state, PaletteMode::QuickOpen);
         let mut queue = Vec::new();
         // Row 0 is the open tab, row 1 the recent document.
@@ -1627,7 +1632,7 @@ mod tests {
         assert_eq!(
             queue,
             vec![Action::OpenFiles(vec![OpenTarget {
-                path: PathBuf::from("/docs/old.pdf"),
+                path: PathBuf::from(test_abs!("/docs/old.pdf")),
                 page: None
             }])]
         );
@@ -1880,7 +1885,7 @@ mod tests {
 
     // ---- the files of the workspace (WS-6) ----
 
-    /// An index of the workspace "/ws" with these files (folders are made from the paths), in
+    /// An index of the workspace test_abs!("/ws") with these files (folders are made from the paths), in
     /// the order given, which must list a folder's files together.
     fn folder_index(files: &[String]) -> Arc<WorkspaceIndex> {
         use refdesk_core::WorkspaceEntry;
@@ -1914,7 +1919,11 @@ mod tests {
                 parent = Some(at as u32);
             }
         }
-        Arc::new(WorkspaceIndex::new(PathBuf::from("/ws"), entries, false))
+        Arc::new(WorkspaceIndex::new(
+            PathBuf::from(test_abs!("/ws")),
+            entries,
+            false,
+        ))
     }
 
     fn strings(list: &[&str]) -> Vec<String> {
@@ -1935,31 +1944,32 @@ mod tests {
     fn quick_open_lists_tabs_then_folder_files_then_recent_documents_without_repeats() {
         let ctx = Context::default();
         let mut state = AppState::new();
-        open_pdf(&mut state, &ctx, "/ws/specs/a.pdf");
+        open_pdf(&mut state, &ctx, test_abs!("/ws/specs/a.pdf"));
         let index = folder_index(&strings(&["specs/a.pdf", "specs/b.pdf", "c.pdf"]));
         let recent = vec![
-            PathBuf::from("/ws/c.pdf"),
-            PathBuf::from("/docs/r.pdf"),
-            PathBuf::from("/ws/specs/a.pdf"),
+            PathBuf::from(test_abs!("/ws/c.pdf")),
+            PathBuf::from(test_abs!("/docs/r.pdf")),
+            PathBuf::from(test_abs!("/ws/specs/a.pdf")),
         ];
         let items = quick(&mut state, &index, "", &recent);
         assert_eq!(names(&items), ["a.pdf", "b.pdf", "c.pdf", "r.pdf"]);
         assert!(matches!(items[0].target, QuickTarget::Tab(_)));
         assert_eq!(
             items[1].target,
-            QuickTarget::Folder(PathBuf::from("/ws/specs/b.pdf"))
+            QuickTarget::Folder(PathBuf::from(test_abs!("/ws/specs/b.pdf")))
         );
         assert_eq!(
-            items[1].path, "specs/b.pdf",
-            "the path relative to the folder"
+            items[1].path,
+            Path::new("specs").join("b.pdf").display().to_string(),
+            "the path relative to the folder, with the system's separator"
         );
         assert_eq!(
             items[2].target,
-            QuickTarget::Folder(PathBuf::from("/ws/c.pdf"))
+            QuickTarget::Folder(PathBuf::from(test_abs!("/ws/c.pdf")))
         );
         assert_eq!(
             items[3].target,
-            QuickTarget::Recent(PathBuf::from("/docs/r.pdf"))
+            QuickTarget::Recent(PathBuf::from(test_abs!("/docs/r.pdf")))
         );
         // With a query the parts keep their order.
         let items = quick(&mut state, &index, "pdf", &recent);
@@ -1987,7 +1997,7 @@ mod tests {
         let mut state = AppState::new();
         let files: Vec<String> = (0..120).map(|n| format!("doc{n:03}.pdf")).collect();
         let index = folder_index(&files);
-        open_pdf(&mut state, &ctx, "/ws/doc000.pdf");
+        open_pdf(&mut state, &ctx, test_abs!("/ws/doc000.pdf"));
         let items = quick(&mut state, &index, "", &[]);
         let folder: Vec<&QuickItem> = items
             .iter()
@@ -2162,7 +2172,11 @@ mod tests {
                     }
                 }
             }
-            Arc::new(WorkspaceIndex::new(PathBuf::from("/ws"), entries, false))
+            Arc::new(WorkspaceIndex::new(
+                PathBuf::from(test_abs!("/ws")),
+                entries,
+                false,
+            ))
         };
         assert_eq!(index.file_count(), files.len());
         let mut state = AppState::new();

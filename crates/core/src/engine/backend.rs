@@ -25,6 +25,7 @@ use crate::markdown::{self, MdGeometry, MdLineLength};
 use crate::model::Location;
 use crate::nav::dest::{self, DestKind, Destination};
 use crate::outline::{Outline, OutlineNode};
+use crate::platform::{self, DocumentSource};
 use crate::recolor::{self, PageColors};
 use crate::text::{PageText, TextBlock, TextChar, TextLine};
 
@@ -57,7 +58,14 @@ impl FontLoader for FallbackFonts {
         use font_kit::source::SystemSource;
         let families: &[&str] = match script {
             SCRIPT_HANGUL | SCRIPT_HAN => {
-                &["Noto Sans CJK KR", "Noto Sans KR", "NanumGothic", "UnDotum"]
+                // Malgun Gothic: Windows' Korean font (WP-103 completes the Windows list).
+                &[
+                    "Noto Sans CJK KR",
+                    "Noto Sans KR",
+                    "NanumGothic",
+                    "UnDotum",
+                    "Malgun Gothic",
+                ]
             }
             SCRIPT_HIRAGANA | SCRIPT_KATAKANA => &["Noto Sans CJK JP", "Noto Sans JP"],
             _ => &["Noto Sans Symbols2", "Noto Sans Symbols", "DejaVu Sans"],
@@ -137,11 +145,7 @@ impl Backend {
         install_font_loader();
         let kind = DocKind::of_path(path);
         let (doc, markdown) = match kind {
-            DocKind::Pdf => (
-                guarded(|| Document::open(path).map_err(|e| failed("cannot open", e)))
-                    .map_err(|e| e.to_string())?,
-                None,
-            ),
+            DocKind::Pdf => (open_pdf(path)?, None),
             DocKind::Markdown => {
                 let line = super::markdown_line_length();
                 let (doc, anchors) = open_markdown(path, &MdGeometry::new(line))?;
@@ -636,6 +640,20 @@ impl Backend {
         }
         Ok(link::merge(raw))
     }
+}
+
+/// Opens a PDF the way [`platform::read_document`] says: by path (Linux), or from its bytes so
+/// that the file is not held open (Windows, PORT-6).
+fn open_pdf(path: &Path) -> Result<Document, String> {
+    let source = platform::read_document(path).map_err(|e| format!("cannot open: {e}"))?;
+    guarded(|| {
+        match &source {
+            DocumentSource::Path(file) => Document::open(file.as_str()),
+            DocumentSource::Bytes(bytes) => Document::from_bytes(bytes, "application/pdf"),
+        }
+        .map_err(|e| failed("cannot open", e))
+    })
+    .map_err(|e| e.to_string())
 }
 
 /// Reads a Markdown file, converts it (§4.17) and lays it out into pages of `geometry`.

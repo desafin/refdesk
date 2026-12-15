@@ -15,6 +15,7 @@ pub mod markdown;
 pub mod model;
 pub mod nav;
 pub mod outline;
+pub mod platform;
 pub mod project;
 pub mod recolor;
 pub mod search;

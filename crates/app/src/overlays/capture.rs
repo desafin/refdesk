@@ -400,8 +400,7 @@ pub fn find_in_path(name: &str, path_var: &OsStr) -> Option<PathBuf> {
 }
 
 fn is_executable(path: &Path) -> bool {
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+    std::fs::metadata(path).is_ok_and(|m| m.is_file() && refdesk_core::platform::is_executable(&m))
 }
 
 /// The real clipboard: `wl-copy` when the session is Wayland and the program is installed, else
@@ -412,12 +411,9 @@ pub struct SystemClipboard {
 }
 
 impl SystemClipboard {
-    /// Looks for `wl-copy` on `PATH`; nothing is run.
+    /// Looks for `wl-copy` ([`crate::platform::wl_copy_program`]); nothing is run.
     pub fn new(ctx: egui::Context) -> SystemClipboard {
-        let wayland = std::env::var_os("WAYLAND_DISPLAY").is_some_and(|v| !v.is_empty());
-        let wl_copy = std::env::var_os("PATH")
-            .filter(|_| wayland)
-            .and_then(|path| find_in_path("wl-copy", &path));
+        let wl_copy = crate::platform::wl_copy_program();
         SystemClipboard { ctx, wl_copy }
     }
 }
@@ -1946,6 +1942,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn wl_copy_is_found_on_the_path_only_when_it_is_executable() {
         use std::os::unix::fs::PermissionsExt;
@@ -1976,6 +1973,7 @@ mod tests {
     }
 
     /// Writes an executable shell script and returns its path.
+    #[cfg(unix)]
     fn script(dir: &Path, name: &str, body: &str) -> PathBuf {
         use std::os::unix::fs::PermissionsExt;
         let path = dir.join(name);
@@ -1986,6 +1984,7 @@ mod tests {
 
     /// `run_wl_copy` on a stand-in program; a fresh script can briefly be "busy" when another
     /// thread forks while it is written.
+    #[cfg(unix)]
     fn run_stand_in(program: &Path, input: &[u8], timeout: Duration) -> Result<(), String> {
         let mut result = run_wl_copy(program, input, timeout);
         for _ in 0..20 {
@@ -2000,6 +1999,7 @@ mod tests {
         result
     }
 
+    #[cfg(unix)]
     #[test]
     fn the_wl_copy_runner_pipes_the_png_in_and_reports_exit_timeout_and_absence() {
         // Stand-in programs only: the real wl-copy is never run by tests.

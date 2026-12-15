@@ -1653,14 +1653,14 @@ mod tests {
     fn a_session_with_a_comparison_tab_restores_it_and_saves_it_again() {
         let ctx = egui::Context::default();
         let mut session = one_tab_session(
-            Path::new("/refdesk-test/a.pdf"),
-            ViewState::new(PathBuf::from("/refdesk-test/a.pdf")),
+            Path::new(test_path!("/a.pdf")),
+            ViewState::new(PathBuf::from(test_path!("/a.pdf"))),
         );
         session.tabs.insert(
             "t1".into(),
             SessionTab::Diff {
-                left: PathBuf::from("/refdesk-test/old.pdf"),
-                right: PathBuf::from("/refdesk-test/new.pdf"),
+                left: PathBuf::from(test_path!("/old.pdf")),
+                right: PathBuf::from(test_path!("/new.pdf")),
             },
         );
         if let refdesk_core::LayoutNode::Tabs { tabs, .. } = &mut session.windows[0].layout {
@@ -1702,14 +1702,14 @@ mod tests {
         .save(&paths.prefs_file())
         .expect("save prefs");
         let mut session = one_tab_session(
-            Path::new("/refdesk-test/a.pdf"),
-            ViewState::new(PathBuf::from("/refdesk-test/a.pdf")),
+            Path::new(test_path!("/a.pdf")),
+            ViewState::new(PathBuf::from(test_path!("/a.pdf"))),
         );
         session.tabs.insert(
             "t1".into(),
             SessionTab::Diff {
-                left: PathBuf::from("/refdesk-test/old.pdf"),
-                right: PathBuf::from("/refdesk-test/new.pdf"),
+                left: PathBuf::from(test_path!("/old.pdf")),
+                right: PathBuf::from(test_path!("/new.pdf")),
             },
         );
         if let refdesk_core::LayoutNode::Tabs { tabs, .. } = &mut session.windows[0].layout {
@@ -1741,8 +1741,8 @@ mod tests {
         let dir = TempDir::new("no-restore");
         let paths = Paths::under(&dir.0);
         let session = one_tab_session(
-            Path::new("/refdesk-test/a.pdf"),
-            ViewState::new(PathBuf::from("/refdesk-test/a.pdf")),
+            Path::new(test_path!("/a.pdf")),
+            ViewState::new(PathBuf::from(test_path!("/a.pdf"))),
         );
         session.save(&paths.session_file()).expect("save");
         let ctx = egui::Context::default();
@@ -1840,7 +1840,7 @@ mod tests {
     #[test]
     fn a_page_request_jumps_from_the_remembered_place() {
         let ctx = egui::Context::default();
-        let path = normalize_path(Path::new("/refdesk-test/remembered.pdf"));
+        let path = normalize_path(Path::new(test_path!("/remembered.pdf")));
         let mut view = ViewState::new(path.clone());
         view.anchor = Location::new(5, 0.0, 0.0);
         view.zoom = ZoomMode::Custom(2.0);
@@ -2127,10 +2127,10 @@ mod tests {
         let ctx = egui::Context::default();
         let mut state = new_state();
         state.config.default_zoom = DefaultZoom::Percent(150.0);
-        let tab = open(&mut state, &ctx, Path::new("/refdesk-test/new.pdf"));
+        let tab = open(&mut state, &ctx, Path::new(test_path!("/new.pdf")));
         assert_eq!(pdf(&state, tab).view.zoom, ZoomMode::Custom(1.5));
 
-        let known = normalize_path(Path::new("/refdesk-test/known.pdf"));
+        let known = normalize_path(Path::new(test_path!("/known.pdf")));
         let mut view = ViewState::new(known.clone());
         view.zoom = ZoomMode::FitPage;
         state.doc_db.record(DocRecord {
@@ -2226,8 +2226,8 @@ mod tests {
         use egui_kittest::kittest::Queryable;
         let page = StartPage {
             recent: Arc::new(vec![
-                RecentEntry::new(Path::new("/refdesk-test/dir/first.pdf"), NOW - 60, true),
-                RecentEntry::new(Path::new("/refdesk-test/second.pdf"), NOW - 600, false),
+                RecentEntry::new(Path::new(test_path!("/dir/first.pdf")), NOW - 60, true),
+                RecentEntry::new(Path::new(test_path!("/second.pdf")), NOW - 600, false),
             ]),
             shortcuts: vec![("Open".to_owned(), "Ctrl+O".to_owned())],
             now: NOW,
@@ -2245,7 +2245,7 @@ mod tests {
         assert_eq!(
             harness.state(),
             &vec![Action::OpenFiles(vec![OpenTarget {
-                path: PathBuf::from("/refdesk-test/second.pdf"),
+                path: PathBuf::from(test_path!("/second.pdf")),
                 page: None,
             }])]
         );
@@ -2353,11 +2353,11 @@ mod tests {
     #[test]
     fn a_workspace_folder_that_is_gone_is_skipped_and_the_tabs_still_restore() {
         let mut session = one_tab_session(
-            Path::new("/refdesk-test/wp71-tab.pdf"),
-            ViewState::new(PathBuf::from("/refdesk-test/wp71-tab.pdf")),
+            Path::new(test_path!("/wp71-tab.pdf")),
+            ViewState::new(PathBuf::from(test_path!("/wp71-tab.pdf"))),
         );
         session.workspace = Some(SessionWorkspace {
-            root: PathBuf::from("/refdesk-test/wp71-gone-folder"),
+            root: PathBuf::from(test_path!("/wp71-gone-folder")),
             expanded: vec![PathBuf::from("a")],
         });
         let ctx = egui::Context::default();
@@ -2403,14 +2403,14 @@ mod tests {
     fn the_start_page_lists_the_recent_folders_and_opens_one() {
         use egui_kittest::kittest::Queryable;
         let mut state = new_state();
-        record_folder(&mut state, Path::new("/refdesk-test/older/specs"));
-        record_folder(&mut state, Path::new("/refdesk-test/newer/guides"));
+        record_folder(&mut state, Path::new(test_path!("/older/specs")));
+        record_folder(&mut state, Path::new(test_path!("/newer/guides")));
         let page = start_page(&mut state);
         assert_eq!(
             page.recent_folders,
             [
-                PathBuf::from("/refdesk-test/newer/guides"),
-                PathBuf::from("/refdesk-test/older/specs")
+                PathBuf::from(test_path!("/newer/guides")),
+                PathBuf::from(test_path!("/older/specs"))
             ]
         );
         assert!(
@@ -2432,7 +2432,7 @@ mod tests {
         assert_eq!(
             harness.state(),
             &vec![
-                Action::OpenFolder(PathBuf::from("/refdesk-test/older/specs")),
+                Action::OpenFolder(PathBuf::from(test_path!("/older/specs"))),
                 Action::OpenFolderDialog
             ]
         );

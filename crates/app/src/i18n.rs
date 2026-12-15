@@ -1,7 +1,8 @@
 //! A small translation table (Korean and English). Everything the user reads goes through [`tr`].
 //!
-//! The language comes from the `language` setting ([`force_lang`]) or else from the `LANG`
-//! environment variable: a value starting with `ko` selects Korean, anything else English.
+//! The language comes from the `language` setting ([`force_lang`]) or else from the system's
+//! interface language (`LANG` on Linux): a value starting with `ko` selects Korean, anything
+//! else English.
 
 use std::sync::OnceLock;
 
@@ -1754,9 +1755,10 @@ pub fn force_lang(lang: Lang) -> bool {
     LANG.set(lang).is_ok()
 }
 
-/// The language of this process, decided once from [`force_lang`] or `LANG`.
+/// The language of this process, decided once from [`force_lang`] or the system's interface
+/// language ([`refdesk_core::platform::ui_language`]: `LANG` on Linux).
 pub fn current_lang() -> Lang {
-    *LANG.get_or_init(|| lang_from_env_value(std::env::var("LANG").ok().as_deref()))
+    *LANG.get_or_init(|| lang_from_env_value(refdesk_core::platform::ui_language().as_deref()))
 }
 
 /// Looks `key` up for `lang`. `None` when the key is not in the table.

@@ -270,17 +270,18 @@ pub fn is_openable(url: &str) -> bool {
 pub struct LocalFileFacts {
     /// It is a regular file (after following links).
     pub is_file: bool,
-    /// Someone may execute it.
+    /// Handing it to its default program could run it
+    /// ([`refdesk_core::platform::is_dangerous_to_open`]: an execute bit on Linux, anything but a
+    /// document on Windows for now).
     pub executable: bool,
 }
 
 impl LocalFileFacts {
     /// The facts of `path`; `None` when it does not exist or cannot be read.
     pub fn of(path: &std::path::Path) -> Option<LocalFileFacts> {
-        use std::os::unix::fs::PermissionsExt;
         std::fs::metadata(path).ok().map(|m| LocalFileFacts {
             is_file: m.is_file(),
-            executable: m.permissions().mode() & 0o111 != 0,
+            executable: refdesk_core::platform::is_dangerous_to_open(path, &m),
         })
     }
 }
@@ -1127,6 +1128,32 @@ mod tests {
         }
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn on_windows_only_documents_go_to_the_default_program_for_now() {
+        // The placeholder rule until WP-102: anything that is not a document is refused.
+        let dir = tempfile_dir("links-win");
+        let pdf = dir.join("manual.pdf");
+        let text = dir.join("notes.txt");
+        let tool = dir.join("setup.bat");
+        for file in [&pdf, &text, &tool] {
+            std::fs::write(file, "x").expect("write");
+        }
+        assert_eq!(local_open_of(&pdf), LocalOpen::Confirm);
+        assert_eq!(local_open_of(&text), LocalOpen::Refuse);
+        assert_eq!(local_open_of(&tool), LocalOpen::Refuse);
+        assert_eq!(local_open_of(&dir), LocalOpen::Refuse);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(windows)]
+    fn tempfile_dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("refdesk-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        dir
+    }
+
+    #[cfg(unix)]
     #[test]
     fn only_plain_local_files_go_to_the_default_program() {
         let dir = std::env::temp_dir().join(format!("refdesk-links-{}", std::process::id()));

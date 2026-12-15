@@ -1,5 +1,6 @@
 //! Single-instance support: a second `refdesk` process hands its request to the running one over
-//! a Unix socket (`docs/ARCHITECTURE.md` §4.11).
+//! a Unix socket, or a named pipe on Windows (`docs/ARCHITECTURE.md` §4.11). The transport is in
+//! [`crate::platform`]; the protocol is here.
 //!
 //! One request is one line of JSON; the answer is one line, `ok` or `error: <reason>`. This
 //! module never reads the environment: the socket path is an argument (see
@@ -9,8 +10,6 @@
 //! because the receiving process has a different current directory.
 
 use std::io::{self, BufRead, BufReader, Read, Write};
-use std::os::unix::fs::{FileTypeExt, PermissionsExt};
-use std::os::unix::net::{UnixListener, UnixStream};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -19,6 +18,8 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
+
+use crate::platform::{self, IpcServer, IpcStream};
 
 /// How long a read or write on a connection may take, on both sides.
 const IO_TIMEOUT: Duration = Duration::from_secs(1);
@@ -136,28 +137,19 @@ fn invalid_data(err: impl std::fmt::Display) -> io::Error {
 ///
 /// * `Ok(true)`: an instance took the request and answered `ok`.
 /// * `Ok(false)`: nobody is there to take it — the socket file is missing, the connection is
-///   refused (a stale file), the peer does not answer within one second, or it answered something
-///   else. The caller should start a new instance.
-/// * `Err`: the request could not be encoded (a path that is not UTF-8) or the socket cannot be
-///   used for another reason (for example, permission denied).
+///   refused (a stale file), the pipe does not exist or stays busy (Windows), the peer does not
+///   answer within one second, or it answered something else. The caller should start a new
+///   instance.
+/// * `Err`: the request could not be encoded (a path that is not UTF-8) or the endpoint cannot be
+///   used for another reason (for example, permission denied, or a pipe of another user).
 pub fn send(socket: &Path, req: &IpcRequest) -> io::Result<bool> {
     let mut line = serde_json::to_string(req).map_err(invalid_data)?;
     line.push('\n');
 
-    let stream = match UnixStream::connect(socket) {
-        Ok(stream) => stream,
-        Err(err)
-            if matches!(
-                err.kind(),
-                io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused
-            ) =>
-        {
-            return Ok(false);
-        }
-        Err(err) => return Err(err),
+    let Some(stream) = platform::ipc_connect(socket, IO_TIMEOUT)? else {
+        return Ok(false);
     };
-    stream.set_read_timeout(Some(IO_TIMEOUT))?;
-    stream.set_write_timeout(Some(IO_TIMEOUT))?;
+    stream.set_timeout(IO_TIMEOUT)?;
 
     // From here on a failure means the peer is not a healthy refdesk: treat it as absent.
     let answered = (|| -> io::Result<String> {
@@ -175,8 +167,8 @@ pub fn send(socket: &Path, req: &IpcRequest) -> io::Result<bool> {
     }
 }
 
-/// Keeps the listening thread and the socket file alive. Dropping it stops the thread and
-/// removes the socket file.
+/// Keeps the listening thread and the endpoint alive. Dropping it stops the thread and removes
+/// the socket file (Linux).
 pub struct IpcListener {
     socket: PathBuf,
     stop: Arc<AtomicBool>,
@@ -189,77 +181,36 @@ impl Drop for IpcListener {
         // `accept` blocks, so wake the thread with a connection of our own. It sees the flag
         // before it reads anything. If the wake-up cannot connect (the file was removed behind
         // our back) the thread cannot be woken: leave it and do not wait.
-        let woken = UnixStream::connect(&self.socket).is_ok();
+        let woken = matches!(platform::ipc_connect(&self.socket, IO_TIMEOUT), Ok(Some(_)));
         if let Some(thread) = self.thread.take()
             && woken
             && thread.join().is_err()
         {
             log::error!("the ipc listener thread panicked");
         }
-        if let Err(err) = std::fs::remove_file(&self.socket)
-            && err.kind() != io::ErrorKind::NotFound
-        {
-            log::warn!("could not remove {}: {err}", self.socket.display());
-        }
+        platform::ipc_remove_endpoint(&self.socket);
     }
 }
 
 /// Starts listening on `socket` and calls `on_request` (on the listener's thread) for every
 /// well-formed request.
 ///
-/// A socket file that already exists is probed first: if something accepts the connection,
-/// another instance is alive and this fails with [`io::ErrorKind::AddrInUse`]; if the connection
-/// is refused the file is a leftover and is replaced. Something at that path that is not a
-/// socket is never touched ([`io::ErrorKind::AlreadyExists`]).
-///
-/// The socket file is readable and writable by its owner only (0600).
+/// On Linux `socket` is a socket file: a stale one is replaced, a live one fails with
+/// [`io::ErrorKind::AddrInUse`], something else at that path fails with
+/// [`io::ErrorKind::AlreadyExists`], and the new file is private to its owner (0600). On Windows
+/// it is a named pipe (`\\.\pipe\…`) that only this user can open, from this computer only;
+/// a pipe of that name that already exists fails with [`io::ErrorKind::AddrInUse`].
 pub fn listen(
     socket: &Path,
     on_request: impl Fn(IpcRequest) + Send + 'static,
 ) -> io::Result<IpcListener> {
-    match std::fs::symlink_metadata(socket) {
-        Ok(meta) if meta.file_type().is_socket() => match UnixStream::connect(socket) {
-            Ok(_) => {
-                return Err(io::Error::new(
-                    io::ErrorKind::AddrInUse,
-                    format!("another instance is listening on {}", socket.display()),
-                ));
-            }
-            Err(err)
-                if matches!(
-                    err.kind(),
-                    io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused
-                ) =>
-            {
-                std::fs::remove_file(socket)?;
-            }
-            Err(err) => return Err(err),
-        },
-        Ok(_) => {
-            return Err(io::Error::new(
-                io::ErrorKind::AlreadyExists,
-                format!("{} exists and is not a socket", socket.display()),
-            ));
-        }
-        Err(err) if err.kind() == io::ErrorKind::NotFound => {
-            if let Some(dir) = socket.parent() {
-                std::fs::create_dir_all(dir)?;
-            }
-        }
-        Err(err) => return Err(err),
-    }
-
-    let listener = UnixListener::bind(socket)?;
-    if let Err(err) = std::fs::set_permissions(socket, std::fs::Permissions::from_mode(0o600)) {
-        let _ = std::fs::remove_file(socket);
-        return Err(err);
-    }
+    let server = IpcServer::bind(socket)?;
 
     let stop = Arc::new(AtomicBool::new(false));
     let thread_stop = Arc::clone(&stop);
     let spawned = std::thread::Builder::new()
         .name("ipc-listener".into())
-        .spawn(move || accept_loop(listener, thread_stop, on_request));
+        .spawn(move || accept_loop(server, thread_stop, on_request));
     match spawned {
         Ok(thread) => Ok(IpcListener {
             socket: socket.to_path_buf(),
@@ -267,14 +218,15 @@ pub fn listen(
             thread: Some(thread),
         }),
         Err(err) => {
-            let _ = std::fs::remove_file(socket);
+            platform::ipc_remove_endpoint(socket);
             Err(err)
         }
     }
 }
 
-fn accept_loop(listener: UnixListener, stop: Arc<AtomicBool>, on_request: impl Fn(IpcRequest)) {
-    for stream in listener.incoming() {
+fn accept_loop(server: IpcServer, stop: Arc<AtomicBool>, on_request: impl Fn(IpcRequest)) {
+    loop {
+        let stream = server.accept();
         if stop.load(Ordering::SeqCst) {
             return;
         }
@@ -291,10 +243,8 @@ fn accept_loop(listener: UnixListener, stop: Arc<AtomicBool>, on_request: impl F
 
 /// Reads one request line from `stream`, passes it on, and answers. Problems with this one
 /// connection are answered or logged, never propagated.
-fn handle_connection(stream: &UnixStream, on_request: &impl Fn(IpcRequest)) {
-    if stream.set_read_timeout(Some(IO_TIMEOUT)).is_err()
-        || stream.set_write_timeout(Some(IO_TIMEOUT)).is_err()
-    {
+fn handle_connection(stream: &IpcStream, on_request: &impl Fn(IpcRequest)) {
+    if stream.set_timeout(IO_TIMEOUT).is_err() {
         return;
     }
     let mut line = Vec::new();
@@ -343,6 +293,34 @@ mod tests {
 
     const WAIT: Duration = Duration::from_secs(5);
 
+    /// A fresh endpoint for one test: a socket file in `dir` (Linux), a pipe name of its own
+    /// (Windows, where pipes live in their own namespace).
+    fn endpoint(dir: &Path, name: &str) -> PathBuf {
+        #[cfg(unix)]
+        {
+            dir.join(name)
+        }
+        #[cfg(windows)]
+        {
+            static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+            let _ = dir;
+            PathBuf::from(format!(
+                r"\\.\pipe\refdesk-test-{}-{}-{name}",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::SeqCst)
+            ))
+        }
+    }
+
+    /// A connection of our own to `socket`, with the tests' timeout.
+    fn connect(socket: &Path) -> IpcStream {
+        let stream = platform::ipc_connect(socket, WAIT)
+            .expect("connect")
+            .expect("someone listens");
+        stream.set_timeout(WAIT).expect("timeout");
+        stream
+    }
+
     fn open(path: &str, page: Option<u32>) -> IpcRequest {
         IpcRequest::Open {
             targets: vec![OpenTarget {
@@ -368,8 +346,7 @@ mod tests {
 
     /// Writes raw bytes to the socket and returns the answer line.
     fn raw_exchange(socket: &Path, bytes: &[u8]) -> String {
-        let stream = UnixStream::connect(socket).expect("connect");
-        stream.set_read_timeout(Some(WAIT)).expect("timeout");
+        let stream = connect(socket);
         (&stream).write_all(bytes).expect("write");
         let mut answer = String::new();
         BufReader::new(&stream)
@@ -381,7 +358,7 @@ mod tests {
     #[test]
     fn a_request_round_trips_and_is_acknowledged() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let socket = dir.path().join("r.sock");
+        let socket = endpoint(dir.path(), "r.sock");
         let (_listener, rx) = collecting(&socket);
 
         let request = open("/docs/a.pdf", Some(4));
@@ -399,7 +376,7 @@ mod tests {
     #[test]
     fn an_empty_open_request_round_trips() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let socket = dir.path().join("r.sock");
+        let socket = endpoint(dir.path(), "r.sock");
         let (_listener, rx) = collecting(&socket);
         let request = IpcRequest::Open {
             targets: vec![],
@@ -420,23 +397,27 @@ mod tests {
     #[test]
     fn send_without_a_listener_is_false() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let missing = dir.path().join("none.sock");
+        let missing = endpoint(dir.path(), "none.sock");
         assert!(!send(&missing, &open("/a.pdf", None)).expect("send"));
     }
 
+    #[cfg(unix)]
     #[test]
     fn send_to_a_stale_socket_file_is_false() {
+        use std::os::unix::net::UnixListener;
         let dir = tempfile::tempdir().expect("tempdir");
-        let socket = dir.path().join("stale.sock");
+        let socket = endpoint(dir.path(), "stale.sock");
         drop(UnixListener::bind(&socket).expect("bind"));
         assert!(socket.exists(), "std leaves the file behind");
         assert!(!send(&socket, &open("/a.pdf", None)).expect("send"));
     }
 
+    #[cfg(unix)]
     #[test]
     fn listen_replaces_a_stale_socket_file() {
+        use std::os::unix::net::UnixListener;
         let dir = tempfile::tempdir().expect("tempdir");
-        let socket = dir.path().join("stale.sock");
+        let socket = endpoint(dir.path(), "stale.sock");
         drop(UnixListener::bind(&socket).expect("bind"));
 
         let (_listener, rx) = collecting(&socket);
@@ -444,10 +425,11 @@ mod tests {
         assert!(rx.recv_timeout(WAIT).is_ok());
     }
 
+    #[cfg(unix)]
     #[test]
     fn listen_creates_the_missing_directory() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let socket = dir.path().join("deeper/still/r.sock");
+        let socket = endpoint(dir.path(), "deeper/still/r.sock");
         let (_listener, _rx) = collecting(&socket);
         assert!(socket.exists());
     }
@@ -455,7 +437,7 @@ mod tests {
     #[test]
     fn a_second_listen_fails_while_the_first_is_alive() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let socket = dir.path().join("r.sock");
+        let socket = endpoint(dir.path(), "r.sock");
         let (_listener, rx) = collecting(&socket);
 
         let err = listen(&socket, |_| {})
@@ -472,6 +454,7 @@ mod tests {
         assert!(rx.try_recv().is_err());
     }
 
+    #[cfg(unix)]
     #[test]
     fn listen_refuses_to_replace_a_regular_file() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -482,10 +465,12 @@ mod tests {
         assert_eq!(std::fs::read(&path).expect("read"), b"data");
     }
 
+    #[cfg(unix)]
     #[test]
     fn the_socket_file_is_private_to_the_owner() {
+        use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().expect("tempdir");
-        let socket = dir.path().join("r.sock");
+        let socket = endpoint(dir.path(), "r.sock");
         let (_listener, _rx) = collecting(&socket);
         let mode = std::fs::metadata(&socket)
             .expect("metadata")
@@ -497,7 +482,7 @@ mod tests {
     #[test]
     fn a_bad_line_gets_an_error_and_later_requests_still_work() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let socket = dir.path().join("r.sock");
+        let socket = endpoint(dir.path(), "r.sock");
         let (_listener, rx) = collecting(&socket);
 
         let answer = raw_exchange(&socket, b"this is not json\n");
@@ -506,20 +491,25 @@ mod tests {
         assert!(answer.starts_with("error: "), "{answer:?}");
         let answer = raw_exchange(&socket, b"\n");
         assert!(answer.starts_with("error: "), "{answer:?}");
-        // A request that ends without its newline is not taken either.
-        let stream = UnixStream::connect(&socket).expect("connect");
-        stream.set_read_timeout(Some(WAIT)).expect("timeout");
-        (&stream)
-            .write_all(b"{\"type\":\"open\",\"targets\":[]}")
-            .expect("write");
-        stream
-            .shutdown(std::net::Shutdown::Write)
-            .expect("shutdown");
-        let mut answer = String::new();
-        BufReader::new(&stream)
-            .read_line(&mut answer)
-            .expect("read");
-        assert!(answer.starts_with("error: "), "{answer:?}");
+        // A request that ends without its newline is not taken either. (Only a socket can
+        // close its writing half and still read the answer.)
+        #[cfg(unix)]
+        {
+            use std::os::unix::net::UnixStream;
+            let stream = UnixStream::connect(&socket).expect("connect");
+            stream.set_read_timeout(Some(WAIT)).expect("timeout");
+            (&stream)
+                .write_all(b"{\"type\":\"open\",\"targets\":[]}")
+                .expect("write");
+            stream
+                .shutdown(std::net::Shutdown::Write)
+                .expect("shutdown");
+            let mut answer = String::new();
+            BufReader::new(&stream)
+                .read_line(&mut answer)
+                .expect("read");
+            assert!(answer.starts_with("error: "), "{answer:?}");
+        }
         assert!(rx.try_recv().is_err(), "no bad request reached the handler");
 
         assert!(send(&socket, &open("/a.pdf", None)).expect("send"));
@@ -532,12 +522,10 @@ mod tests {
     #[test]
     fn a_too_long_line_is_rejected_and_the_listener_survives() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let socket = dir.path().join("r.sock");
+        let socket = endpoint(dir.path(), "r.sock");
         let (_listener, rx) = collecting(&socket);
 
-        let stream = UnixStream::connect(&socket).expect("connect");
-        stream.set_read_timeout(Some(WAIT)).expect("timeout");
-        stream.set_write_timeout(Some(WAIT)).expect("timeout");
+        let stream = connect(&socket);
         let junk = vec![b'x'; MAX_REQUEST_BYTES as usize + 10];
         // The server stops reading at the limit and may close early, so a write error is fine.
         let _ = (&stream).write_all(&junk);
@@ -558,12 +546,12 @@ mod tests {
     #[test]
     fn a_silent_connection_is_dropped_after_the_timeout_and_the_listener_recovers() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let socket = dir.path().join("r.sock");
+        let socket = endpoint(dir.path(), "r.sock");
         let (_listener, rx) = collecting(&socket);
 
         // Connects and says nothing. The single listener thread waits for it for one timeout
         // (a sender that arrives meanwhile may give up with `Ok(false)`), then moves on.
-        let silent = UnixStream::connect(&socket).expect("connect");
+        let silent = connect(&socket);
         std::thread::sleep(IO_TIMEOUT + Duration::from_millis(500));
         assert!(send(&socket, &open("/a.pdf", None)).expect("send"));
         assert_eq!(
@@ -576,9 +564,9 @@ mod tests {
     #[test]
     fn send_to_a_server_that_never_answers_gives_up_with_false() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let socket = dir.path().join("mute.sock");
-        // Bound but never accepting: the kernel completes the connection, nobody answers.
-        let _mute = UnixListener::bind(&socket).expect("bind");
+        let socket = endpoint(dir.path(), "mute.sock");
+        // Bound but never accepting: the system completes the connection, nobody answers.
+        let _mute = IpcServer::bind(&socket).expect("bind");
 
         let started = Instant::now();
         assert!(!send(&socket, &open("/a.pdf", None)).expect("send"));
@@ -590,10 +578,10 @@ mod tests {
     #[test]
     fn send_treats_a_foreign_answer_as_not_received() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let socket = dir.path().join("odd.sock");
-        let server = UnixListener::bind(&socket).expect("bind");
+        let socket = endpoint(dir.path(), "odd.sock");
+        let server = IpcServer::bind(&socket).expect("bind");
         let thread = std::thread::spawn(move || {
-            if let Ok((stream, _)) = server.accept() {
+            if let Ok(stream) = server.accept() {
                 let mut line = String::new();
                 let _ = BufReader::new(&stream).read_line(&mut line);
                 let _ = (&stream).write_all(b"error: go away\n");
@@ -606,7 +594,7 @@ mod tests {
     #[test]
     fn dropping_the_listener_removes_the_socket_and_ends_the_thread() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let socket = dir.path().join("r.sock");
+        let socket = endpoint(dir.path(), "r.sock");
         // The thread owns a clone of `witness`; once it ends the clone is gone.
         let witness = Arc::new(());
         let held = Arc::clone(&witness);
@@ -614,10 +602,12 @@ mod tests {
             let _ = &held;
         })
         .expect("listen");
+        #[cfg(unix)]
         assert!(socket.exists());
         assert_eq!(Arc::strong_count(&witness), 2);
 
         drop(listener);
+        #[cfg(unix)]
         assert!(!socket.exists());
         assert_eq!(Arc::strong_count(&witness), 1, "the thread is gone");
         assert!(!send(&socket, &open("/a.pdf", None)).expect("send"));
@@ -629,7 +619,7 @@ mod tests {
     #[test]
     fn requests_arrive_in_the_order_they_were_sent() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let socket = dir.path().join("r.sock");
+        let socket = endpoint(dir.path(), "r.sock");
         let (_listener, rx) = collecting(&socket);
 
         for i in 0..50u32 {
@@ -646,7 +636,7 @@ mod tests {
     #[test]
     fn a_panicking_handler_does_not_kill_the_listener() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let socket = dir.path().join("r.sock");
+        let socket = endpoint(dir.path(), "r.sock");
         let calls = Arc::new(std::sync::atomic::AtomicU32::new(0));
         let counter = Arc::clone(&calls);
         let _listener = listen(&socket, move |_| {

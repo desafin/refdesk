@@ -5,7 +5,6 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
@@ -68,10 +67,19 @@ fn run_import(
     job.snapshot()
 }
 
+/// `path` with `/` between its parts on every system (Windows writes `\`), for comparing
+/// with the expected lists below.
+fn slash(path: &Path) -> String {
+    path.components()
+        .map(|c| c.as_os_str().to_string_lossy())
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
 fn outcomes(snap: &ImportSnapshot) -> Vec<(String, ImportOutcome)> {
     snap.results
         .iter()
-        .map(|r| (r.dest.to_string_lossy().into_owned(), r.outcome.clone()))
+        .map(|r| (slash(&r.dest), r.outcome.clone()))
         .collect()
 }
 
@@ -83,7 +91,7 @@ fn files_below(dir: &Path) -> Vec<String> {
             if p.is_dir() {
                 walk(&p, base, out);
             } else {
-                out.push(p.strip_prefix(base).unwrap().to_string_lossy().into_owned());
+                out.push(slash(p.strip_prefix(base).unwrap()));
             }
         }
     }
@@ -524,17 +532,24 @@ fn sources_inside_the_project_are_not_copied_onto_themselves() {
     );
 }
 
+/// Sets the Unix permission bits of `path`. Windows has none to set: the file stays readable.
+#[cfg(unix)]
+fn set_mode(path: &Path, mode: u32) {
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+}
+
+#[cfg(not(unix))]
+fn set_mode(_path: &Path, _mode: u32) {}
+
 #[test]
 fn a_missing_or_unreadable_source_fails_and_the_rest_go_on() {
     let dir = tempfile::tempdir().unwrap();
     let root = new_project(dir.path());
     write(&dir.path().join("locked.pdf"), b"secret");
-    fs::set_permissions(
-        dir.path().join("locked.pdf"),
-        fs::Permissions::from_mode(0o000),
-    )
-    .unwrap();
-    let readable_anyway = fs::read(dir.path().join("locked.pdf")).is_ok(); // running as root
+    set_mode(&dir.path().join("locked.pdf"), 0o000);
+    // Running as root, or on Windows.
+    let readable_anyway = fs::read(dir.path().join("locked.pdf")).is_ok();
     write(&dir.path().join("ok.pdf"), b"ok");
     write(&dir.path().join("note.txt"), b"t");
     let snap = run_import(
@@ -568,11 +583,7 @@ fn a_missing_or_unreadable_source_fails_and_the_rest_go_on() {
             .iter()
             .all(|f| !f.ends_with(".importing"))
     );
-    fs::set_permissions(
-        dir.path().join("locked.pdf"),
-        fs::Permissions::from_mode(0o644),
-    )
-    .unwrap();
+    set_mode(&dir.path().join("locked.pdf"), 0o644);
 }
 
 /// A notifier that runs `on_progress` (once, on the import thread) with the job the first time
@@ -691,11 +702,7 @@ fn a_big_file_reports_progress_several_times_and_its_temporary_name_is_hidden() 
             .filter(|f| f.ends_with(".importing"))
             .collect();
         let index = scan(&scan_root, &ScanLimits::default(), &AtomicBool::new(false)).unwrap();
-        let names: Vec<String> = index
-            .entries
-            .iter()
-            .map(|e| e.rel_path.to_string_lossy().into_owned())
-            .collect();
+        let names: Vec<String> = index.entries.iter().map(|e| slash(&e.rel_path)).collect();
         *listed2.lock().unwrap() = Some((temps, names));
     });
     let job = Arc::new(ImportJob::start(
@@ -774,11 +781,7 @@ fn a_survey_lists_the_pdfs_with_sizes_and_finds_what_the_project_has() {
         survey.snapshot().state == SurveyState::Done
     });
     let snap = survey.snapshot();
-    let files: Vec<(String, u64)> = snap
-        .files
-        .iter()
-        .map(|f| (f.rel.to_string_lossy().into_owned(), f.size))
-        .collect();
+    let files: Vec<(String, u64)> = snap.files.iter().map(|f| (slash(&f.rel), f.size)).collect();
     assert_eq!(
         files,
         vec![
@@ -907,7 +910,7 @@ fn a_survey_lists_markdown_documents_too() {
         .snapshot()
         .files
         .iter()
-        .map(|f| f.rel.to_string_lossy().into_owned())
+        .map(|f| slash(&f.rel))
         .collect();
     assert_eq!(names, vec!["a.pdf".to_string(), "b.md".to_string()]);
 }

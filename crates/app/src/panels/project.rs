@@ -2423,11 +2423,11 @@ mod tests {
 
     #[test]
     fn the_dialog_says_what_is_wrong_and_what_will_happen() {
-        let loc = "/p/Specs";
+        let loc = test_abs!("/p/Specs");
         let v = new_project_view("", loc, true, Some(&FolderState::Missing));
         assert_eq!(v.error.as_deref(), Some(tr("project.new.empty_name")));
         assert_eq!(v.button, CreateButton::Disabled);
-        let v = new_project_view("...", "/p", true, Some(&FolderState::Missing));
+        let v = new_project_view("...", test_abs!("/p"), true, Some(&FolderState::Missing));
         assert_eq!(v.error.as_deref(), Some(tr("project.new.unusable_name")));
         let v = new_project_view("Specs", "relative/x", false, Some(&FolderState::Missing));
         assert_eq!(v.error.as_deref(), Some(tr("project.new.bad_location")));
@@ -3286,7 +3286,8 @@ mod tests {
         let labels: Vec<(String, bool, bool)> = list
             .rows
             .iter()
-            .map(|r| (r.label.clone(), r.checked, r.existing.is_some()))
+            // `/` between folders whatever the system writes.
+            .map(|r| (r.label.replace('\\', "/"), r.checked, r.existing.is_some()))
             .collect();
         assert_eq!(
             labels,
