@@ -181,47 +181,37 @@ impl std::fmt::Debug for ProjectServices {
 
 /// The files named by pasted text: one per line, as an absolute path or a `file://` URI, each
 /// of which must exist. Empty unless every non-empty line names a file or folder (so pasting a
-/// sentence does nothing). Reads the disk; call it off the UI thread.
+/// sentence does nothing). URIs follow the link rules ([`refdesk_core::link::file_path_of`]:
+/// `file:///C:/a` is `C:\a` on Windows), and a line naming a file on another computer
+/// ([`refdesk_core::platform::is_remote`]) makes it empty without anything being touched.
+/// Reads the disk; call it off the UI thread.
 pub fn paths_from_text(text: &str) -> Vec<PathBuf> {
+    use refdesk_core::platform::{self, PathStyle};
     let mut out = Vec::new();
     for line in text.lines().map(str::trim).filter(|l| !l.is_empty()) {
         if line.starts_with('#') {
             continue; // a comment line of text/uri-list
         }
-        let path = match line.strip_prefix("file://") {
-            Some(rest) => {
-                // `file:///a/b` or `file://localhost/a/b`
-                let rest = rest.strip_prefix("localhost").unwrap_or(rest);
-                PathBuf::from(percent_decode(rest))
+        let path = if line.starts_with("file://") {
+            // `file:///a/b` or `file://localhost/a/b`
+            match refdesk_core::link::file_path_of(line, PathStyle::CURRENT)
+                .and_then(platform::os_string_from_bytes)
+            {
+                Some(path) => PathBuf::from(path),
+                None => return Vec::new(),
             }
-            None => PathBuf::from(line),
+        } else {
+            PathBuf::from(line)
         };
-        if !path.is_absolute() || std::fs::symlink_metadata(&path).is_err() {
+        if platform::is_remote(&path)
+            || !path.is_absolute()
+            || std::fs::symlink_metadata(&path).is_err()
+        {
             return Vec::new();
         }
         out.push(path);
     }
     out
-}
-
-/// Decodes `%XX` escapes (as UTF-8); a broken escape is kept as it is.
-fn percent_decode(text: &str) -> String {
-    let bytes = text.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'%'
-            && let Some(hex) = text.get(i + 1..i + 3)
-            && let Ok(b) = u8::from_str_radix(hex, 16)
-        {
-            out.push(b);
-            i += 3;
-        } else {
-            out.push(bytes[i]);
-            i += 1;
-        }
-    }
-    String::from_utf8_lossy(&out).into_owned()
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -2722,6 +2712,32 @@ mod tests {
         assert!(paths_from_text(&format!("{}\nnot a path", c.display())).is_empty());
         assert!(paths_from_text(&dir.join("gone.pdf").display().to_string()).is_empty());
         assert!(paths_from_text("").is_empty());
+    }
+
+    #[test]
+    fn pasted_uris_follow_the_link_rules_and_never_reach_another_computer() {
+        let dir = TempDir::new("paste-uri");
+        write(&dir.join("a b.pdf"), b"a");
+        let a = dir.join("a b.pdf");
+        // `file:///C:/…/a%20b.pdf` on Windows, `file:///tmp/…/a%20b.pdf` on Linux.
+        let slashed = a
+            .display()
+            .to_string()
+            .replace('\\', "/")
+            .replace(' ', "%20");
+        let uri = format!("file:///{}", slashed.trim_start_matches('/'));
+        assert_eq!(paths_from_text(&uri), vec![a.clone()]);
+        for remote in [
+            r"\\server\share\a.pdf",
+            "//server/share/a.pdf",
+            "file://server/share/a.pdf",
+            "file:////server/share/a.pdf",
+        ] {
+            assert!(
+                paths_from_text(&format!("{}\n{remote}", a.display())).is_empty(),
+                "{remote}"
+            );
+        }
     }
 
     #[test]

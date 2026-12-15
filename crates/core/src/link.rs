@@ -1,11 +1,13 @@
 //! Links on a page and the merging of per-line annotations. See `docs/ARCHITECTURE.md` §4.6.
 
-use std::path::PathBuf;
+use std::borrow::Cow;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
 use crate::geom::{Point, Rect};
 use crate::nav::dest::Destination;
+use crate::platform::PathStyle;
 
 /// Where a link leads.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -83,6 +85,173 @@ fn continues(prev: &Rect, next: &Rect) -> bool {
     let same_line = next.y0 < prev.y1 && prev.y0 < next.y1;
     let next_line = next.y0 >= prev.y1 && next.y0 <= prev.y1 + 1.5 * prev.height();
     same_line || next_line
+}
+
+// ------------------------------------------------------------------------------------------------
+// The file a link address names (PORT-7, MD-6)
+// ------------------------------------------------------------------------------------------------
+
+/// The file a link address names, as the percent-decoded bytes of a path written in `style`'s
+/// form, before it is taken relative to the document's folder ([`join_link_path`]). `None`
+/// when the address is for another program (`https:`, `mailto:` …). Pure, so that both
+/// systems' rules are tested on either.
+///
+/// `address` is a `file:` URI or a plain path, without its `#fragment` (and, for an image,
+/// its `?query`). Under [`PathStyle::Unix`] `file:///a` and `file://localhost/a` are `/a`, and
+/// `file://a/b` is the relative `a/b` (MuPDF writes a relative URI action that way). Under
+/// [`PathStyle::Windows`]:
+/// * `file:///C:/a/b.pdf`, `file://localhost/c|/a`, `file://C:/a`, `C:/a` and `C:\a` are
+///   `C:\a…`; the PDF form `file:///C/a` (PDF 32000-1 §7.11.2) is `C:\a` too;
+/// * `file://server/share/x` is the UNC path `\\server\share\x`, which
+///   [`crate::platform::is_remote_name`] refuses (so is a written `\\server\share\x`);
+/// * every `/` becomes `\`.
+pub fn file_path_of(address: &str, style: PathStyle) -> Option<Vec<u8>> {
+    let windows = style == PathStyle::Windows;
+    let path: Cow<str> = match strip_prefix_ignore_case(address, "file:") {
+        Some(rest) if windows => windows_file_uri_path(rest),
+        Some(rest) => {
+            let rest = rest.strip_prefix("//").unwrap_or(rest);
+            // `file://localhost/x` names the local file `/x`.
+            Cow::Borrowed(
+                strip_prefix_ignore_case(rest, "localhost/")
+                    .map(|_| &rest["localhost".len()..])
+                    .unwrap_or(rest),
+            )
+        }
+        None if windows && starts_with_drive(address.as_bytes()) => Cow::Borrowed(address),
+        None if has_scheme(address) => return None,
+        None => Cow::Borrowed(address),
+    };
+    let mut bytes = percent_decode(&path);
+    if windows {
+        let is_sep = |b: u8| b == b'/' || b == b'\\';
+        let from_uri = strip_prefix_ignore_case(address, "file:").is_some();
+        if from_uri
+            && let [first, letter, rest @ ..] = bytes.as_slice()
+            && is_sep(*first)
+            && letter.is_ascii_alphabetic()
+        {
+            let (letter, pdf_form) = (*letter, rest.first().is_none_or(|b| is_sep(*b)));
+            if starts_with_drive(&bytes[1..]) {
+                // `/C:/a`, from `file:///C:/a`.
+                bytes.remove(0);
+            } else if pdf_form {
+                // `/C/a`; `/C` alone is the root of the drive.
+                bytes.splice(..2, [letter, b':']);
+                if bytes.len() == 2 {
+                    bytes.push(b'\\');
+                }
+            }
+        }
+        if starts_with_drive(&bytes) {
+            // `C|` is an old way to write `C:`.
+            bytes[1] = b':';
+        }
+        for b in &mut bytes {
+            if *b == b'/' {
+                *b = b'\\';
+            }
+        }
+    }
+    Some(bytes)
+}
+
+/// The path part of a `file:` URI after `file:`, under Windows' rules (see [`file_path_of`]).
+fn windows_file_uri_path(rest: &str) -> Cow<'_, str> {
+    let Some(after) = rest.strip_prefix("//") else {
+        // `file:/C:/a`, `file:C:%5Ca` (MuPDF's form of a DOS path), `file:sub/a`.
+        return Cow::Borrowed(rest);
+    };
+    let host_end = after.find(['/', '\\']).unwrap_or(after.len());
+    let (host, tail) = after.split_at(host_end);
+    if host.is_empty() || starts_with_drive(after.as_bytes()) {
+        // `file:///C:/a`, `file:////server/x`, `file://C:/a`.
+        Cow::Borrowed(after)
+    } else if host.eq_ignore_ascii_case("localhost") {
+        Cow::Borrowed(tail)
+    } else {
+        // Windows reads `file://server/share` as `\\server\share`.
+        Cow::Owned(format!("//{after}"))
+    }
+}
+
+/// Whether `text` starts with a drive: a letter and `:` (or the old `|`), then a separator or
+/// nothing more.
+fn starts_with_drive(text: &[u8]) -> bool {
+    match text {
+        [letter, b':' | b'|', rest @ ..] if letter.is_ascii_alphabetic() => {
+            rest.first().is_none_or(|b| *b == b'/' || *b == b'\\')
+        }
+        _ => false,
+    }
+}
+
+/// `path` (from [`file_path_of`]) taken relative to `base`, the folder of the document the link
+/// is in, unless it is absolute under `style`'s rules. On Windows a path from the root of a
+/// drive (`\a`) is joined too: it takes the drive of `base`.
+pub fn join_link_path(base: &Path, path: PathBuf, style: PathStyle) -> PathBuf {
+    let absolute = match style {
+        PathStyle::Unix => path.has_root(),
+        PathStyle::Windows => {
+            let text = path.as_os_str().to_string_lossy();
+            let b = text.as_bytes();
+            let is_sep = |c: &u8| *c == b'/' || *c == b'\\';
+            (b.len() >= 3 && starts_with_drive(b) && b.get(2).is_some_and(is_sep))
+                || (b.first().is_some_and(is_sep) && b.get(1).is_some_and(is_sep))
+        }
+    };
+    if absolute { path } else { base.join(path) }
+}
+
+/// `s` without `prefix`, compared without regard to ASCII case.
+pub(crate) fn strip_prefix_ignore_case<'a>(s: &'a str, prefix: &str) -> Option<&'a str> {
+    let head = s.get(..prefix.len())?;
+    head.eq_ignore_ascii_case(prefix)
+        .then(|| &s[prefix.len()..])
+}
+
+/// Whether `uri` starts with an RFC 3986 scheme followed by `:` (as `fz_is_external_link`).
+/// A Windows drive letter (`C:`) has that form too; [`file_path_of`] looks for drives first.
+pub(crate) fn has_scheme(uri: &str) -> bool {
+    let mut chars = uri.chars();
+    if !chars.next().is_some_and(|c| c.is_ascii_alphabetic()) {
+        return false;
+    }
+    for c in chars {
+        if c == ':' {
+            return true;
+        }
+        if !(c.is_ascii_alphanumeric() || c == '+' || c == '-' || c == '.') {
+            return false;
+        }
+    }
+    false
+}
+
+/// Decodes `%XX` escapes. Malformed escapes are kept as written.
+pub(crate) fn percent_decode(s: &str) -> Vec<u8> {
+    let bytes = s.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && let (Some(h), Some(l)) = (
+                bytes.get(i + 1).and_then(|b| hex(*b)),
+                bytes.get(i + 2).and_then(|b| hex(*b)),
+            )
+        {
+            out.push(h * 16 + l);
+            i += 3;
+            continue;
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    out
+}
+
+fn hex(b: u8) -> Option<u8> {
+    (b as char).to_digit(16).map(|d| d as u8)
 }
 
 #[cfg(test)]

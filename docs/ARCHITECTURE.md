@@ -345,6 +345,9 @@ pub enum LinkTarget {
 pub struct Link { pub rects: Vec<Rect>, pub target: LinkTarget }  // rects: 페이지 공간, 줄마다 하나
 
 pub fn hit_test(links: &[Link], p: Point) -> Option<usize>;
+// 링크·그림 주소가 가리키는 파일(순수, WP-102). None 이면 다른 프로그램의 주소(https:, mailto: …)
+pub fn file_path_of(address: &str, style: PathStyle) -> Option<Vec<u8>>;    // 퍼센트 디코딩한 경로 바이트
+pub fn join_link_path(base: &Path, path: PathBuf, style: PathStyle) -> PathBuf;
 ```
 
 같은 목적지를 가리키며 문서 순서로 이어진 주석(여러 줄에 걸친 링크)은 하나의 `Link` 로 합친다.
@@ -687,8 +690,14 @@ impl TranslationCache { pub fn get(&mut self, identity: &str, req: &TranslateReq
   - `DocumentInfo` 에 `kind`(`Pdf`/`Markdown`), `line_length`(Markdown 이면 배치에 쓴 한 줄 길이), `anchors`(제목 id →
     `Location`)를 둔다. 다른 문서의 제목으로 가는 링크(`other.md#usage`)는 `LinkTarget::OtherDocument` 의 `fragment` 로
     오고, app 은 그 문서를 연 뒤(`Action::OpenAtAnchor`) 탭에 기다리는 id 를 두었다가 문서가 열리면 `anchors` 에서 찾아 간다.
+  - 링크 주소와 그림 주소가 가리키는 파일은 `link::file_path_of(주소, PathStyle)` 한 곳에서 정한다(양쪽 규칙을 양쪽에서 테스트).
+    Windows 에서는 `C:\…`·`C:/…`·`file:///C:/…`·`file://localhost/C:/…`·PDF 식 `file:///C/…` 가 절대 경로이고(Linux 에서 `C:` 는 여전히 스킴),
+    `file://서버/공유/…` 는 `\\서버\공유\…` 가 된다. 원격(`platform::is_remote`)인 그림은 읽지 않고 `[대체 글]`로 보이며, 원격인 링크는
+    문서라도 열지 않고 "다른 컴퓨터에 있는 파일이라 열지 않았습니다" 안내를 띄운다(PORT-7). Linux 에서 `file://a/b` 는 전처럼 상대 경로 `a/b` 다
+    (MuPDF 가 상대 URI 동작을 그렇게 쓴다). Windows 에서는 이것도 원격으로 친다.
   - `page=` 같은 PDF 여는 인자가 아닌 조각만 `fragment` 가 된다. `.pdf`·`.md`·`.markdown` 이 아닌 로컬 파일은 기본 프로그램
     (`xdg-open`)으로 연다. 실행 권한이 있는 파일, `.desktop`, 없는 파일은 열지 않는다(문서가 프로그램을 실행시킬 수 없게).
+    Windows 에서는 실행 권한 대신 형식으로 판단한다(`platform::is_dangerous_to_open`, §4.18).
     그 밖의 파일도 확인 대화상자(파일 경로, "열기"/"취소")를 거친다. `.jar`, `.exe`(Wine)처럼 기본 프로그램이 곧 실행하는
     형식이 있고, 받은 문서의 링크는 믿을 수 없기 때문이다. "열기" 때 다시 확인한다(그사이 실행 파일이 됐을 수 있다).
     판단은 `views/links.rs` 의 `local_open` 순수 함수.
@@ -733,6 +742,10 @@ pub fn ui_language() -> Option<String>;
 pub fn power_supply_on_battery(dir: &Path) -> bool;               // /sys/class/power_supply 형식의 폴더
 pub fn is_unc_or_device_path(name: &str) -> bool;                 // \\서버\…, //서버/…, \\?\UNC\…, \\.\… (\\?\C:\… 는 아님)
 pub fn is_document_name(path: &Path) -> bool;                     // .pdf, .md, .markdown
+pub enum PathStyle { Unix, Windows }  // PathStyle::CURRENT — 링크 주소의 판단을 양쪽 규칙으로 테스트하려고 (WP-102)
+pub fn is_remote_name(name: &str, style: PathStyle) -> bool;      // is_remote 의 순수판. 경로 글자 또는 file: URI
+pub const WINDOWS_DANGEROUS_TYPES: &[&str];                       // 실행·설치·연결하는 형식(출처는 주석: Outlook 차단 목록 ∪ Chromium)
+pub fn is_dangerous_windows_name(name: &str, pathext: Option<&str>) -> bool;  // 대소문자, 끝의 점·공백, ADS(`:`)
 // 크레이트 안(ipc.rs 가 쓴다, §4.11)
 pub(crate) struct IpcServer;   // bind(&Path) -> io::Result<IpcServer>, accept(&self) -> io::Result<IpcStream>
 pub(crate) struct IpcStream;   // set_timeout(&self, Duration), Read·Write for &IpcStream
@@ -749,9 +762,9 @@ pub(crate) fn ipc_remove_endpoint(endpoint: &Path);
 | `sync_dir` | 폴더 fsync | 하지 않음 |
 | `replace_file` | `rename` | `rename`, 공유 위반·접근 거부·잠금 위반이면 50ms 간격으로 20번까지 |
 | `read_document` | `Path`(지금처럼 MuPDF 가 연다). 경로가 UTF-8 이 아니면 `Bytes` | 늘 `Bytes` — MuPDF 가 파일을 잡고 있지 않게 (PORT-6). `engine/backend.rs` 가 `Document::from_bytes(…, "application/pdf")` 를 부른다(R-2 는 그대로) |
-| `is_executable` | 실행 비트 | `false` (WP-102) |
-| `is_dangerous_to_open` | 실행 비트 또는 `.desktop` | 문서(`.pdf`, `.md`, `.markdown`)가 아니면 `true` (WP-102: 실행 형식 목록 + `PATHEXT` + `AssocIsDangerous`) |
-| `is_remote` | `false` | `is_unc_or_device_path` (WP-102: 예약 장치 이름, `file://서버/`) |
+| `is_executable` | 실행 비트 | `false` — 실행 권한이 없고 형식이 정한다(이름이 필요해 `is_dangerous_to_open` 이 맡는다). 유일한 다른 호출(캡처의 `wl-copy` 찾기)은 Windows 에서 돌지 않는다 (WP-102) |
+| `is_dangerous_to_open` | 실행 비트 또는 `.desktop` | `is_dangerous_windows_name`(`WINDOWS_DANGEROUS_TYPES` + `PATHEXT` 의 형식, ADS 는 늘 위험) 또는 `AssocIsDangerous`. 적힌 이름과 파일 시스템의 이름(`canonicalize` — 8.3 짧은 이름은 긴 이름으로, 심볼릭 링크는 대상으로) 둘 다 본다. 원격이면 늘 위험. 형식이 없는 파일은 위험하지 않다(Linux 처럼 확인을 받는다) (WP-102) |
+| `is_remote` | `false` | `is_remote_name(.., Windows)`: UNC·장치 경로(`\\서버\`, `//서버/`, `\\?\UNC\`, `\\.\`, `\??\`), 예약 장치 이름이 든 경로(`CON`, `nul.txt`, `COM1` …), 호스트가 있는 `file:` URI. 이름만 보고 아무것도 건드리지 않는다. 매핑된 네트워크 드라이브(`Z:\`)는 원격이 아니다 — 사용자가 연결해 둔 것이라 새 로그인 정보가 가지 않고, 문서는 서버를 고를 수 없다 (WP-102) |
 | `on_battery` | `power_supply_on_battery("/sys/class/power_supply")` | `None` — 모름, 전원으로 친다 (WP-103: `GetSystemPowerStatus`) |
 | `ui_language` | `LANG` | `None` — 영어 (WP-103: 사용자 표시 언어) |
 | 글꼴 목록(`engine/backend.rs` 의 대체 글꼴, Markdown CSS) | Noto CJK, Nanum, D2Coding … | 같은 목록 끝에 `Malgun Gothic`(한글), `Consolas`(코드)를 덧붙였을 뿐 (WP-103: Yu Gothic, Segoe UI Symbol/Emoji …) |

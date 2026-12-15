@@ -98,10 +98,12 @@ pub fn read_document(path: &Path) -> io::Result<DocumentSource> {
     os::read_document(path)
 }
 
-/// Whether someone may execute the file.
+/// Whether the file's permissions let someone execute it.
 ///
 /// * Linux: any execute bit is set.
-/// * Windows: `false` for now (WP-102 decides by type).
+/// * Windows: always `false`. Windows has no execute permission: what runs is decided by the
+///   file's type, which needs its name, so links ask [`is_dangerous_to_open`] instead. The one
+///   other caller, the `wl-copy` lookup of screen capture, never runs on Windows.
 pub fn is_executable(meta: &Metadata) -> bool {
     os::is_executable(meta)
 }
@@ -110,8 +112,13 @@ pub fn is_executable(meta: &Metadata) -> bool {
 /// (PORT-7, MD-6). `meta` is the file's metadata (links followed).
 ///
 /// * Linux: an execute bit is set, or it is a desktop launcher (`.desktop`).
-/// * Windows: anything that is not a document refdesk itself reads (`.pdf`, `.md`,
-///   `.markdown`). A safe placeholder: WP-102 replaces it with the list of dangerous types.
+/// * Windows: its type runs, installs, mounts or connects to something rather than being
+///   shown ([`is_dangerous_windows_name`]: [`WINDOWS_DANGEROUS_TYPES`], the types in `PATHEXT`,
+///   a name with an alternate data stream), or the shell's `AssocIsDangerous` says so. Both the
+///   name in `path` and the name the file system holds (a short 8.3 name resolves to its long
+///   one, a symbolic link to its target) are checked. A path on another computer
+///   ([`is_remote`]) is always dangerous. A file without a type is not: like on Linux the user
+///   is asked first.
 pub fn is_dangerous_to_open(path: &Path, meta: &Metadata) -> bool {
     os::is_dangerous_to_open(path, meta)
 }
@@ -120,8 +127,12 @@ pub fn is_dangerous_to_open(path: &Path, meta: &Metadata) -> bool {
 /// opening it can send the user's credentials there (PORT-7).
 ///
 /// * Linux: never (a network mount looks like any folder).
-/// * Windows: a UNC path (`\\server\share`, `\\?\UNC\…`, also the `\\.\` device namespace).
-///   WP-102 refines it.
+/// * Windows: [`is_remote_name`] with [`PathStyle::Windows`]: a UNC path (`\\server\share`,
+///   `\\?\UNC\…`), the device namespaces (`\\.\`, `\??\`), a reserved device name (`CON`,
+///   `NUL`, `COM1` …) or a `file:` URI with a host. Decided from the name alone; nothing is
+///   touched. A mapped network drive (`Z:\`) is not remote: the user connected it, so Windows
+///   reuses that connection and sends nothing new, and a document can only name the letter,
+///   not a server of its choosing (as on Linux, where a network mount is a folder).
 pub fn is_remote(path: &Path) -> bool {
     os::is_remote(path)
 }
@@ -190,6 +201,154 @@ pub fn is_document_name(path: &Path) -> bool {
             .iter()
             .any(|d| e.eq_ignore_ascii_case(d))
     })
+}
+
+// ------------------------------------------------------------------------------------------------
+// Links: which files are on another computer, which types run (WP-102, PORT-7)
+// ------------------------------------------------------------------------------------------------
+
+/// How an operating system writes paths. The decisions about link addresses take it as an
+/// argument so that the rules of both systems are tested on either (R-10); everything else
+/// uses [`PathStyle::CURRENT`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PathStyle {
+    /// Linux: `/` separates, there are no drive letters, and no path names another computer.
+    Unix,
+    /// Windows: drive letters (`C:\`), `\` and `/` both separate, UNC paths (`\\server\share`).
+    Windows,
+}
+
+impl PathStyle {
+    /// The rules of the system this runs on.
+    pub const CURRENT: PathStyle = os::PATH_STYLE;
+}
+
+/// Whether `name` (a whole path as text, or a `file:` URI) names something other than a file
+/// on this computer, under `style`'s rules (PORT-7). Pure; [`is_remote`] is this on the
+/// current system.
+///
+/// * Under [`PathStyle::Unix`]: never.
+/// * Under [`PathStyle::Windows`]: a UNC or device path ([`is_unc_or_device_path`]: `\\server\…`,
+///   `//server/…`, `\\?\UNC\…`, `\\.\…`), an NT object path (`\??\…`, which Windows passes on
+///   as it is, `\??\UNC\server\…` included), a `file:` URI with a host other than `localhost`
+///   (`file://server/share/…`), or a path with a reserved device name in it (`CON`, `NUL`,
+///   `COM1`, `nul.txt` …).
+pub fn is_remote_name(name: &str, style: PathStyle) -> bool {
+    if style == PathStyle::Unix {
+        return false;
+    }
+    if name
+        .get(..5)
+        .is_some_and(|h| h.eq_ignore_ascii_case("file:"))
+    {
+        // `file://server/x` comes back as `\\server\x`.
+        let path = crate::link::file_path_of(name, PathStyle::Windows).unwrap_or_default();
+        return is_remote_name(&String::from_utf8_lossy(&path), style);
+    }
+    let is_sep = |c: char| c == '\\' || c == '/';
+    let mut chars = name.chars();
+    let nt_path = chars.next().is_some_and(is_sep)
+        && chars.next() == Some('?')
+        && chars.next() == Some('?')
+        && chars.next().is_some_and(is_sep);
+    is_unc_or_device_path(name) || nt_path || name.split(is_sep).any(is_reserved_device_part)
+}
+
+/// Whether one part of a Windows path names a device instead of a file: what comes before its
+/// first dot or colon, without trailing spaces, is a reserved name in any case — `CON`, `PRN`,
+/// `AUX`, `NUL`, `CONIN$`, `CONOUT$`, `COM0` … `COM9`, `LPT0` … `LPT9`, and `COM`/`LPT` with a
+/// superscript `¹ ² ³`. Source: Microsoft Learn, "Naming Files, Paths, and Namespaces".
+fn is_reserved_device_part(part: &str) -> bool {
+    let stem = part
+        .split(['.', ':'])
+        .next()
+        .unwrap_or("")
+        .trim_end_matches(' ');
+    let upper = stem.to_uppercase();
+    if ["CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"].contains(&upper.as_str()) {
+        return true;
+    }
+    let Some(number) = upper
+        .strip_prefix("COM")
+        .or_else(|| upper.strip_prefix("LPT"))
+    else {
+        return false;
+    };
+    let mut digits = number.chars();
+    matches!(
+        (digits.next(), digits.next()),
+        (Some('0'..='9' | '¹' | '²' | '³'), None)
+    )
+}
+
+/// File types that Windows runs, installs, mounts, imports or connects with when a program
+/// "opens" them, rather than showing them (PORT-7). Lower case, without the dot.
+///
+/// The union of two lists (read 2026-12-15):
+/// * Microsoft Support, "Blocked attachments in Outlook" — the Level 1 file types, which
+///   Outlook will not let the user open at all;
+/// * Chromium, `components/safe_browsing/content/resources/download_file_types/`
+///   `download_file_types.asciipb` (commit `e0ebad88`) — the types whose Windows setting is
+///   `DISALLOW_AUTO_OPEN` or `DANGEROUS`;
+///
+/// without the text formats Chromium lists only because of where a download lands (`.local`
+/// and `.manifest` change the DLL search of a program beside them; `.cfg`, `.ini`, `.rels`,
+/// `.xml`, `.xsd`, `.xsl`) and Outlook's `.tmp`: their default programs show them. Added:
+/// `.rdp` and `.ica` (they connect to a server and send the user's credentials),
+/// `.appinstaller`, `.searchconnector-ms`, `.themepack` and `.deskthemepack` (they install or
+/// reach out like their listed relatives `.appx`, `.search-ms` and `.theme`). Whatever else
+/// the system itself marks as dangerous is caught by `AssocIsDangerous` at run time.
+#[rustfmt::skip]
+pub const WINDOWS_DANGEROUS_TYPES: &[&str] = &[
+    "ade", "adp", "apk", "app", "appcontent-ms", "appinstaller", "application", "appref-ms",
+    "appx", "appxbundle", "asp", "aspx", "asx", "bas", "bat", "bgi", "cab", "cdxml", "cer", "chm",
+    "class", "cmd", "cnt", "com", "cpi", "cpl", "crt", "csh", "der", "deskthemepack", "diagcab",
+    "diagcfg", "diagpkg", "dll", "drv", "efi", "exe", "fon", "fxp", "gadget", "grp", "hlp", "hpj",
+    "hta", "htc", "htt", "ica", "img", "inf", "ins", "inx", "iqy", "iso", "isp", "isu", "its",
+    "jar", "jnlp", "job", "js", "jse", "ksh", "library-ms", "lnk", "mad", "maf", "mag", "mam",
+    "maq", "mar", "mas", "mat", "mau", "mav", "maw", "mcf", "mda", "mdb", "mde", "mdt", "mdw",
+    "mdz", "mht", "mhtml", "msc", "msh", "msh1", "msh1xml", "msh2", "msh2xml", "mshxml", "msi",
+    "msix", "msixbundle", "msp", "mst", "msu", "ocx", "ops", "osd", "oxt", "paf", "partial", "pcd",
+    "pif", "pl", "plg", "prf", "prg", "printerexport", "ps1", "ps1xml", "ps2", "ps2xml", "psc1",
+    "psc2", "psd1", "psdm1", "psm1", "pssc", "pst", "py", "pyc", "pyd", "pyo", "pyw", "pyz",
+    "pyzw", "rb", "rdp", "reg", "rgs", "scf", "scr", "sct", "search-ms", "searchconnector-ms",
+    "settingcontent-ms", "shb", "shs", "spl", "swf", "sys", "theme", "themepack", "u3p", "udl",
+    "url", "vb", "vbe", "vbp", "vbs", "vbscript", "vhd", "vhdx", "vsmacros", "vsw", "webpnp",
+    "website", "ws", "wsb", "wsc", "wsf", "wsh", "xbap", "xll", "xnk", "xrm-ms",
+];
+
+/// The type Windows gives a file called `name` (the last part of a path): what follows its
+/// last dot once the trailing dots and spaces Windows drops are gone (`a.EXE. .` is `exe`),
+/// in lower case. `None` without one (`README`, `a.`). A leading dot counts (`.exe` is `exe`).
+fn windows_type(name: &str) -> Option<String> {
+    let name = name.trim_end_matches(['.', ' ']);
+    let (_, ext) = name.rsplit_once('.')?;
+    (!ext.is_empty()).then(|| ext.to_lowercase())
+}
+
+/// Whether handing a file called `name` (the last part of its path) to the Windows shell could
+/// run something instead of showing it (PORT-7). Pure; [`is_dangerous_to_open`] uses it on
+/// Windows, together with the shell's own judgement.
+///
+/// Dangerous are: a name with a colon (an alternate data stream, `a.pdf:evil.exe`, never a
+/// plain file), and a name whose type ([`windows_type`]: case ignored, trailing dots and
+/// spaces dropped) is in [`WINDOWS_DANGEROUS_TYPES`] or in `pathext`, the value of the
+/// `PATHEXT` environment variable (`.COM;.EXE;.BAT;…`, the types the command line runs).
+pub fn is_dangerous_windows_name(name: &str, pathext: Option<&str>) -> bool {
+    if name.contains(':') {
+        return true;
+    }
+    let Some(ty) = windows_type(name) else {
+        return false;
+    };
+    let listed = WINDOWS_DANGEROUS_TYPES.contains(&ty.as_str());
+    let in_pathext = pathext.is_some_and(|value| {
+        value
+            .split(';')
+            .map(|e| e.trim().trim_start_matches('.'))
+            .any(|e| e.eq_ignore_ascii_case(&ty))
+    });
+    listed || in_pathext
 }
 
 /// Connects to the single-instance endpoint (`docs/ARCHITECTURE.md` §4.11).
@@ -332,15 +491,157 @@ mod tests {
     }
 
     #[test]
-    fn dangerous_files_are_refused_on_both_systems() {
+    fn documents_are_safe_on_both_systems() {
         let dir = tempfile::tempdir().unwrap();
         let pdf = dir.path().join("a.pdf");
-        let launcher = dir.path().join("evil.desktop");
         std::fs::write(&pdf, b"%PDF").unwrap();
+        assert!(!is_dangerous_to_open(
+            &pdf,
+            &std::fs::metadata(&pdf).unwrap()
+        ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn on_unix_a_desktop_launcher_is_dangerous() {
+        let dir = tempfile::tempdir().unwrap();
+        let launcher = dir.path().join("evil.desktop");
         std::fs::write(&launcher, b"[Desktop Entry]").unwrap();
-        let meta = |p: &Path| std::fs::metadata(p).unwrap();
-        assert!(!is_dangerous_to_open(&pdf, &meta(&pdf)));
-        assert!(is_dangerous_to_open(&launcher, &meta(&launcher)));
+        let meta = std::fs::metadata(&launcher).unwrap();
+        assert!(is_dangerous_to_open(&launcher, &meta));
+    }
+
+    #[test]
+    fn windows_types_that_run_are_dangerous() {
+        let d = |name: &str| is_dangerous_windows_name(name, None);
+        for name in [
+            "a.exe",
+            "a.bat",
+            "a.cmd",
+            "a.ps1",
+            "a.lnk",
+            "a.msi",
+            "a.js",
+            "a.vbs",
+            "a.hta",
+            "a.scr",
+            "a.reg",
+            "a.url",
+            "a.appref-ms",
+            "a.application",
+            "a.settingcontent-ms",
+            "a.library-ms",
+            "a.search-ms",
+            "a.cpl",
+            "a.msc",
+            "a.jar",
+            "a.wsf",
+            "a.psm1",
+            "a.com",
+            "a.pif",
+            "a.rdp",
+            "a.iso",
+            "a.chm",
+            "a.pdf.exe",
+            ".exe",
+        ] {
+            assert!(d(name), "{name}");
+        }
+        // Case, and the trailing dots and spaces Windows drops.
+        for name in ["A.EXE", "a.Lnk", "a.exe.", "a.exe . .", "a.EXE  "] {
+            assert!(d(name), "{name}");
+        }
+        // An alternate data stream is never opened, whatever its name.
+        for name in [
+            "a.pdf:evil.exe",
+            "a.pdf:x",
+            "a.exe::$DATA",
+            "a.txt:Zone.Identifier",
+        ] {
+            assert!(d(name), "{name}");
+        }
+        // Documents, plain files and files without a type are asked about, as on Linux.
+        for name in [
+            "a.pdf",
+            "a.md",
+            "a.txt",
+            "a.png",
+            "a.docx",
+            "a.xml",
+            "a.ini",
+            "README",
+            "a.",
+            "a. ",
+            "Makefile",
+            "a.exe.txt",
+            "a.desktop",
+        ] {
+            assert!(!d(name), "{name}");
+        }
+        // PATHEXT adds its types, written in any case, with or without the dot.
+        let pathext = Some(".COM;.EXE;.BAT;.CMD;.VBS;.JS;.WSF;.MSC;.FOO; bar ;");
+        for name in ["a.foo", "a.FOO", "a.bar"] {
+            assert!(!d(name), "{name}");
+            assert!(is_dangerous_windows_name(name, pathext), "{name}");
+        }
+        assert!(!is_dangerous_windows_name("a.txt", pathext));
+        assert!(!is_dangerous_windows_name("README", Some("")));
+        // The list is kept sorted and in lower case without dots, so that it reads like the
+        // sources it comes from.
+        assert!(WINDOWS_DANGEROUS_TYPES.windows(2).all(|w| w[0] < w[1]));
+        assert!(
+            WINDOWS_DANGEROUS_TYPES
+                .iter()
+                .all(|t| !t.contains('.') && t.to_lowercase() == *t)
+        );
+    }
+
+    #[test]
+    fn windows_remote_and_device_names_are_told_from_local_ones() {
+        let r = |name: &str| is_remote_name(name, PathStyle::Windows);
+        for remote in [
+            r"\\server\share\a.pdf",
+            "//server/share/a.pdf",
+            r"\\?\UNC\server\share\a.pdf",
+            r"\\.\COM1",
+            r"\??\UNC\server\share\a.pdf",
+            r"\??\C:\a.pdf",
+            "file://server/share/a.pdf",
+            "FILE://Server/share",
+            "file:////server/share/a.pdf",
+            r"C:\docs\CON",
+            r"C:\docs\nul.txt",
+            r"C:\docs\Com1.pdf",
+            r"C:\docs\LPT9",
+            r"C:\docs\com¹",
+            r"C:\docs\AUX .pdf",
+            r"C:\docs\conout$",
+            "NUL",
+            r"C:\con\a.pdf",
+        ] {
+            assert!(r(remote), "{remote}");
+        }
+        for local in [
+            r"C:\docs\a.pdf",
+            "C:/docs/a.pdf",
+            r"\\?\C:\docs\a.pdf",
+            "file:///C:/docs/a.pdf",
+            "file://localhost/C:/docs/a.pdf",
+            r"Z:\mapped\a.pdf",
+            r"C:\docs\console.pdf",
+            r"C:\docs\COM10",
+            r"C:\docs\LPT",
+            r"C:\docs\nullable.txt",
+            r"sub\a.pdf",
+            "a.pdf",
+            "",
+        ] {
+            assert!(!r(local), "{local}");
+        }
+        // Linux has none of this.
+        for name in [r"\\server\share", "file://server/share", "/dev/null", "CON"] {
+            assert!(!is_remote_name(name, PathStyle::Unix), "{name}");
+        }
     }
 
     #[cfg(unix)]
@@ -362,12 +663,12 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
-    fn on_windows_only_documents_are_safe_and_unc_paths_are_remote() {
+    fn on_windows_text_is_safe_and_unc_paths_are_remote() {
         let dir = tempfile::tempdir().unwrap();
         let text = dir.path().join("notes.txt");
         std::fs::write(&text, b"x").unwrap();
         let meta = std::fs::metadata(&text).unwrap();
-        assert!(is_dangerous_to_open(&text, &meta));
+        assert!(!is_dangerous_to_open(&text, &meta));
         assert!(!is_executable(&meta));
         assert!(is_remote(Path::new(r"\\server\share\a.pdf")));
         assert!(!is_remote(&text));

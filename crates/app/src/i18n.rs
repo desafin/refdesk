@@ -1406,6 +1406,11 @@ pub const TABLE: &[Row] = &[
         "{name} was not opened: it is missing or a file that can run",
     ),
     (
+        "link.remote_not_opened",
+        "{name} 은(는) 다른 컴퓨터에 있는 파일이라 열지 않았습니다",
+        "{name} was not opened: it is on another computer",
+    ),
+    (
         "link.open_confirm_title",
         "다른 프로그램으로 열까요?",
         "Open with another program?",
