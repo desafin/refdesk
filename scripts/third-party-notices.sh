@@ -138,6 +138,7 @@ fi
 crates="$(cargo tree --color never --locked -p refdesk "${feature_args[@]}" -e normal,no-proc-macro --prefix none \
     --format '{p}|{l}|{r}' \
     | sed 's/ (\*)$//; s/ (proc-macro)//' \
+    | sed -E 's# \([^)]*/(vendor/[^)/]+)\)\|# (patched copy in \1)|#' \
     | grep -v '^refdesk\(-core\)\? v' \
     | LC_ALL=C sort -u)"
 crate_count="$(printf '%s\n' "$crates" | grep -c .)"
@@ -198,8 +199,10 @@ copyright notices are in each crate's source package.
 |---|---|---|---|
 EOF
     printf '%s\n' "$crates" | while IFS='|' read -r pkg license repo; do
-        name="${pkg% v*}"
-        version="${pkg##* v}"
+        # Crate names have no spaces: the first " v" separates the version (which may carry a
+        # note such as "(patched copy in vendor/…)" for a crate from [patch.crates-io]).
+        name="${pkg%% v*}"
+        version="${pkg#* v}"
         printf '| %s | %s | %s | %s |\n' "$name" "$version" "${license:-see the crate}" "${repo:-—}"
     done
 } >"$tmp"

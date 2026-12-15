@@ -1,7 +1,8 @@
 [workspace]
 resolver = "3"
 members = ["crates/core", "crates/app"]
-exclude = ["spikes"]
+# vendor/: patched copies of crates.io packages ([patch.crates-io] below), not members.
+exclude = ["spikes", "vendor"]
 
 [workspace.package]
 version = "0.4.1"
@@ -49,6 +50,11 @@ base64 = "0.23.1"
 egui_kittest = "0.37.0"
 
 refdesk-core = { path = "crates/core" }
+
+[patch.crates-io]
+# mupdf 0.8.0 with upstream's fix for windows-msvc (`max_align_t`, mupdf-rs commit 80e7792), which
+# is not released yet. Only `target_env = "msvc"` builds change. docs/ARCHITECTURE.md §2.1.
+mupdf = { path = "vendor/mupdf-0.8.0" }
 
 [workspace.lints.clippy]
 unwrap_used = "warn"
