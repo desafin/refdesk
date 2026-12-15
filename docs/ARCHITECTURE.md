@@ -23,6 +23,7 @@
 | R-8 | 사용자 데이터 파일은 임시 파일에 쓴 뒤 rename 한다. 읽기에 실패하면 기본값으로 뜨고 원본은 `.bad` 로 남긴다 |
 | R-9 | 깨진 PDF, 없는 파일, 깨진 설정으로 panic 하지 않는다. `Result` 로 올려 화면에 표시한다. `unwrap`/`expect` 는 테스트 코드와, 불가능함을 주석으로 설명한 곳에만 쓴다 |
 | R-10 | 판단 로직(히스토리 규칙, 목적지 해석, 배치 계산, 검색 정규화, diff)은 core 에 두고 단위 테스트한다. app 은 그리기와 입력 연결만 한다 |
+| R-11 | 운영체제마다 다른 코드(`#[cfg(unix)]`·`#[cfg(windows)]`·`#[cfg(target_os = …)]`, `std::os::unix`·`std::os::windows`, `windows-sys`)는 `crates/core/src/platform/` 과 `crates/app/src/platform/` 안에만 둔다. 다른 모듈은 그 함수를 부른다(§4.18). 예외: 테스트 코드, `Cargo.toml` 의 대상별 의존성 |
 
 ## 2. 작업 공간
 
@@ -33,7 +34,8 @@ crates/
   core/                    패키지 refdesk-core (라이브러리)
   app/                     패키지 refdesk (실행 파일 refdesk)
 spikes/feasibility/        컴파일 확인된 라이브러리 사용 예. 작업 공간에 속하지 않음
-docs/  scripts/  assets/   문서, 스크립트, .desktop·아이콘
+docs/  scripts/  assets/   문서, 스크립트, .desktop·아이콘(.svg, Windows 용 .ico)
+packaging/                 Linux 묶음(.deb, tar.gz)과 Windows 묶음(packaging/windows/: 설치 프로그램 스크립트)
 references/                참고용 외부 소스(gitignore)
 ```
 
@@ -58,6 +60,12 @@ Markdown(WP-98, §4.17): `mupdf` 에 기능 `html`, `svg` 를 더한다(MuPDF �
 들어 있어 시스템 패키지가 늘지 않는다. `html` 은 MuPDF 에 HarfBuzz 와 Gumbo 를 함께 컴파일해 넣으므로 고지에 둘이 더해진다).
 `pulldown-cmark` 0.13(`default-features = false, features = ["html"]`), `imagesize` 0.15(그림 파일의 가로·세로만 읽는다.
 기능은 `png`, `jpeg`, `gif` 만), `base64`(의존성 트리에 이미 있던 0.23).
+
+Windows(§4.18, §9): `windows-sys`(Win32 API — 이름 있는 파이프, `ShellExecuteExW`, `AssocIsDangerous`, `GetSystemPowerStatus`,
+`AllowSetForegroundWindow`, AppUserModelID, 사용자 언어. 기능은 쓰는 것만 켠다), app 의 빌드 의존성 `winresource`(실행 파일에 아이콘과
+매니페스트를 넣는다), `jiff` 에 `tzdb-bundle-platform`(Windows 에는 시스템 tzdb 가 없다). Linux 전용 기능은 대상별로 가른다:
+`rfd` 의 `xdg-portal`·`wayland`, `arboard` 의 `wayland-data-control`, `font-kit` 의 `source-fontconfig-dlopen`
+(`[target.'cfg(target_os = "linux")'.dependencies]`).
 
 새 의존성을 더할 때는 WP 보고에 이유를 적는다. C 라이브러리나 시스템 패키지를 요구하는 크레이트는 더하지 않는다.
 
@@ -448,9 +456,12 @@ impl DiffJob {
 pub struct Paths { pub state_dir: PathBuf, pub config_dir: PathBuf, pub socket_path: PathBuf, pub capture_dir: PathBuf }
 impl Paths {
     pub fn from_env() -> Paths;         // $XDG_STATE_HOME/refdesk, $XDG_CONFIG_HOME/refdesk, $XDG_RUNTIME_DIR/refdesk.sock, ~/Pictures/refdesk
+                                        // Windows: %LOCALAPPDATA%\refdesk, %APPDATA%\refdesk, \\.\pipe\refdesk-<SID>-<세션>, 사진\refdesk (§4.18)
     pub fn under(root: &Path) -> Paths; // 테스트용: 모든 경로를 root 아래로
 }
 pub fn atomic_write(path: &Path, bytes: &[u8]) -> io::Result<()>;   // 임시 파일 → fsync → rename (R-8)
+// Windows: 폴더 fsync 는 하지 않고, 대상 파일을 다른 프로그램(백신, 색인)이 잠깐 열고 있어 rename 이 공유 위반으로
+// 실패하면 짧게 몇 번 다시 시도한다(platform::replace_file).
 ```
 
 모든 파일의 최상위에 `"version"` 을 둔다. 모르는 필드는 무시하고, 없는 필드는 기본값을 쓴다.
@@ -500,7 +511,10 @@ impl DocStateDb {
 
 > `IpcRequest::Open` 에는 `find: Option<String>` 이 있다(FIND-12, 없으면 직렬화하지 않는다). 받은 쪽은 파일을 연 뒤 그 글로 모든 문서 찾기를 시작한다.
 
-`socket_path()` 의 유닉스 소켓에 한 줄짜리 JSON 을 보낸다.
+`socket_path()` 의 유닉스 소켓에 한 줄짜리 JSON 을 보낸다. Windows 에서는 같은 자리의 값이 이름 있는 파이프
+`\\.\pipe\refdesk-<사용자 SID>-<로그인 세션 ID>` 이고, 프로토콜(한 줄 JSON, 응답)은 같다. 전송만 `platform` 이 한다(§4.18):
+파이프는 소유자만 접근하는 DACL, `FILE_FLAG_FIRST_PIPE_INSTANCE`(이름 가로채기 방지), `PIPE_REJECT_REMOTE_CLIENTS` 로 만든다.
+보내는 쪽은 보내기 전에 `AllowSetForegroundWindow(ASFW_ANY)` 를 불러 받는 창이 앞으로 올 수 있게 한다.
 
 ```rust
 pub enum IpcRequest { Open { targets: Vec<OpenTarget> }, Diff { left: PathBuf, right: PathBuf } }
@@ -666,6 +680,51 @@ impl TranslationCache { pub fn get(&mut self, identity: &str, req: &TranslateReq
 - 미리 번역 저장소의 키에 Markdown 문서는 한 줄 길이 설정을 더한다(쪽마다 저장하므로 배치가 바뀌면 다른 문서다).
 - 알려진 한계: MuPDF 의 SVG 는 `text-anchor` 를 따르지 않아 가운데 맞춘 글이 오른쪽으로 밀린다. `<details>` 는 펼친 채로,
   표의 칸 폭은 MuPDF 가 정한다.
+
+### 4.18 platform — 운영체제마다 다른 것 (Windows 지원, PORT-1 ~ 11)
+
+R-11 에 따라 운영체제마다 다른 코드는 여기에만 있다. 판단 로직(위험한 파일 형식, 이름 규칙, 경로 비교)도 core 의 `platform` 에
+두고 양쪽 운영체제에서 단위 테스트한다(R-10). 아래는 계약의 뼈대다. 정확한 시그니처는 처음 구현하는 WP 가 정하고 이 절을 고친다.
+
+```
+crates/core/src/platform/mod.rs      공통 API (아래), 운영체제별 구현을 고른다
+crates/core/src/platform/unix.rs     지금 코드에 흩어져 있는 Linux 구현을 옮긴 것
+crates/core/src/platform/windows.rs  Windows 구현
+crates/app/src/platform/{mod,unix,windows}.rs   화면·셸과 닿는 것
+```
+
+**core::platform**
+
+| 함수(이름은 예) | Linux | Windows |
+|---|---|---|
+| `default_dirs()` | `XDG_*`, `HOME` (지금의 `Paths::from_env`) | `%APPDATA%`(설정), `%LOCALAPPDATA%`(상태·모델·캐시), 사진·문서 폴더 (PORT-3). 환경 변수 `APPDATA`·`LOCALAPPDATA` 를 먼저 읽고 없을 때만 알려진 폴더를 묻는다 — Linux 의 `XDG_*` 처럼 확인용 실행이 사용자 데이터를 건드리지 않게 바꿔 줄 수 있도록 |
+| `ipc` 전송: `listen`, `connect` | 유닉스 소켓(0600), 낡은 소켓 파일 정리 | 이름 있는 파이프(§4.11) |
+| `mtime_secs(&Metadata)` | `MetadataExt::mtime` | `modified()` 를 유닉스 초로 |
+| `os_string_from_bytes(Vec<u8>)` | `OsString::from_vec` | UTF-8 이어야 한다(`file:` URI 의 퍼센트 디코딩 결과) |
+| `canonical(&Path)` | `canonicalize` | `canonicalize` 후 `\\?\C:\…` → `C:\…`(보통 경로로 쓸 수 있을 때) (PORT-5) |
+| `path_key(&Path)` | 경로 그대로 | 대소문자를 접은 비교 키. 문서 목록·별칭·`starts_with(root)` 비교는 이 키로 (PORT-5) |
+| `is_remote(&Path)` | `false` | UNC(`\\서버\…`, `\\?\UNC\…`), 장치 경로(`\\.\…`), 예약 장치 이름 (PORT-7) |
+| `is_hidden(&Path, &Metadata)` | 이름이 `.` 으로 시작 | 그것 또는 숨김·시스템 속성 (PORT-8) |
+| `check_file_name(&str)`, `sanitize_file_name(&str)` | `/`, 제어 문자 | 그것과 `\ : * ? " < > \|`, 끝의 점·공백, 예약 이름 (PORT-8) |
+| `same_entry(a, b)` | 바이트 비교 | 대소문자 무시 + 끝의 점·공백 무시 — `.refdesk` 보호, 대소문자만 바꾸는 이름 바꾸기 (PORT-8) |
+| `is_dangerous_to_open(&Path)` | 실행 비트 또는 `.desktop` | 실행 형식 확장자 목록 + `PATHEXT` + `AssocIsDangerous` (PORT-7) |
+| `replace_file(tmp, dst)` | `rename` | `rename` + 공유 위반이면 짧게 다시 시도 |
+| `read_document(&Path)` | 경로로 연다(지금처럼) | 파일 전체를 메모리로 읽는다 — MuPDF 가 파일을 잡고 있지 않게 (PORT-6). `engine/backend.rs` 는 바이트로 `Document::from_bytes` 를 부른다(R-2 는 그대로) |
+| `on_battery()` | `/sys/class/power_supply` | `GetSystemPowerStatus` (TR-18) |
+| `ui_language()` | `LANG` | 사용자 기본 표시 언어 (PORT-9) |
+| `fallback_fonts(script)`, Markdown CSS 글꼴 목록 | Noto CJK, Nanum, D2Coding … | 맑은 고딕, Yu Gothic, Segoe UI Symbol/Emoji, Consolas … (PORT-9) |
+
+**app::platform**
+
+| 함수(이름은 예) | Linux | Windows |
+|---|---|---|
+| `open_with_default(&OsStr)`, `reveal_in_file_manager(&Path)` | `xdg-open` | `ShellExecuteExW("open")`, `explorer.exe /select,` — `cmd /c start` 는 쓰지 않는다 |
+| `set_app_identity()`, 창 아이콘 | `with_app_id("refdesk")` | AppUserModelID + 실행 파일 아이콘 리소스 + `with_icon` (PORT-9) |
+| `attach_console()` | 없음 | GUI 서브시스템으로 빌드하고 `--help`·`--version` 때 부모 콘솔에 붙는다 (PORT-10) |
+| `allow_foreground()` | 없음 | `AllowSetForegroundWindow(ASFW_ANY)` (PORT-4) |
+| 캡처의 이미지 복사 | `wl-copy` 를 먼저 시도 | arboard/egui 만 |
+
+끌어다 놓기(PORT-11)는 egui 의 `dropped_files` 를 받아 `Action` 으로 바꾸는 것이라 운영체제와 무관하다(Wayland 에서는 그 이벤트가 오지 않을 뿐).
 
 ### 4.12 testutil — 테스트용 PDF
 
@@ -942,3 +1001,27 @@ pub fn dispatch(state: &mut AppState, action: Action, ctx: &egui::Context);
 - app: `dispatch` 와 상태 변환은 창 없이 테스트. 위젯은 `egui_kittest` 로 상호작용과 화면을 검증.
 - 테스트는 창을 띄우지 않고, 네트워크와 사용자 홈 디렉터리를 건드리지 않는다(경로는 임시 디렉터리로 주입).
 - 버그를 고칠 때는 그 버그를 재현하는 테스트를 먼저 넣는다.
+- 테스트는 Linux 와 Windows 에서 모두 돈다(§9). 경로는 임시 디렉터리에서 `join` 으로 만든다(`"/x/state"` 같은 글자 그대로의 경로는
+  Windows 에서 절대 경로가 아니다). 한쪽에서만 뜻이 있는 테스트(실행 비트, 셸 스크립트, 이름 있는 파이프)는 `#[cfg(unix)]`·`#[cfg(windows)]` 로 가르고,
+  `platform` 의 판단 로직(위험한 형식, 이름 규칙, 경로 키)은 운영체제와 상관없이 돌 수 있게 순수 함수로 만들어 양쪽 규칙을 다 테스트한다.
+
+## 9. Windows 빌드와 확인
+
+**도구**(가상 머신과 GitHub 러너 같음): Visual Studio 2022 빌드 도구(MSVC, MSBuild — `mupdf-sys` 가 MuPDF 를 `msbuild` 로 빌드한다),
+Rust 1.95 `x86_64-pc-windows-msvc`, Git, 내장 엔진용 CMake·LLVM(`LIBCLANG_PATH`, bindgen)·Vulkan SDK(`VULKAN_SDK`), 설치 프로그램용 Inno Setup 6.
+MSBuild 의 경로 길이 제한 때문에 빌드 폴더는 짧게 둔다(`CARGO_TARGET_DIR=C:\t`).
+
+**CI**(`.github/workflows/ci.yml`): `windows-latest` 작업을 더한다 — 기본 기능으로 fmt·clippy·전체 테스트, `embedded`(CPU)로 빌드와 테스트,
+`embedded-vulkan` 은 빌드만(러너에 GPU 가 없다). 릴리스 워크플로는 Windows 묶음(설치 프로그램 exe, zip)을 만들어 같은 릴리스에 붙인다.
+서드파티 고지는 대상마다 의존성이 달라(`windows-sys`, `dwrote` …) 두 대상의 합으로 만든다.
+
+**로컬 가상 머신**: VirtualBox 의 `refdesk-win11`(Windows 11 Pro 25H2 한국어, CPU 8, 메모리 16GB, GPU 없음). 이 머신에서
+`127.0.0.1:2222` 의 SSH 로 들어간다. `scripts/win-vm.sh` 가 감싼다:
+
+- `sync` — 지금 작업 트리(git 이 아는 파일 + 바뀐 것)를 가상 머신의 `C:\src\refdesk` 로 보낸다
+- `check` — 가상 머신에서 `scripts/check.ps1`(fmt, clippy, 전체 테스트)
+- `run -- <인자>` — 로그인된 데스크톱 세션에서 앱을 띄운다(SSH 세션의 프로세스는 화면에 보이지 않으므로 예약 작업으로 띄운다)
+- `shot <파일.png>` — 호스트에서 `VBoxManage controlvm … screenshotpng` 로 가상 머신 화면 전체를 찍는다(대화상자·메뉴 포함)
+- `click`, `key` — 접근성(UI Automation, AccessKit 이 제공)으로 메뉴·단추를 누르고, VirtualBox 로 키를 보낸다
+
+가상 머신의 소프트웨어 렌더러에서는 속도를 판단하지 않는다. Vulkan GPU 경로는 실제 Windows PC 에서 확인한다(SPEC §10 R10).
