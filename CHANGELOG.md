@@ -6,6 +6,14 @@ All notable changes to refdesk are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.4.1] - 2026-12-15
+
+### Installing
+
+- `install.sh` and `uninstall.sh` rebuild the icon cache in `~/.local/share/icons/hicolor` when
+  there is one. A cache left by another program (Chrome makes one) hid the app icon after
+  installing 0.4.0 from the tarball. The `.deb` was not affected.
+
 ## [0.4.0] - 2026-12-11
 
 ### Markdown
@@ -35,8 +43,6 @@ All notable changes to refdesk are listed here. The format follows
 - A new app icon, two pages side by side on a blue tile, replaces the placeholder. It appears in the
   application menu, the dock and the window switcher once refdesk is installed (`install.sh` or the
   `.deb`).
-- `install.sh` and `uninstall.sh` rebuild the icon cache in `~/.local/share/icons/hicolor` when
-  there is one. A cache left by another program (Chrome makes one) hid the new icon.
 - The README, the user guide, **Help ▸ About** and the application menu entry now mention
   Markdown.
 
@@ -182,3 +188,4 @@ once, for Linux x86_64 (GNOME on Wayland; built on Ubuntu 24.04).
 [0.2.0]: https://github.com/desafin/refdesk/releases/tag/v0.2.0
 [0.3.0]: https://github.com/desafin/refdesk/releases/tag/v0.3.0
 [0.4.0]: https://github.com/desafin/refdesk/releases/tag/v0.4.0
+[0.4.1]: https://github.com/desafin/refdesk/releases/tag/v0.4.1
