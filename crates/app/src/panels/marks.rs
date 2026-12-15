@@ -3341,6 +3341,12 @@ mod tests {
         let mut rig = Rig::new();
         rig.state.paths = Some(Paths::under(&dir.0));
         let tab = rig.open(pdf.path());
+        // A fingerprint that arrives after the bookmark attaches itself to the record, which is
+        // a change of its own and restarts the two seconds (slow machines, such as the Windows VM).
+        let doc_path = rig.doc(tab).path().to_path_buf();
+        rig.frames_until("the fingerprint", |rig| {
+            rig.state.memory.fingerprint_of(&doc_path).is_some()
+        });
         rig.step = 0.0;
         rig.read_at(tab, loc(1, 320.0));
         rig.marks(MarksAction::AddBookmark(tab));
