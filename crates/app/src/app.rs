@@ -356,7 +356,7 @@ mod tests {
             if step == 0 {
                 crate::action::dispatch(
                     &mut state,
-                    Action::OpenFiles(vec![OpenTarget::parse("/refdesk-test/missing.pdf")]),
+                    Action::OpenFiles(vec![OpenTarget::parse(test_path!("/missing.pdf"))]),
                     &ctx,
                 );
                 crate::action::dispatch(&mut state, Action::NewWindow, &ctx);
@@ -375,7 +375,7 @@ mod tests {
 
     /// A start-up whose session shows `/refdesk-test/restored.pdf`.
     fn startup_with_one_tab() -> Startup {
-        let path = PathBuf::from("/refdesk-test/restored.pdf");
+        let path = PathBuf::from(test_path!("/restored.pdf"));
         let mut startup = Startup::empty();
         startup.session.tabs.insert(
             "t0".into(),
@@ -419,7 +419,7 @@ mod tests {
         let ctx = egui::Context::default();
         let (mut state, _saver) = initial_state(
             startup_with_one_tab(),
-            open_request(&["/refdesk-test/new.pdf"]),
+            open_request(&[test_path!("/new.pdf")]),
             &ctx,
         );
         assert_eq!(pdf_paths(&state).len(), 1, "restored before the files");
@@ -427,14 +427,14 @@ mod tests {
         assert_eq!(
             pdf_paths(&state),
             vec![
-                PathBuf::from("/refdesk-test/restored.pdf"),
-                PathBuf::from("/refdesk-test/new.pdf")
+                PathBuf::from(test_path!("/restored.pdf")),
+                PathBuf::from(test_path!("/new.pdf"))
             ]
         );
         let focused = state.focused_pdf().expect("focus").1.doc;
         assert_eq!(
             state.docs.get(focused).expect("doc").path(),
-            std::path::Path::new("/refdesk-test/new.pdf")
+            std::path::Path::new(test_path!("/new.pdf"))
         );
     }
 
@@ -445,8 +445,8 @@ mod tests {
         startup.session.tabs.insert(
             "t1".into(),
             refdesk_core::SessionTab::Pdf {
-                path: PathBuf::from("/refdesk-test/other.pdf"),
-                view: refdesk_core::ViewState::new(PathBuf::from("/refdesk-test/other.pdf")),
+                path: PathBuf::from(test_path!("/other.pdf")),
+                view: refdesk_core::ViewState::new(PathBuf::from(test_path!("/other.pdf"))),
                 preview: false,
             },
         );
@@ -455,7 +455,7 @@ mod tests {
             tabs.push("t1".into());
         }
         let (mut state, _saver) =
-            initial_state(startup, open_request(&["/refdesk-test/other.pdf"]), &ctx);
+            initial_state(startup, open_request(&[test_path!("/other.pdf")]), &ctx);
         let restored = pdf_paths(&state);
         let focused_before = state.focus;
         dispatch_queued(&mut state, &ctx);
@@ -464,7 +464,7 @@ mod tests {
         let focused = state.focused_pdf().expect("focus").1.doc;
         assert_eq!(
             state.docs.get(focused).expect("doc").path(),
-            std::path::Path::new("/refdesk-test/other.pdf")
+            std::path::Path::new(test_path!("/other.pdf"))
         );
     }
 
@@ -474,11 +474,11 @@ mod tests {
         let mut startup = startup_with_one_tab();
         startup.restore = false;
         let (mut state, _saver) =
-            initial_state(startup, open_request(&["/refdesk-test/new.pdf"]), &ctx);
+            initial_state(startup, open_request(&[test_path!("/new.pdf")]), &ctx);
         dispatch_queued(&mut state, &ctx);
         assert_eq!(
             pdf_paths(&state),
-            vec![PathBuf::from("/refdesk-test/new.pdf")]
+            vec![PathBuf::from(test_path!("/new.pdf"))]
         );
     }
 
@@ -492,14 +492,14 @@ mod tests {
         poll_file_dialog(&mut dialog, &mut actions);
         assert!(dialog.is_some() && actions.is_empty());
 
-        tx.send(vec![PathBuf::from("/refdesk-test/a.pdf")])
+        tx.send(vec![PathBuf::from(test_path!("/a.pdf"))])
             .expect("receiver alive");
         poll_file_dialog(&mut dialog, &mut actions);
         assert!(dialog.is_none());
         assert_eq!(
             actions,
             vec![Action::OpenFiles(vec![OpenTarget {
-                path: PathBuf::from("/refdesk-test/a.pdf"),
+                path: PathBuf::from(test_path!("/a.pdf")),
                 page: None
             }])]
         );
@@ -616,7 +616,7 @@ mod tests {
     #[test]
     fn an_open_request_becomes_open_files() {
         let targets = vec![
-            target("/refdesk-test/a.pdf", Some(4)),
+            target(test_path!("/a.pdf"), Some(4)),
             target("/b.pdf", None),
         ];
         assert_eq!(
@@ -730,13 +730,13 @@ mod tests {
         let mut actions = Vec::new();
         poll_folder_dialog(&mut dialog, &mut actions);
         assert!(dialog.is_some() && actions.is_empty());
-        tx.send(Some(PathBuf::from("/refdesk-test/folder")))
+        tx.send(Some(PathBuf::from(test_path!("/folder"))))
             .expect("receiver alive");
         poll_folder_dialog(&mut dialog, &mut actions);
         assert!(dialog.is_none());
         assert_eq!(
             actions,
-            vec![Action::OpenFolder(PathBuf::from("/refdesk-test/folder"))]
+            vec![Action::OpenFolder(PathBuf::from(test_path!("/folder")))]
         );
         // Cancelled, and a dead thread.
         let (tx, rx) = mpsc::channel();

@@ -103,7 +103,7 @@ Right-click a tab for the same commands: **Close Other Tabs**, **Keep Tab Open**
    chapter you are in. The status bar says how many characters were copied.
 4. **Edit ▸ Capture Area** (`Ctrl+Shift+C`), then drag over part of a page: that area is copied to
    the clipboard as a sharp image. Click **Save** in the message at the bottom of the view to also
-   save it as a PNG file in `~/Pictures/refdesk/`. **Capture Current Page** captures the whole page.
+   save it as a PNG file in `~/Pictures/refdesk/` (on Windows `Pictures\refdesk\`). **Capture Current Page** captures the whole page.
 
 ## Markdown documents
 

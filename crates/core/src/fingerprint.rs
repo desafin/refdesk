@@ -6,7 +6,6 @@
 
 use std::fs::{self, File};
 use std::io::{self, Read};
-use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 
 use xxhash_rust::xxh3::Xxh3;
@@ -45,7 +44,7 @@ pub fn stamp(path: &Path) -> io::Result<FileStamp> {
     let meta = fs::metadata(path)?;
     Ok(FileStamp {
         size: meta.len(),
-        mtime: meta.mtime(),
+        mtime: crate::platform::mtime_secs(&meta),
     })
 }
 

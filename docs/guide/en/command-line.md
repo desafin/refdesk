@@ -30,3 +30,8 @@ running instance: the files open as tabs in its window and no new window appears
 
 The place copied with **Edit ▸ Copy Location** has the form `path#page=N`, so it can be passed back
 on the command line.
+
+On Windows the installer puts `refdesk.exe` in `%LOCALAPPDATA%\Programs\refdesk` without adding it
+to `PATH`; run it by its full path, or use `start refdesk file.pdf`. refdesk is a windowed program,
+so the terminal does not wait for it: in PowerShell, `refdesk --help | Out-String` waits and shows the
+text before the next prompt.

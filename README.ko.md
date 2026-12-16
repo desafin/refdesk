@@ -4,12 +4,17 @@
 
 [English](README.md)
 
-큰 기술 PDF와 Markdown 문서 여러 개를 나란히 읽고 비교하는 Linux 데스크톱 뷰어.
+큰 기술 PDF와 Markdown 문서 여러 개를 나란히 읽고 비교하는 Linux·Windows 데스크톱 뷰어.
 Rust, MuPDF, egui로 만들었다.
 
 <img src="docs/images/overview.png" width="900" alt="문서 두 개를 나란히 띄운 refdesk">
 
 ## 빠른 시작
+
+refdesk 는 64비트 Linux(Ubuntu 24.04 이상. GNOME Wayland 에서 확인한다)와 64비트 Windows 11, Windows 10 22H2
+에서 돈다.
+
+### Linux
 
 [Releases](https://github.com/desafin/refdesk/releases)에서 `refdesk-<버전>-x86_64-linux.tar.gz` 를 받은 뒤:
 
@@ -22,6 +27,20 @@ cd refdesk-<버전>
 선택: `./install.sh` 는 refdesk 를 아이콘과 함께 프로그램 메뉴에 등록한다(`--set-default` 를 붙이면
 기본 PDF 뷰어로도 정한다). Debian/Ubuntu 에서는 `.deb` 로 설치해도 된다: `sudo apt install ./refdesk_<버전>_amd64.deb`.
 릴리스 빌드는 glibc 2.39 이상(Ubuntu 24.04 이상)이 필요하다.
+
+### Windows
+
+[Releases](https://github.com/desafin/refdesk/releases)에서 `refdesk-<버전>-x86_64-windows-setup.exe` 를 받아
+실행한다. 관리자 권한 없이 내 계정에 설치하고, 시작 메뉴와 PDF·Markdown 파일의 **연결 프로그램** 목록에
+refdesk 를 넣는다. 또는 `refdesk-<버전>-x86_64-windows.zip` 을 받아 아무 곳에나 풀고 `refdesk.exe` 를 실행한다.
+
+- refdesk 에는 서명이 없어서 처음에 **Windows의 PC 보호** 창이 뜰 수 있다. **추가 정보** 를 누르고 **실행** 을
+  누른다.
+- 기본 PDF 뷰어로 정하려면: **설정 ▸ 앱 ▸ 기본 앱 ▸ refdesk**, 또는 PDF 를 오른쪽 클릭 ▸ **연결 프로그램** ▸
+  **다른 앱 선택** ▸ **refdesk** ▸ **항상**. 설치 프로그램은 기본 앱을 바꾸지 않는다.
+- 내장 번역 엔진은 모델이 있어야 한다: 시작 메뉴의 **번역 모델 설치**(zip 이면 그 폴더의 `install-model.ps1`).
+- 제거(**설정 ▸ 앱 ▸ 설치된 앱**)는 프로그램만 지우고 `%APPDATA%\refdesk`, `%LOCALAPPDATA%\refdesk` 의 자료는
+  남긴다. ([자세히](docs/guide/ko/getting-started.md#windows))
 
 그다음은 모두 앱 안에서 한다. **도움말 ▸ 시작하기** 가 첫 단계를 안내한다.
 
@@ -95,8 +114,12 @@ cd refdesk-<버전>
 
 ## 알려진 한계
 
-- Linux 전용이며 Ubuntu의 GNOME Wayland에서 주로 확인했다.
+- x64 의 Linux 와 Windows 만 지원한다(ARM64 없음). Linux 는 Ubuntu의 GNOME Wayland에서 주로 확인했다.
 - Wayland에서는 파일 관리자에서 끌어다 놓을 수 없다. 열기 메뉴나 프로젝트 가져오기를 사용한다.
+  Windows 에서는 탐색기에서 끌어 놓은 파일이 열린다.
+- Windows 에서는 창의 화면 위치를 복원하지 않고, 받는 파일에 서명이 없다.
+- 릴리스의 내장 번역 엔진은 AVX2 를 지원하는 프로세서(대개 2013년 이후의 PC)가 있어야 한다. 그보다 오래된
+  프로세서에서는 Ollama 나 다른 서버를 쓴다.
 - 단축키 변경은 지원하지 않는다.
 - PDF 내용이 바뀌어도 하이라이트는 기존 쪽 위치에 남는다.
 - 비교는 텍스트 기반이라 그림 안의 변경은 찾지 못한다.
@@ -105,6 +128,7 @@ cd refdesk-<버전>
 ## 라이선스와 참고 자료
 
 AGPL-3.0-or-later. 자세한 내용은 [`LICENSE`](LICENSE)와
-[`THIRD-PARTY-NOTICES.md`](THIRD-PARTY-NOTICES.md)를 참고한다. 시연 PDF는 가상 문서다.
+[`THIRD-PARTY-NOTICES.md`](THIRD-PARTY-NOTICES.md)(Linux),
+[`THIRD-PARTY-NOTICES-windows.md`](THIRD-PARTY-NOTICES-windows.md)(Windows)를 참고한다. 시연 PDF는 가상 문서다.
 
 설계 참고 프로젝트와 라이선스는 [`docs/REFERENCES.md`](docs/REFERENCES.md)에 정리했다.

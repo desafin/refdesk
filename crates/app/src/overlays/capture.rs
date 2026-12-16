@@ -221,8 +221,10 @@ impl Stamp {
 }
 
 /// `name` with the characters a file name cannot hold replaced by `_`: the path separator, the
-/// characters Windows and some file systems reject, and control characters. A name that is empty
-/// or only dots becomes `capture`; a long one is cut.
+/// characters Windows and some file systems reject, and control characters. Then the rules of
+/// this system ([`refdesk_core::platform::sanitize_file_name`]: on Windows no dot or space at the
+/// end and no device name such as `CON`, PORT-8). A name that is empty or only dots becomes
+/// `capture`; a long one is cut.
 pub fn sanitize_file_name(name: &str) -> String {
     let bad = |c: char| {
         c.is_control() || matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|')
@@ -232,7 +234,7 @@ pub fn sanitize_file_name(name: &str) -> String {
         .map(|c| if bad(c) { '_' } else { c })
         .take(MAX_NAME_CHARS)
         .collect();
-    let clean = clean.trim().to_string();
+    let clean = refdesk_core::platform::sanitize_file_name(clean.trim());
     if clean.chars().all(|c| c == '.') {
         "capture".to_string()
     } else {
@@ -400,8 +402,7 @@ pub fn find_in_path(name: &str, path_var: &OsStr) -> Option<PathBuf> {
 }
 
 fn is_executable(path: &Path) -> bool {
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+    std::fs::metadata(path).is_ok_and(|m| m.is_file() && refdesk_core::platform::is_executable(&m))
 }
 
 /// The real clipboard: `wl-copy` when the session is Wayland and the program is installed, else
@@ -412,12 +413,9 @@ pub struct SystemClipboard {
 }
 
 impl SystemClipboard {
-    /// Looks for `wl-copy` on `PATH`; nothing is run.
+    /// Looks for `wl-copy` ([`crate::platform::wl_copy_program`]); nothing is run.
     pub fn new(ctx: egui::Context) -> SystemClipboard {
-        let wayland = std::env::var_os("WAYLAND_DISPLAY").is_some_and(|v| !v.is_empty());
-        let wl_copy = std::env::var_os("PATH")
-            .filter(|_| wayland)
-            .and_then(|path| find_in_path("wl-copy", &path));
+        let wl_copy = crate::platform::wl_copy_program();
         SystemClipboard { ctx, wl_copy }
     }
 }
@@ -1733,6 +1731,23 @@ mod tests {
     }
 
     #[test]
+    fn capture_names_follow_the_rules_of_this_system() {
+        let windows = refdesk_core::platform::NameRules::CURRENT
+            == refdesk_core::platform::NameRules::Windows;
+        let expect = |linux: &str, win: &str| {
+            if windows {
+                win.to_owned()
+            } else {
+                linux.to_owned()
+            }
+        };
+        assert_eq!(sanitize_file_name("CON"), expect("CON", "CON_"));
+        assert_eq!(sanitize_file_name("nul.txt"), expect("nul.txt", "nul_.txt"));
+        assert_eq!(sanitize_file_name("report."), expect("report.", "report"));
+        assert_eq!(sanitize_file_name(". ."), expect(". .", "capture"));
+    }
+
+    #[test]
     fn the_document_name_is_the_file_name_without_the_extension() {
         assert_eq!(document_name(Path::new("/docs/SWS_EM.pdf")), "SWS_EM");
         assert_eq!(document_name(Path::new("/docs/a.b.pdf")), "a.b");
@@ -1946,6 +1961,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn wl_copy_is_found_on_the_path_only_when_it_is_executable() {
         use std::os::unix::fs::PermissionsExt;
@@ -1976,6 +1992,7 @@ mod tests {
     }
 
     /// Writes an executable shell script and returns its path.
+    #[cfg(unix)]
     fn script(dir: &Path, name: &str, body: &str) -> PathBuf {
         use std::os::unix::fs::PermissionsExt;
         let path = dir.join(name);
@@ -1986,6 +2003,7 @@ mod tests {
 
     /// `run_wl_copy` on a stand-in program; a fresh script can briefly be "busy" when another
     /// thread forks while it is written.
+    #[cfg(unix)]
     fn run_stand_in(program: &Path, input: &[u8], timeout: Duration) -> Result<(), String> {
         let mut result = run_wl_copy(program, input, timeout);
         for _ in 0..20 {
@@ -2000,6 +2018,7 @@ mod tests {
         result
     }
 
+    #[cfg(unix)]
     #[test]
     fn the_wl_copy_runner_pipes_the_png_in_and_reports_exit_timeout_and_absence() {
         // Stand-in programs only: the real wl-copy is never run by tests.

@@ -44,10 +44,47 @@ needs `cmake`.
 cargo build --release -p refdesk --features embedded-vulkan
 ```
 
-The release downloads are built with `embedded`. `scripts/check-embedded.sh` runs the checks with
-`embedded-vulkan`.
+The Linux downloads are built with `embedded`, the Windows downloads with `embedded-vulkan`.
+`scripts/check-embedded.sh` runs the checks with `embedded-vulkan` on Linux.
+
+## Building on Windows
+
+Requirements (Windows 10 or 11, x64):
+
+- Visual Studio 2022 or later, or its Build Tools, with **Desktop development with C++** (the MSVC
+  v143 tools and a Windows SDK). MuPDF is built with MSBuild.
+- Rust through [rustup](https://rustup.rs) (the `x86_64-pc-windows-msvc` toolchain), and Git.
+- LLVM, for libclang: `winget install LLVM.LLVM`.
+- For the built-in translation engine: CMake and Ninja (Visual Studio's own copies work, in
+  `Common7\IDE\CommonExtensions\Microsoft\CMake`), and for `embedded-vulkan` the
+  [Vulkan SDK](https://vulkan.lunarg.com/sdk/home#windows).
+- For the installer: [Inno Setup 6](https://jrsoftware.org/isinfo.php).
+
+In PowerShell:
+
+```powershell
+$env:CARGO_TARGET_DIR = 'C:\t'                      # MSBuild fails on long paths
+$env:LIBCLANG_PATH = 'C:\Program Files\LLVM\bin'
+$env:MUPDF_MSVC_PLATFORM_TOOLSET = 'v143'           # Visual Studio 2022's tools, also with 2026
+cargo build --release -p refdesk
+C:\t\release\refdesk.exe
+```
+
+With the built-in engine on the GPU, Ninja on `PATH` and the Vulkan SDK installed:
+
+```powershell
+$env:VULKAN_SDK = 'C:\VulkanSDK\<version>'
+$env:CMAKE_GENERATOR = 'Ninja'                      # the Visual Studio generator fails on the shaders
+cargo build --release -p refdesk --features embedded-vulkan
+```
+
+`refdesk.exe` needs the Microsoft Visual C++ runtime (`MSVCP140.dll`, `VCRUNTIME140.dll`,
+`VCRUNTIME140_1.dll`), which Visual Studio installs. On another PC put these files next to it, as the
+release downloads do, or install the Visual C++ Redistributable.
 
 ## Release bundles
 
-`scripts/package.sh` builds the `.tar.gz` and `.deb` bundles into `dist/`. `docs/RELEASING.md`
-describes the release process.
+`scripts/package.sh` builds the `.tar.gz` and `.deb` bundles into `dist/`. On Windows,
+`powershell -ExecutionPolicy Bypass -File scripts\package-windows.ps1` builds the installer and the
+zip file into `dist\`; it finds Visual Studio, LLVM, Ninja and Inno Setup itself and names what is
+missing. `docs/RELEASING.md` describes the release process.

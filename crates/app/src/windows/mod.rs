@@ -13,13 +13,14 @@ pub mod dock;
 pub mod transfer;
 
 use std::collections::HashMap;
+use std::path::PathBuf;
 
 use egui::{
     CentralPanel, Id, Panel, Ui, ViewportBuilder, ViewportClass, ViewportCommand, ViewportId,
 };
 use refdesk_core::{DocStatus, DocumentHandle};
 
-use crate::action::Action;
+use crate::action::{Action, OpenTarget};
 use crate::commands::{self, MenuGroup, TAB_MENU};
 use crate::i18n::tr;
 use crate::panels::breadcrumb;
@@ -37,7 +38,7 @@ use crate::views::start_page::{self, StartPage};
 use crate::views::textures::TextureCache;
 use dock::DockHost;
 
-/// The app id every window carries, so GNOME groups them under one application.
+/// The application's name: the title of a window that shows no document.
 const APP_ID: &str = "refdesk";
 
 /// The size a new window opens with. Its position is up to the compositor (Wayland).
@@ -78,10 +79,12 @@ pub fn show_all(ui: &mut Ui, state: &mut AppState, queue: &mut Vec<Action>) {
         let id = state.windows[index].id;
         // A window restored from the session opens at its saved size (WP-41).
         let geom = state.memory.initial_geometry(id);
-        let mut builder = ViewportBuilder::default()
-            .with_title(window_title(state, index))
-            .with_app_id(APP_ID)
-            .with_inner_size(geom.map_or(NEW_WINDOW_SIZE, |g| session::sane_size(g.size)));
+        // The app id (GNOME groups the windows under one application) or the icon (Windows).
+        let mut builder = session::with_fitting_size(
+            crate::platform::with_app_identity(ViewportBuilder::default())
+                .with_title(window_title(state, index)),
+            geom.map_or(NEW_WINDOW_SIZE, |g| session::sane_size(g.size)),
+        );
         if geom.is_some_and(|g| g.maximized) {
             builder = builder.with_maximized(true);
         }
@@ -125,8 +128,38 @@ fn draw_window(
             queue.extend(crate::panels::project::take_paste(&ctx, state));
         }
     }
+    if own_window {
+        let dropped = dropped_actions(&ctx.input(|i| i.raw.dropped_files.clone()));
+        if !dropped.is_empty() {
+            // What is dropped on a window opens in that window.
+            state.follow_window_focus(index);
+            queue.extend(dropped);
+        }
+    }
     Panel::top(Id::unique(("menu_bar", id))).show(ui, |ui| menu_bar(ui, state, index, queue));
     show_window(ui, state, index, queue);
+}
+
+/// What files dropped on a window from the file manager ask for (OPEN-8, PORT-11): folders
+/// open as the workspace, then the files open, as when they are named on the command line.
+/// A drop without a path is ignored. Telling a folder from a file is one look at the disk per
+/// item.
+pub fn dropped_actions(dropped: &[egui::DroppedFileHandle]) -> Vec<Action> {
+    let (folders, files): (Vec<PathBuf>, Vec<PathBuf>) = dropped
+        .iter()
+        .map(|f| f.path().to_path_buf())
+        .filter(|p| !p.as_os_str().is_empty())
+        .partition(|p| p.is_dir());
+    let mut actions: Vec<Action> = folders.into_iter().map(Action::OpenFolder).collect();
+    if !files.is_empty() {
+        actions.push(Action::OpenFiles(
+            files
+                .into_iter()
+                .map(|path| OpenTarget { path, page: None })
+                .collect(),
+        ));
+    }
+    actions
 }
 
 /// Sets the title of the root viewport, only when it changed (child viewports get theirs from
@@ -837,6 +870,71 @@ mod tests {
     use crate::windows::dock::SplitDir;
     use egui::{Pos2, Rect, vec2};
 
+    /// Files dropped on the window from the file manager (OPEN-8, PORT-11), through a real frame.
+    #[test]
+    fn dropped_files_open_and_dropped_folders_become_the_workspace() {
+        let dir = std::env::temp_dir().join(format!("refdesk-test-drop-{}", std::process::id()));
+        let folder = dir.join("specs");
+        std::fs::create_dir_all(&folder).expect("create folder");
+        let (pdf, md) = (dir.join("a.pdf"), dir.join("notes.md"));
+        #[derive(Debug)]
+        struct Dropped(PathBuf);
+        impl egui::DroppedFile for Dropped {
+            fn path(&self) -> &std::path::Path {
+                &self.0
+            }
+            fn bytes(&self) -> Result<Vec<u8>, String> {
+                std::fs::read(&self.0).map_err(|e| e.to_string())
+            }
+        }
+        let dropped = |path: Option<PathBuf>| -> egui::DroppedFileHandle {
+            std::sync::Arc::new(Dropped(path.unwrap_or_default()))
+        };
+        let mut harness = egui_kittest::Harness::new_ui_state(
+            |ui, (state, queue): &mut (AppState, Vec<Action>)| show_all(ui, state, queue),
+            (AppState::new(), Vec::new()),
+        );
+        harness.run_steps(1);
+        harness.state_mut().1.clear();
+        harness.input_mut().dropped_files = vec![
+            dropped(Some(pdf.clone())),
+            dropped(Some(folder.clone())),
+            dropped(None),
+            dropped(Some(md.clone())),
+        ];
+        harness.step();
+        let queue = &harness.state().1;
+        assert_eq!(
+            queue,
+            &vec![
+                Action::OpenFolder(folder.clone()),
+                Action::OpenFiles(vec![
+                    OpenTarget {
+                        path: pdf,
+                        page: None
+                    },
+                    OpenTarget {
+                        path: md,
+                        page: None
+                    },
+                ]),
+            ]
+        );
+        // The next frame has nothing dropped.
+        harness.state_mut().1.clear();
+        harness.step();
+        assert!(harness.state().1.is_empty(), "{:?}", harness.state().1);
+        assert!(dropped_actions(&[]).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// How a test path shows once the app has normalized it (`C:\\…` on Windows).
+    fn shown(path: &str) -> String {
+        crate::state::normalize_path(std::path::Path::new(path))
+            .display()
+            .to_string()
+    }
+
     /// One frame of the menu bar of window 0 with `events`: the texts painted and the buttons of
     /// the accessibility tree with their rectangles.
     fn menu_frame(
@@ -976,8 +1074,8 @@ mod tests {
     fn second_and_later_tabs_of_a_document_are_numbered() {
         let ctx = egui::Context::default();
         let mut state = AppState::new();
-        let a = open(&mut state, &ctx, "/refdesk-test/dir/spec.pdf");
-        let b = open(&mut state, &ctx, "/refdesk-test/other.pdf");
+        let a = open(&mut state, &ctx, test_path!("/dir/spec.pdf"));
+        let b = open(&mut state, &ctx, test_path!("/other.pdf"));
         dispatch(&mut state, Action::DuplicateTab(a), &ctx);
         let a2 = state.focus.expect("copy");
         dispatch(
@@ -1003,7 +1101,7 @@ mod tests {
         );
         assert_eq!(
             tab_tooltip(&state, a2).as_deref(),
-            Some("/refdesk-test/dir/spec.pdf")
+            Some(shown(test_path!("/dir/spec.pdf")).as_str())
         );
 
         // Closing the first view renumbers the others.
@@ -1085,8 +1183,8 @@ mod tests {
         for _ in 0..2 {
             assert!(frame(&ctx, &mut state).is_empty(), "nothing was clicked");
         }
-        let a = open(&mut state, &ctx, "/refdesk-test/missing-a.pdf");
-        open(&mut state, &ctx, "/refdesk-test/missing-b.pdf");
+        let a = open(&mut state, &ctx, test_path!("/missing-a.pdf"));
+        open(&mut state, &ctx, test_path!("/missing-b.pdf"));
         for _ in 0..3 {
             assert!(frame(&ctx, &mut state).is_empty(), "nothing was clicked");
         }
@@ -1115,8 +1213,8 @@ mod tests {
     fn clicking_another_tab_title_focuses_it() {
         let ctx = egui::Context::default();
         let mut state = AppState::new();
-        let a = open(&mut state, &ctx, "/refdesk-test/missing-a.pdf");
-        let b = open(&mut state, &ctx, "/refdesk-test/missing-b.pdf");
+        let a = open(&mut state, &ctx, test_path!("/missing-a.pdf"));
+        let b = open(&mut state, &ctx, test_path!("/missing-b.pdf"));
         frame(&ctx, &mut state);
         frame(&ctx, &mut state);
         // The tab bar is at the top of the pane; the first tab starts at its left edge.
@@ -1157,7 +1255,7 @@ mod tests {
         dispatch(
             &mut state,
             Action::OpenFromExplorer {
-                path: std::path::PathBuf::from("/refdesk-test/wp72-title.pdf"),
+                path: std::path::PathBuf::from(test_path!("/wp72-title.pdf")),
                 window: WindowId::MAIN,
                 how: crate::action::ExplorerOpen::Preview,
             },
@@ -1250,8 +1348,8 @@ mod tests {
     /// The main window shows a.pdf, a second window b.pdf, which has the focus.
     fn two_windows(ctx: &egui::Context) -> (AppState, TabId, TabId) {
         let mut state = AppState::new();
-        let a = open(&mut state, ctx, "/refdesk-test/a.pdf");
-        let b = open(&mut state, ctx, "/refdesk-test/b.pdf");
+        let a = open(&mut state, ctx, test_path!("/a.pdf"));
+        let b = open(&mut state, ctx, test_path!("/b.pdf"));
         dispatch(&mut state, Action::DetachTab(b), ctx);
         (state, a, b)
     }
@@ -1311,27 +1409,27 @@ mod tests {
     fn compare_with_lists_the_other_open_documents() {
         let ctx = egui::Context::default();
         let mut state = AppState::new();
-        let a = open(&mut state, &ctx, "/refdesk-test/a.pdf");
+        let a = open(&mut state, &ctx, test_path!("/a.pdf"));
         let alone = submenu(&tab_menu(&state, a), "diff.compare_with").expect("submenu");
         assert_eq!(alone.len(), 1);
         assert!(!alone[0].2, "nothing to compare with yet");
-        open(&mut state, &ctx, "/refdesk-test/c.pdf");
-        open(&mut state, &ctx, "/refdesk-test/b.pdf");
+        open(&mut state, &ctx, test_path!("/c.pdf"));
+        open(&mut state, &ctx, test_path!("/b.pdf"));
         let entries = submenu(&tab_menu(&state, a), "diff.compare_with").expect("submenu");
         let start = |right: &str| Action::StartDiff {
-            left: "/refdesk-test/a.pdf".into(),
+            left: test_path!("/a.pdf").into(),
             right: right.into(),
         };
         assert_eq!(
             entries,
             vec![
-                ("b.pdf".to_owned(), start("/refdesk-test/b.pdf"), true),
-                ("c.pdf".to_owned(), start("/refdesk-test/c.pdf"), true),
+                ("b.pdf".to_owned(), start(test_path!("/b.pdf")), true),
+                ("c.pdf".to_owned(), start(test_path!("/c.pdf")), true),
             ]
         );
 
         // A comparison tab: its own title and tooltip, closeable, no compare submenu.
-        dispatch(&mut state, start("/refdesk-test/b.pdf"), &ctx);
+        dispatch(&mut state, start(test_path!("/b.pdf")), &ctx);
         let diff = state.focus.expect("comparison");
         let title = tab_title(&state, diff);
         assert!(
@@ -1340,7 +1438,14 @@ mod tests {
         );
         assert_eq!(
             tab_tooltip(&state, diff).as_deref(),
-            Some("/refdesk-test/a.pdf\n/refdesk-test/b.pdf")
+            Some(
+                format!(
+                    "{}\n{}",
+                    shown(test_path!("/a.pdf")),
+                    shown(test_path!("/b.pdf"))
+                )
+                .as_str()
+            )
         );
         assert_eq!(
             window_title(&state, 0),
@@ -1360,11 +1465,11 @@ mod tests {
     fn the_move_to_window_submenu_lists_the_other_windows() {
         let ctx = egui::Context::default();
         let mut state = AppState::new();
-        let a = open(&mut state, &ctx, "/refdesk-test/a.pdf");
+        let a = open(&mut state, &ctx, test_path!("/a.pdf"));
         // One window: no submenu.
         assert!(move_targets(&tab_menu(&state, a)).is_none());
 
-        let b = open(&mut state, &ctx, "/refdesk-test/b.pdf");
+        let b = open(&mut state, &ctx, test_path!("/b.pdf"));
         dispatch(&mut state, Action::DetachTab(b), &ctx);
         dispatch(&mut state, Action::NewWindow, &ctx);
         let (w2, w3) = (state.windows[1].id, state.windows[2].id);
@@ -1493,7 +1598,7 @@ mod tests {
         assert_eq!(titles(first), vec!["refdesk".to_owned()]);
         let (_, again) = frame_all(&ctx, &mut state, Vec::new(), true);
         assert!(titles(again).is_empty());
-        open(&mut state, &ctx, "/refdesk-test/a.pdf");
+        open(&mut state, &ctx, test_path!("/a.pdf"));
         let (_, changed) = frame_all(&ctx, &mut state, Vec::new(), true);
         assert_eq!(titles(changed), vec![window_title(&state, 0)]);
     }

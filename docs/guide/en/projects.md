@@ -9,8 +9,8 @@ in the background (see [Translation](translation.md#background-translation)).
 ## Making a project
 
 1. Choose **File ▸ New Project…**, or click **New project** on the start screen.
-2. Type a **Name**. The **Location** is filled in as `~/Documents/refdesk/<name>`; click
-   **Browse…** to choose another folder.
+2. Type a **Name**. The **Location** is filled in as `~/Documents/refdesk/<name>` (on Windows
+   `Documents\refdesk\<name>`); click **Browse…** to choose another folder.
 3. Click **Create**. The empty project opens: its name heads the explorer, and the explorer offers
    **Import Documents…**.
 

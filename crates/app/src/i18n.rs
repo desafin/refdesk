@@ -1,7 +1,8 @@
 //! A small translation table (Korean and English). Everything the user reads goes through [`tr`].
 //!
-//! The language comes from the `language` setting ([`force_lang`]) or else from the `LANG`
-//! environment variable: a value starting with `ko` selects Korean, anything else English.
+//! The language comes from the `language` setting ([`force_lang`]) or else from the system's
+//! interface language (`LANG` on Linux, the display language on Windows): Korean (`ko_KR.UTF-8`,
+//! `ko-KR`, `ko`) selects Korean, anything else English.
 
 use std::sync::OnceLock;
 
@@ -717,8 +718,18 @@ pub const TABLE: &[Row] = &[
     ),
     (
         "translate.err.fallback",
-        "번역 서버에 연결할 수 없어 로컬 모델로 전환하려 했지만 실패했습니다.\n서버: {server}\n로컬 모델: {local}\n기본 모델은 .deb 설치 후 refdesk-install-model, tar 압축 해제 후 ./install-model.sh 로 설치할 수 있습니다. 내장 엔진도 빌드에 포함되어야 합니다.",
-        "The translation server is unavailable and the local fallback failed.\nServer: {server}\nLocal model: {local}\nInstall the default model with refdesk-install-model (.deb) or ./install-model.sh (release tarball); the executable must also include the embedded engine.",
+        "번역 서버에 연결할 수 없어 로컬 모델로 전환하려 했지만 실패했습니다.\n서버: {server}\n로컬 모델: {local}\n{install}",
+        "The translation server is unavailable and the local fallback failed.\nServer: {server}\nLocal model: {local}\n{install}",
+    ),
+    (
+        "translate.install_model.shell",
+        "기본 모델은 .deb 설치 후 refdesk-install-model, tar 압축 해제 후 ./install-model.sh 로 설치할 수 있습니다. 내장 엔진도 빌드에 포함되어야 합니다.",
+        "Install the default model with refdesk-install-model (.deb) or ./install-model.sh (release tarball); the executable must also include the embedded engine.",
+    ),
+    (
+        "translate.install_model.powershell",
+        "기본 모델은 refdesk 폴더의 install-model.ps1 로 설치할 수 있습니다(PowerShell 에서: powershell -ExecutionPolicy Bypass -File install-model.ps1). 내장 엔진도 빌드에 포함되어야 합니다.",
+        "Install the default model with install-model.ps1 in the refdesk folder (in PowerShell: powershell -ExecutionPolicy Bypass -File install-model.ps1); the executable must also include the embedded engine.",
     ),
     (
         "translate.err.http",
@@ -1303,6 +1314,26 @@ pub const TABLE: &[Row] = &[
         "This name cannot be used (/ or a leading .)",
     ),
     (
+        "project.name.bad_char",
+        "이름에 쓸 수 없는 글자가 있습니다: {} (\\ / : * ? \" < > | 는 쓸 수 없습니다)",
+        "The name has a character that cannot be used: {} (not \\ / : * ? \" < > |)",
+    ),
+    (
+        "project.name.trailing",
+        "이름은 점(.)이나 공백으로 끝날 수 없습니다",
+        "A name cannot end with a dot or a space",
+    ),
+    (
+        "project.name.reserved",
+        "Windows 가 장치 이름으로 쓰는 이름이라 쓸 수 없습니다: {} (CON, PRN, AUX, NUL, COM1, LPT1 …)",
+        "Windows keeps this name for a device: {} (CON, PRN, AUX, NUL, COM1, LPT1 …)",
+    ),
+    (
+        "project.name.too_long",
+        "이름이 너무 깁니다(255자까지)",
+        "The name is too long (255 characters at most)",
+    ),
+    (
         "project.error.already",
         "이미 프로젝트입니다: {}",
         "Already a project: {}",
@@ -1403,6 +1434,11 @@ pub const TABLE: &[Row] = &[
         "link.not_opened",
         "{name} 은(는) 없거나 실행할 수 있는 파일이라 열지 않았습니다",
         "{name} was not opened: it is missing or a file that can run",
+    ),
+    (
+        "link.remote_not_opened",
+        "{name} 은(는) 다른 컴퓨터에 있는 파일이라 열지 않았습니다",
+        "{name} was not opened: it is on another computer",
     ),
     (
         "link.open_confirm_title",
@@ -1737,10 +1773,12 @@ If refdesk is already running, the files open as tabs in its window instead of a
     ),
 ];
 
-/// Picks the language from the value of `LANG`.
+/// Picks the language from a locale name: `LANG` on Linux (`ko_KR.UTF-8`), a BCP 47 name on
+/// Windows (`ko-KR`). Korean when the language part (before `_`, `-`, `.` or `@`) is `ko`.
 pub fn lang_from_env_value(value: Option<&str>) -> Lang {
-    match value {
-        Some(v) if v.starts_with("ko") => Lang::Ko,
+    let language = value.and_then(|v| v.split(['_', '-', '.', '@']).next());
+    match language {
+        Some(l) if l.eq_ignore_ascii_case("ko") => Lang::Ko,
         _ => Lang::En,
     }
 }
@@ -1754,9 +1792,20 @@ pub fn force_lang(lang: Lang) -> bool {
     LANG.set(lang).is_ok()
 }
 
-/// The language of this process, decided once from [`force_lang`] or `LANG`.
+/// The language of this process, decided once from [`force_lang`] or the system's interface
+/// language ([`refdesk_core::platform::ui_language`]: `LANG` on Linux, the display language on
+/// Windows).
+///
+/// Tests do not follow the system: they run in English unless they force a language, so that
+/// they pass on a Korean Windows or Linux too (headless egui has no Korean font).
 pub fn current_lang() -> Lang {
-    *LANG.get_or_init(|| lang_from_env_value(std::env::var("LANG").ok().as_deref()))
+    *LANG.get_or_init(|| {
+        if cfg!(test) {
+            Lang::En
+        } else {
+            lang_from_env_value(refdesk_core::platform::ui_language().as_deref())
+        }
+    })
 }
 
 /// Looks `key` up for `lang`. `None` when the key is not in the table.
@@ -1792,6 +1841,14 @@ mod tests {
         assert_eq!(lang_from_env_value(Some("en_US.UTF-8")), Lang::En);
         assert_eq!(lang_from_env_value(Some("C")), Lang::En);
         assert_eq!(lang_from_env_value(None), Lang::En);
+        // Windows display languages.
+        assert_eq!(lang_from_env_value(Some("ko-KR")), Lang::Ko);
+        assert_eq!(lang_from_env_value(Some("en-US")), Lang::En);
+        assert_eq!(lang_from_env_value(Some("ja-JP")), Lang::En);
+        // Konkani is not Korean.
+        assert_eq!(lang_from_env_value(Some("kok-IN")), Lang::En);
+        assert_eq!(lang_from_env_value(Some("kok_IN.UTF-8")), Lang::En);
+        assert_eq!(lang_from_env_value(Some("ko_KR@euro")), Lang::Ko);
     }
 
     #[test]

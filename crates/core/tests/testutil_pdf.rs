@@ -463,6 +463,8 @@ fn write_temp_creates_readable_file_and_cleans_up() -> R {
     assert!(path.exists());
     let doc = Document::open(path.to_str().expect("utf-8 temp path"))?;
     assert_eq!(doc.page_count()?, 1);
+    // MuPDF holds the file open while the document lives; Windows cannot delete it until then.
+    drop(doc);
     drop(tmp);
     assert!(!path.exists());
     Ok(())

@@ -480,6 +480,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_path_that_is_not_text_cannot_make_a_location_that_opens_it() {
         use std::os::unix::ffi::OsStrExt;

@@ -37,3 +37,129 @@ jobs:
 
       - name: THIRD-PARTY-NOTICES.md is up to date
         run: scripts/third-party-notices.sh --check
+
+  # The same gate on Windows (docs/ARCHITECTURE.md §9). What the runner has is read from
+  # actions/runner-images (images/windows/Windows2025-VS2026-Readme.md, image 20261207): Visual
+  # Studio 2026 with the v142 and v143 (14.44) MSVC toolsets and MSBuild, CMake 4.5, LLVM 20.1.8
+  # (Chocolatey package, no LIBCLANG_PATH set), rustup 1.29. `rustup toolchain install` reads
+  # rust-toolchain.toml (Rust 1.95 with rustfmt and clippy).
+  check-windows:
+    name: fmt, clippy, test (Windows)
+    runs-on: windows-latest
+    timeout-minutes: 90
+    env:
+      # MSBuild (mupdf-sys builds MuPDF with it) fails on long paths: keep the build folder short.
+      CARGO_TARGET_DIR: C:\t
+      # mupdf-sys picks v142 for any Visual Studio but 2022; ask for 2022's toolset, as in the VM.
+      MUPDF_MSVC_PLATFORM_TOOLSET: v143
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      # The same LF files as the VM gate (scripts/win-vm.sh copies them from Linux); Git for
+      # Windows would check them out with CRLF line ends.
+      - name: Check out with LF line ends
+        run: git config --global core.autocrlf false
+
+      - uses: actions/checkout@v7
+
+      - name: Point bindgen at LLVM's libclang
+        run: |
+          $dir = 'C:\Program Files\LLVM\bin'
+          if (-not (Test-Path (Join-Path $dir 'libclang.dll'))) {
+            $dir = Split-Path (Get-Command clang.exe -ErrorAction Stop).Source
+          }
+          if (-not (Test-Path (Join-Path $dir 'libclang.dll'))) { throw "libclang.dll not found" }
+          "LIBCLANG_PATH=$dir" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          clang --version
+
+      - name: Rust toolchain from rust-toolchain.toml
+        run: |
+          rustup toolchain install
+          cargo --version
+
+      - name: Cache cargo registry and target
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: '. -> C:\t'
+
+      - name: cargo fmt
+        run: cargo fmt --all --check
+
+      - name: cargo clippy
+        run: cargo clippy --workspace --all-targets --features embedded -- -D warnings
+
+      - name: cargo test
+        run: cargo test --workspace --features embedded
+
+  # The embedded engine with Vulkan on Windows, built (not tested: the runner has no GPU) in its own
+  # job so that the gate above keeps its time (WP-104, docs/ARCHITECTURE.md §9). The runner has no
+  # Vulkan SDK; it is installed the way llama.cpp's own release workflow does (LunarG's installer,
+  # unattended). Ninja (on the image) instead of the Visual Studio generator: with MSBuild llama.cpp's
+  # vulkan-shaders-gen sub-build runs its configure, build and install steps at once and fails.
+  # The last step checks that refdesk.exe loads vulkan-1.dll only when it is used, so that it
+  # starts on PCs without a Vulkan driver (crates/app/build.rs).
+  build-windows-vulkan:
+    name: build embedded-vulkan (Windows)
+    runs-on: windows-latest
+    timeout-minutes: 90
+    env:
+      CARGO_TARGET_DIR: C:\t
+      MUPDF_MSVC_PLATFORM_TOOLSET: v143
+      CMAKE_GENERATOR: Ninja
+      VULKAN_VERSION: 1.4.363.0
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      # The same LF files as the VM gate (scripts/win-vm.sh copies them from Linux); Git for
+      # Windows would check them out with CRLF line ends.
+      - name: Check out with LF line ends
+        run: git config --global core.autocrlf false
+
+      - uses: actions/checkout@v7
+
+      - name: Point bindgen at LLVM's libclang
+        run: |
+          $dir = 'C:\Program Files\LLVM\bin'
+          if (-not (Test-Path (Join-Path $dir 'libclang.dll'))) {
+            $dir = Split-Path (Get-Command clang.exe -ErrorAction Stop).Source
+          }
+          if (-not (Test-Path (Join-Path $dir 'libclang.dll'))) { throw "libclang.dll not found" }
+          "LIBCLANG_PATH=$dir" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Install the Vulkan SDK
+        run: |
+          $installer = Join-Path $env:RUNNER_TEMP 'VulkanSDK-Installer.exe'
+          curl.exe --fail --location --retry 3 -o $installer "https://sdk.lunarg.com/sdk/download/$env:VULKAN_VERSION/windows/vulkansdk-windows-X64-$env:VULKAN_VERSION.exe"
+          & $installer --accept-licenses --default-answer --confirm-command install
+          if ($LASTEXITCODE) { throw "the Vulkan SDK installer failed ($LASTEXITCODE)" }
+          $sdk = "C:\VulkanSDK\$env:VULKAN_VERSION"
+          "VULKAN_SDK=$sdk" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "$sdk\Bin" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+
+      - name: Rust toolchain from rust-toolchain.toml
+        run: |
+          rustup toolchain install
+          cargo --version
+          ninja --version
+
+      - name: Cache cargo registry and target
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: '. -> C:\t'
+          key: embedded-vulkan
+
+      - name: cargo build --features embedded-vulkan
+        run: cargo build -p refdesk --features embedded-vulkan
+
+      - name: vulkan-1.dll is a delayed import
+        run: |
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath
+          $dumpbin = Get-ChildItem "$vs\VC\Tools\MSVC\*\bin\Hostx64\x64\dumpbin.exe" | Select-Object -Last 1
+          $deps = & $dumpbin.FullName /nologo /dependents C:\t\debug\refdesk.exe | Out-String
+          $deps
+          $delayed = $deps.IndexOf('delay load dependencies')
+          if ($delayed -lt 0 -or $deps.IndexOf('vulkan-1.dll') -lt $delayed) {
+            throw 'refdesk.exe imports vulkan-1.dll directly: it would not start without a Vulkan driver'
+          }

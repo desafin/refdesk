@@ -197,7 +197,7 @@ copyright notices are in each crate's source package.
 | miniz_oxide | 0.9.1 | MIT OR Zlib OR Apache-2.0 | https://github.com/Frommi/miniz_oxide/tree/master/miniz_oxide |
 | mio | 1.2.5 | MIT | https://github.com/tokio-rs/mio |
 | moxcms | 0.8.1 | BSD-3-Clause OR Apache-2.0 | https://github.com/awxkee/moxcms.git |
-| mupdf | 0.8.0 | AGPL-3.0 | https://github.com/messense/mupdf-rs |
+| mupdf | 0.8.0 (patched copy in vendor/mupdf-0.8.0) | AGPL-3.0 | https://github.com/messense/mupdf-rs |
 | mupdf-sys | 0.8.0 | AGPL-3.0 | https://github.com/messense/mupdf-rs |
 | naga | 30.0.2 | MIT OR Apache-2.0 | https://github.com/gfx-rs/wgpu |
 | naga-types | 30.0.2 | MIT OR Apache-2.0 | https://github.com/gfx-rs/wgpu |

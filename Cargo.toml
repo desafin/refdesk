@@ -1,10 +1,11 @@
 [workspace]
 resolver = "3"
 members = ["crates/core", "crates/app"]
-exclude = ["spikes"]
+# vendor/: patched copies of crates.io packages ([patch.crates-io] below), not members.
+exclude = ["spikes", "vendor"]
 
 [workspace.package]
-version = "0.4.1"
+version = "0.5.0"
 edition = "2024"
 rust-version = "1.95"
 license = "AGPL-3.0-or-later"
@@ -14,12 +15,18 @@ homepage = "https://github.com/desafin/refdesk"
 [workspace.dependencies]
 # Pinned together with the feature sets verified on this machine (docs/ARCHITECTURE.md §2.1).
 # `html` and `svg` lay out Markdown documents (converted to HTML) and their SVG images (§4.17).
-mupdf = { version = "0.8.0", default-features = false, features = ["system-fonts", "base14-fonts", "html", "svg"] }
+# `system-fonts` (the crate's font-kit loader) is added by refdesk-core on Linux only: on Windows
+# its PostScript name lookup reads every installed font file per name (WP-103, §4.18).
+mupdf = { version = "0.8.0", default-features = false, features = ["base14-fonts", "html", "svg"] }
 eframe = "0.37"
 egui = "0.37"
 egui_dock = "0.22"
-# eframe's system_fonts (fontique) enables fontconfig in dlopen mode; font-kit must match or the build breaks.
-font-kit = { version = "0.14", features = ["source-fontconfig-dlopen"] }
+# eframe's system_fonts (fontique) enables fontconfig in dlopen mode; font-kit must match or the build
+# breaks. That feature is Linux-only: the crates add it under [target.'cfg(target_os = "linux")'].
+font-kit = "0.14"
+# DirectWrite for refdesk-core's Windows font lookups (`platform::fonts`); font-kit's Windows source
+# uses the same crate. No serde.
+dwrote = { version = "0.11.5", default-features = false }
 
 similar = "3.2.1"
 serde = { version = "1.0.229", features = ["derive"] }
@@ -27,8 +34,10 @@ serde_json = "1.0.154"
 toml = "1.2.2"
 thiserror = "2.0.21"
 log = "0.4.35"
-# xdg-desktop-portal backend only: the GTK backends need system development packages.
-rfd = { version = "0.18.0", default-features = false, features = ["xdg-portal", "wayland"] }
+# On Linux the xdg-desktop-portal backend only (the GTK backends need system development packages):
+# the app adds `xdg-portal` and `wayland` under [target.'cfg(target_os = "linux")']. Windows needs no
+# feature (Win32 dialogs).
+rfd = { version = "0.18.0", default-features = false }
 notify = "9.0.0"
 directories = "6.0.0"
 xxhash-rust = { version = "0.8.21", features = ["xxh3"] }
@@ -48,7 +57,16 @@ base64 = "0.23.1"
 
 egui_kittest = "0.37.0"
 
+# Win32 API for the Windows side of the `platform` modules only (R-11, docs/ARCHITECTURE.md §4.18).
+# Each crate turns on the API features it uses.
+windows-sys = "0.61.2"
+
 refdesk-core = { path = "crates/core" }
+
+[patch.crates-io]
+# mupdf 0.8.0 with upstream's fix for windows-msvc (`max_align_t`, mupdf-rs commit 80e7792), which
+# is not released yet. Only `target_env = "msvc"` builds change. docs/ARCHITECTURE.md §2.1.
+mupdf = { path = "vendor/mupdf-0.8.0" }
 
 [workspace.lints.clippy]
 unwrap_used = "warn"

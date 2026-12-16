@@ -32,6 +32,7 @@ use crate::state::{AppState, DocId, PdfTab, Tab, TabId, WindowId, WindowState, n
 use crate::views::pdf_view::PdfViewUiState;
 use crate::views::start_page::{RecentEntry, RecentProject, StartPage};
 use crate::windows::dock::DockLayout;
+use refdesk_core::platform::same_path;
 
 /// How long the state must stay unchanged before it is saved (SES-5).
 pub const SAVE_DELAY: Duration = Duration::from_secs(2);
@@ -104,6 +105,46 @@ pub fn sane_size(size: (f32, f32)) -> [f32; 2] {
         fix(size.0, MIN_WINDOW_SIZE.0, default.0),
         fix(size.1, MIN_WINDOW_SIZE.1, default.1),
     ]
+}
+
+/// What Windows draws around the inside of a window, in points: the resize borders on the left
+/// and right (and below) and the title bar, on Windows 10 and 11 at any scale.
+const WINDOW_FRAME: [f32; 2] = [16.0, 39.0];
+
+/// The size of a new window and, when it had to shrink, its position, so that the window fits
+/// `area`, the part of the screen windows may cover ([`platform::screen_work_area`]). A window
+/// that fits keeps its size and the place the system gives it; one that does not shrinks to the
+/// area, with its frame, and is centred in it. Without an area (Linux) the size stays.
+///
+/// [`platform::screen_work_area`]: crate::platform::screen_work_area
+pub fn fit_on_screen(size: [f32; 2], area: Option<egui::Rect>) -> ([f32; 2], Option<egui::Pos2>) {
+    let Some(area) = area else {
+        return (size, None);
+    };
+    let room = [
+        area.width() - WINDOW_FRAME[0],
+        area.height() - WINDOW_FRAME[1],
+    ];
+    if size[0] <= room[0] && size[1] <= room[1] {
+        return (size, None);
+    }
+    let fitted = [
+        size[0].min(room[0]).max(MIN_WINDOW_SIZE.0),
+        size[1].min(room[1]).max(MIN_WINDOW_SIZE.1),
+    ];
+    let outer = egui::vec2(fitted[0] + WINDOW_FRAME[0], fitted[1] + WINDOW_FRAME[1]);
+    let position = area.min + ((area.size() - outer) / 2.0).max(egui::Vec2::ZERO);
+    (fitted, Some(position))
+}
+
+/// Gives a new window `size`, fitted to the screen ([`fit_on_screen`]).
+pub fn with_fitting_size(builder: egui::ViewportBuilder, size: [f32; 2]) -> egui::ViewportBuilder {
+    let (size, position) = fit_on_screen(size, crate::platform::screen_work_area());
+    let builder = builder.with_inner_size(size);
+    match position {
+        Some(position) => builder.with_position(position),
+        None => builder,
+    }
 }
 
 /// A computed fingerprint and the file stamp it belongs to.
@@ -536,7 +577,7 @@ fn restore_pdf_tab(
     let doc = ensure_doc(state, &path, ctx);
     let mut toc = Box::<TocState>::default();
     if let Some(rec) = state.doc_db.lookup(&path, None)
-        && rec.path == path
+        && same_path(&rec.path, &path)
         && !rec.toc_collapsed.is_empty()
     {
         toc.set_collapsed_paths(rec.toc_collapsed.clone());
@@ -632,7 +673,7 @@ fn start_hashing(state: &mut AppState, path: &Path, ctx: &egui::Context) {
     let known = state
         .doc_db
         .lookup(path, None)
-        .filter(|rec| rec.path == path)
+        .filter(|rec| same_path(&rec.path, path))
         .and_then(|rec| {
             rec.fingerprint.clone().map(|fingerprint| Hashed {
                 stamp: FileStamp {
@@ -814,7 +855,7 @@ pub fn record_tab(state: &mut AppState, tab: TabId) {
     let previous = state
         .doc_db
         .lookup(&path, None)
-        .filter(|r| r.path == path)
+        .filter(|r| same_path(&r.path, &path))
         .cloned();
     let toc_collapsed = match doc.info() {
         Some(info) => pdf.toc.collapsed_paths(&info.outline),
@@ -1653,14 +1694,14 @@ mod tests {
     fn a_session_with_a_comparison_tab_restores_it_and_saves_it_again() {
         let ctx = egui::Context::default();
         let mut session = one_tab_session(
-            Path::new("/refdesk-test/a.pdf"),
-            ViewState::new(PathBuf::from("/refdesk-test/a.pdf")),
+            Path::new(test_path!("/a.pdf")),
+            ViewState::new(PathBuf::from(test_path!("/a.pdf"))),
         );
         session.tabs.insert(
             "t1".into(),
             SessionTab::Diff {
-                left: PathBuf::from("/refdesk-test/old.pdf"),
-                right: PathBuf::from("/refdesk-test/new.pdf"),
+                left: PathBuf::from(test_path!("/old.pdf")),
+                right: PathBuf::from(test_path!("/new.pdf")),
             },
         );
         if let refdesk_core::LayoutNode::Tabs { tabs, .. } = &mut session.windows[0].layout {
@@ -1702,14 +1743,14 @@ mod tests {
         .save(&paths.prefs_file())
         .expect("save prefs");
         let mut session = one_tab_session(
-            Path::new("/refdesk-test/a.pdf"),
-            ViewState::new(PathBuf::from("/refdesk-test/a.pdf")),
+            Path::new(test_path!("/a.pdf")),
+            ViewState::new(PathBuf::from(test_path!("/a.pdf"))),
         );
         session.tabs.insert(
             "t1".into(),
             SessionTab::Diff {
-                left: PathBuf::from("/refdesk-test/old.pdf"),
-                right: PathBuf::from("/refdesk-test/new.pdf"),
+                left: PathBuf::from(test_path!("/old.pdf")),
+                right: PathBuf::from(test_path!("/new.pdf")),
             },
         );
         if let refdesk_core::LayoutNode::Tabs { tabs, .. } = &mut session.windows[0].layout {
@@ -1741,8 +1782,8 @@ mod tests {
         let dir = TempDir::new("no-restore");
         let paths = Paths::under(&dir.0);
         let session = one_tab_session(
-            Path::new("/refdesk-test/a.pdf"),
-            ViewState::new(PathBuf::from("/refdesk-test/a.pdf")),
+            Path::new(test_path!("/a.pdf")),
+            ViewState::new(PathBuf::from(test_path!("/a.pdf"))),
         );
         session.save(&paths.session_file()).expect("save");
         let ctx = egui::Context::default();
@@ -1786,6 +1827,49 @@ mod tests {
         let default = WindowGeom::default().size;
         assert_eq!(sane_size((f32::NAN, f32::INFINITY)), [default.0, default.1]);
         assert_eq!(sane_size((1e9, 1e9)), [MAX_WINDOW_SIZE, MAX_WINDOW_SIZE]);
+    }
+
+    #[test]
+    fn a_window_too_big_for_the_screen_shrinks_and_is_centred() {
+        let area = |x: f32, y: f32, w: f32, h: f32| {
+            Some(egui::Rect::from_min_size(
+                egui::pos2(x, y),
+                egui::vec2(w, h),
+            ))
+        };
+        // Linux: no area, nothing changes.
+        assert_eq!(
+            fit_on_screen([1280.0, 800.0], None),
+            ([1280.0, 800.0], None)
+        );
+        // A big screen keeps the size and the system's place.
+        assert_eq!(
+            fit_on_screen([1280.0, 800.0], area(0.0, 0.0, 1920.0, 1032.0)),
+            ([1280.0, 800.0], None)
+        );
+        // 1920 x 1080 at 150 %, the task bar below: 1280 x 688 points.
+        assert_eq!(
+            fit_on_screen([1280.0, 800.0], area(0.0, 0.0, 1280.0, 688.0)),
+            ([1264.0, 649.0], Some(egui::pos2(0.0, 0.0)))
+        );
+        // Only the height is too big: the width stays and the window is centred across.
+        assert_eq!(
+            fit_on_screen([1100.0, 800.0], area(0.0, 0.0, 1366.0, 728.0)),
+            ([1100.0, 689.0], Some(egui::pos2(125.0, 0.0)))
+        );
+        // A task bar on the left moves the area.
+        assert_eq!(
+            fit_on_screen([1280.0, 800.0], area(48.0, 0.0, 1232.0, 720.0)),
+            ([1216.0, 681.0], Some(egui::pos2(48.0, 0.0)))
+        );
+        // A screen smaller than the smallest window: the smallest window, at the area's corner.
+        assert_eq!(
+            fit_on_screen([1280.0, 800.0], area(10.0, 20.0, 300.0, 200.0)),
+            (
+                [MIN_WINDOW_SIZE.0, MIN_WINDOW_SIZE.1],
+                Some(egui::pos2(10.0, 20.0))
+            )
+        );
     }
 
     // --- per-document memory -----------------------------------------------------------------
@@ -1837,10 +1921,72 @@ mod tests {
         );
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn on_windows_one_file_by_any_spelling_or_a_long_path_is_one_document_saved_plainly() {
+        let dir = TempDir::new("win-paths");
+        let ctx = egui::Context::default();
+        let repaints = watch_repaints(&ctx);
+        // A path longer than 260 characters (PORT-5).
+        let mut deep = dir.0.clone();
+        for i in 0..5 {
+            deep.push(format!("{i}-{}", "d".repeat(50)));
+        }
+        std::fs::create_dir_all(&deep).expect("folders");
+        let file = deep.join("Long.pdf");
+        assert!(file.as_os_str().len() > 260);
+        write_pdf(&file, 3, "long");
+        let mut state = new_state();
+        // Opened in the `\\?\` form ...
+        let verbatim = std::fs::canonicalize(&file).expect("canonical");
+        assert!(verbatim.to_string_lossy().starts_with(r"\\?\"));
+        let tab = open(&mut state, &ctx, &verbatim);
+        let doc = doc_of(&state, tab);
+        wait(&ctx, &repaints, "the document", || {
+            doc.status() == DocStatus::Ready
+        });
+        // ... it is known by its ordinary path.
+        let plain = doc.path().to_path_buf();
+        assert!(
+            !plain.to_string_lossy().starts_with(r"\\?\"),
+            "{}",
+            plain.display()
+        );
+        assert_eq!(plain, normalize_path(&file));
+        // Another case and `/` open the same document.
+        let other = PathBuf::from(file.to_string_lossy().replace('\\', "/").to_lowercase());
+        let again = open(&mut state, &ctx, &other);
+        assert_eq!(pdf(&state, again).doc, pdf(&state, tab).doc);
+        assert_eq!(state.docs.len(), 1);
+        // The record, the recent list and the session keep the ordinary path.
+        record_open_documents(&mut state);
+        assert_eq!(state.doc_db.len(), 1);
+        assert_eq!(recent_document_paths(&state), vec![plain.clone()]);
+        let session = to_session(&state);
+        let saved: Vec<PathBuf> = session
+            .tabs
+            .values()
+            .filter_map(|t| match t {
+                SessionTab::Pdf { path, .. } => Some(path.clone()),
+                _ => None,
+            })
+            .collect();
+        assert!(!saved.is_empty());
+        assert!(saved.iter().all(|p| *p == plain), "{saved:?}");
+        // Restored from it, the document opens again.
+        let mut restored = new_state();
+        restore(&mut restored, &session, &ctx);
+        let tab = restored.focus.expect("the restored tab");
+        let doc = doc_of(&restored, tab);
+        wait(&ctx, &repaints, "the restored document", || {
+            doc.status() == DocStatus::Ready
+        });
+    }
+
     #[test]
     fn a_page_request_jumps_from_the_remembered_place() {
         let ctx = egui::Context::default();
-        let path = normalize_path(Path::new("/refdesk-test/remembered.pdf"));
+        let path = normalize_path(Path::new(test_path!("/remembered.pdf")));
         let mut view = ViewState::new(path.clone());
         view.anchor = Location::new(5, 0.0, 0.0);
         view.zoom = ZoomMode::Custom(2.0);
@@ -2127,10 +2273,10 @@ mod tests {
         let ctx = egui::Context::default();
         let mut state = new_state();
         state.config.default_zoom = DefaultZoom::Percent(150.0);
-        let tab = open(&mut state, &ctx, Path::new("/refdesk-test/new.pdf"));
+        let tab = open(&mut state, &ctx, Path::new(test_path!("/new.pdf")));
         assert_eq!(pdf(&state, tab).view.zoom, ZoomMode::Custom(1.5));
 
-        let known = normalize_path(Path::new("/refdesk-test/known.pdf"));
+        let known = normalize_path(Path::new(test_path!("/known.pdf")));
         let mut view = ViewState::new(known.clone());
         view.zoom = ZoomMode::FitPage;
         state.doc_db.record(DocRecord {
@@ -2226,8 +2372,8 @@ mod tests {
         use egui_kittest::kittest::Queryable;
         let page = StartPage {
             recent: Arc::new(vec![
-                RecentEntry::new(Path::new("/refdesk-test/dir/first.pdf"), NOW - 60, true),
-                RecentEntry::new(Path::new("/refdesk-test/second.pdf"), NOW - 600, false),
+                RecentEntry::new(Path::new(test_path!("/dir/first.pdf")), NOW - 60, true),
+                RecentEntry::new(Path::new(test_path!("/second.pdf")), NOW - 600, false),
             ]),
             shortcuts: vec![("Open".to_owned(), "Ctrl+O".to_owned())],
             now: NOW,
@@ -2245,7 +2391,7 @@ mod tests {
         assert_eq!(
             harness.state(),
             &vec![Action::OpenFiles(vec![OpenTarget {
-                path: PathBuf::from("/refdesk-test/second.pdf"),
+                path: PathBuf::from(test_path!("/second.pdf")),
                 page: None,
             }])]
         );
@@ -2353,11 +2499,11 @@ mod tests {
     #[test]
     fn a_workspace_folder_that_is_gone_is_skipped_and_the_tabs_still_restore() {
         let mut session = one_tab_session(
-            Path::new("/refdesk-test/wp71-tab.pdf"),
-            ViewState::new(PathBuf::from("/refdesk-test/wp71-tab.pdf")),
+            Path::new(test_path!("/wp71-tab.pdf")),
+            ViewState::new(PathBuf::from(test_path!("/wp71-tab.pdf"))),
         );
         session.workspace = Some(SessionWorkspace {
-            root: PathBuf::from("/refdesk-test/wp71-gone-folder"),
+            root: PathBuf::from(test_path!("/wp71-gone-folder")),
             expanded: vec![PathBuf::from("a")],
         });
         let ctx = egui::Context::default();
@@ -2403,14 +2549,14 @@ mod tests {
     fn the_start_page_lists_the_recent_folders_and_opens_one() {
         use egui_kittest::kittest::Queryable;
         let mut state = new_state();
-        record_folder(&mut state, Path::new("/refdesk-test/older/specs"));
-        record_folder(&mut state, Path::new("/refdesk-test/newer/guides"));
+        record_folder(&mut state, Path::new(test_path!("/older/specs")));
+        record_folder(&mut state, Path::new(test_path!("/newer/guides")));
         let page = start_page(&mut state);
         assert_eq!(
             page.recent_folders,
             [
-                PathBuf::from("/refdesk-test/newer/guides"),
-                PathBuf::from("/refdesk-test/older/specs")
+                PathBuf::from(test_path!("/newer/guides")),
+                PathBuf::from(test_path!("/older/specs"))
             ]
         );
         assert!(
@@ -2432,7 +2578,7 @@ mod tests {
         assert_eq!(
             harness.state(),
             &vec![
-                Action::OpenFolder(PathBuf::from("/refdesk-test/older/specs")),
+                Action::OpenFolder(PathBuf::from(test_path!("/older/specs"))),
                 Action::OpenFolderDialog
             ]
         );

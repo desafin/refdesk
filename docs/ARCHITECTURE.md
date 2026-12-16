@@ -23,6 +23,7 @@
 | R-8 | 사용자 데이터 파일은 임시 파일에 쓴 뒤 rename 한다. 읽기에 실패하면 기본값으로 뜨고 원본은 `.bad` 로 남긴다 |
 | R-9 | 깨진 PDF, 없는 파일, 깨진 설정으로 panic 하지 않는다. `Result` 로 올려 화면에 표시한다. `unwrap`/`expect` 는 테스트 코드와, 불가능함을 주석으로 설명한 곳에만 쓴다 |
 | R-10 | 판단 로직(히스토리 규칙, 목적지 해석, 배치 계산, 검색 정규화, diff)은 core 에 두고 단위 테스트한다. app 은 그리기와 입력 연결만 한다 |
+| R-11 | 운영체제마다 다른 코드(`#[cfg(unix)]`·`#[cfg(windows)]`·`#[cfg(target_os = …)]`, `std::os::unix`·`std::os::windows`, `windows-sys`)는 `crates/core/src/platform/` 과 `crates/app/src/platform/` 안에만 둔다. 다른 모듈은 그 함수를 부른다(§4.18). 예외: 테스트 코드, `Cargo.toml` 의 대상별 의존성, 크레이트 속성이라 `main.rs` 에만 둘 수 있는 `#![cfg_attr(not(test), windows_subsystem = "windows")]`(PORT-10), 실행 파일 리소스를 넣는 `crates/app/build.rs`(WP-103) |
 
 ## 2. 작업 공간
 
@@ -33,7 +34,8 @@ crates/
   core/                    패키지 refdesk-core (라이브러리)
   app/                     패키지 refdesk (실행 파일 refdesk)
 spikes/feasibility/        컴파일 확인된 라이브러리 사용 예. 작업 공간에 속하지 않음
-docs/  scripts/  assets/   문서, 스크립트, .desktop·아이콘
+docs/  scripts/  assets/   문서, 스크립트, .desktop·아이콘(.svg, Windows 용 .ico)
+packaging/                 Linux 묶음(.deb, tar.gz)과 Windows 묶음(packaging/windows/: 설치 프로그램 스크립트)
 references/                참고용 외부 소스(gitignore)
 ```
 
@@ -42,7 +44,7 @@ references/                참고용 외부 소스(gitignore)
 이 머신에서 함께 빌드됨을 확인한 것:
 
 ```toml
-mupdf     = { version = "0.8.0", default-features = false, features = ["system-fonts", "base14-fonts"] }
+mupdf     = { version = "0.8.0", default-features = false, features = ["system-fonts", "base14-fonts"] }  # vendor/ 의 패치본, 아래
 eframe    = "0.37"
 egui_dock = "0.22"
 # eframe 의 system_fonts(fontique)가 fontconfig 를 dlopen 모드로 켠다. font-kit 도 맞추지 않으면 컴파일이 깨진다.
@@ -58,6 +60,28 @@ Markdown(WP-98, §4.17): `mupdf` 에 기능 `html`, `svg` 를 더한다(MuPDF �
 들어 있어 시스템 패키지가 늘지 않는다. `html` 은 MuPDF 에 HarfBuzz 와 Gumbo 를 함께 컴파일해 넣으므로 고지에 둘이 더해진다).
 `pulldown-cmark` 0.13(`default-features = false, features = ["html"]`), `imagesize` 0.15(그림 파일의 가로·세로만 읽는다.
 기능은 `png`, `jpeg`, `gif` 만), `base64`(의존성 트리에 이미 있던 0.23).
+
+Windows(§4.18, §9): `windows-sys` 0.61(Win32 API — 이름 있는 파이프, `ShellExecuteExW`, `AssocIsDangerous`, `GetSystemPowerStatus`,
+`AllowSetForegroundWindow`, AppUserModelID, 사용자 언어. `[target.'cfg(windows)'.dependencies]` 에 두고 기능은 쓰는 것만 켠다.
+WP-100 이 core 에 켠 것: `Win32_Foundation`, `Win32_Security`, `Win32_Security_Authorization`, `Win32_Storage_FileSystem`,
+`Win32_System_IO`, `Win32_System_Pipes`, `Win32_System_RemoteDesktop`, `Win32_System_Threading`, `Win32_UI_WindowsAndMessaging`.
+WP-103 이 더한 것: core 에 `Win32_Globalization`(표시 언어), `Win32_System_Power`(배터리), app 에 `Win32_Foundation`, `Win32_System_Com`,
+`Win32_System_Console`, `Win32_System_Registry`(`SHELLEXECUTEINFOW` 가 요구), `Win32_UI_Shell`, `Win32_UI_WindowsAndMessaging`;
+WP-102 가 core 에 더한 것: `Win32_UI_Shell`(`AssocIsDangerous`); WP-104 가 더한 것: `Win32_System_LibraryLoader`(`vulkan-1.dll` 을 System32 에서 올린다)),
+core 의 `dwrote` 0.11(Windows 만, DirectWrite 로 시스템 글꼴 찾기 — font-kit 의 Windows 소스가 쓰던 같은 크레이트, `default-features = false`),
+app 의 빌드 의존성 `winresource` 0.1(Windows 만, `default-features = false`. 실행 파일에 아이콘·버전 정보·매니페스트를 넣는다,
+`crates/app/build.rs`, `crates/app/refdesk.exe.manifest`), `jiff` 에 `tzdb-bundle-platform`(Windows 에는 시스템 tzdb 가 없다). Linux 전용 기능은 대상별로 가른다:
+`rfd` 의 `xdg-portal`·`wayland`, `arboard` 의 `wayland-data-control`, `font-kit` 의 `source-fontconfig-dlopen`, `mupdf` 의 `system-fonts`
+(`[target.'cfg(target_os = "linux")'.dependencies]`). core 의 `font-kit` 은 `cfg(unix)` 에만 있다(Windows 는 `dwrote` 를 바로 쓴다).
+
+**mupdf 는 패치한 사본을 쓴다(WP-100)**: mupdf 0.8.0 은 Windows(MSVC)에서 컴파일되지 않는다
+(`error[E0425]: cannot find type max_align_t`, `src/device/native.rs`). 최신 LLVM(22)의 bindgen 이 `mupdf-sys` 바인딩에
+`max_align_t` 를 내지 않아서다. 상류는 고쳤지만(mupdf-rs 커밋 80e7792, 2026-11-16) 아직 릴리스하지 않았다. 그래서 0.8.0 의 크레이트
+소스(`Cargo.toml`, `LICENSE`, `README.md`, `src/` — 예제·테스트는 빼고, `Cargo.toml` 에서 그 항목도 지웠다)를 `vendor/mupdf-0.8.0/` 에 두고
+그 수정 한 군데(`#[cfg(target_env = "msvc")] struct max_align_t(f64)`, 출처 주석 포함)만 적용해 작업 공간 `Cargo.toml` 의
+`[patch.crates-io] mupdf = { path = "vendor/mupdf-0.8.0" }` 로 쓴다. `target_env = "msvc"` 에서만 바뀌므로 Linux 빌드는 그대로다.
+`vendor/` 는 작업 공간 멤버가 아니다(`exclude`). 고지에는 `mupdf | 0.8.0 (patched copy in vendor/mupdf-0.8.0)` 로 나온다.
+상류가 수정을 릴리스하면 `vendor/` 와 패치 항목을 지우고 버전을 올린다. `mupdf-sys` 는 crates.io 의 것 그대로다.
 
 새 의존성을 더할 때는 WP 보고에 이유를 적는다. C 라이브러리나 시스템 패키지를 요구하는 크레이트는 더하지 않는다.
 
@@ -326,6 +350,9 @@ pub enum LinkTarget {
 pub struct Link { pub rects: Vec<Rect>, pub target: LinkTarget }  // rects: 페이지 공간, 줄마다 하나
 
 pub fn hit_test(links: &[Link], p: Point) -> Option<usize>;
+// 링크·그림 주소가 가리키는 파일(순수, WP-102). None 이면 다른 프로그램의 주소(https:, mailto: …)
+pub fn file_path_of(address: &str, style: PathStyle) -> Option<Vec<u8>>;    // 퍼센트 디코딩한 경로 바이트
+pub fn join_link_path(base: &Path, path: PathBuf, style: PathStyle) -> PathBuf;
 ```
 
 같은 목적지를 가리키며 문서 순서로 이어진 주석(여러 줄에 걸친 링크)은 하나의 `Link` 로 합친다.
@@ -445,12 +472,20 @@ impl DiffJob {
 ### 4.10 store — 저장
 
 ```rust
-pub struct Paths { pub state_dir: PathBuf, pub config_dir: PathBuf, pub socket_path: PathBuf, pub capture_dir: PathBuf }
+pub struct Paths { pub state_dir: PathBuf, pub config_dir: PathBuf, pub socket_path: PathBuf, pub capture_dir: PathBuf,
+                   pub data_dir: PathBuf, pub projects_dir: PathBuf }
 impl Paths {
-    pub fn from_env() -> Paths;         // $XDG_STATE_HOME/refdesk, $XDG_CONFIG_HOME/refdesk, $XDG_RUNTIME_DIR/refdesk.sock, ~/Pictures/refdesk
-    pub fn under(root: &Path) -> Paths; // 테스트용: 모든 경로를 root 아래로
+    pub fn from_env() -> Paths;         // = platform::default_paths()
+                                        // Linux: $XDG_STATE_HOME/refdesk, $XDG_CONFIG_HOME/refdesk, $XDG_RUNTIME_DIR/refdesk.sock, ~/Pictures/refdesk
+                                        // Windows: %LOCALAPPDATA%\refdesk(상태·모델), %APPDATA%\refdesk, \\.\pipe\refdesk-<SID>-<세션>, 사진\refdesk, 문서\refdesk (§4.18)
+    pub fn from_values(state_home, config_home, runtime_dir, home: Option<PathBuf>) -> Paths;   // Linux 규칙(순수 함수)
+    pub fn from_windows_values(app_data, local_app_data, pictures, documents: Option<PathBuf>,
+                               pipe: PathBuf, fallback: &Path) -> Paths;                       // Windows 규칙(순수 함수, 양쪽에서 테스트)
+    pub fn under(root: &Path) -> Paths; // 테스트용: 모든 경로를 root 아래로(socket_path 는 Windows 에서 파이프 이름이 아니다)
 }
 pub fn atomic_write(path: &Path, bytes: &[u8]) -> io::Result<()>;   // 임시 파일 → fsync → rename (R-8)
+// Windows: 폴더 fsync 는 하지 않고, 대상 파일을 다른 프로그램(백신, 색인)이 잠깐 열고 있어 rename 이 공유 위반으로
+// 실패하면 짧게 몇 번 다시 시도한다(platform::replace_file).
 ```
 
 모든 파일의 최상위에 `"version"` 을 둔다. 모르는 필드는 무시하고, 없는 필드는 기본값을 쓴다.
@@ -486,6 +521,9 @@ impl DocStateDb {
 ```
 
 저장 함수들은 경로를 인자로 받는다(전역 경로를 몰래 쓰지 않는다 — 테스트가 홈 디렉터리를 건드리지 않게). 시각도 호출자가 넘긴다.
+경로(PORT-5): 파일에는 보이는 경로를 그대로 쓴다. app 은 `normalize_path`(§4.18 `platform::canonical`)를 거친 보통 형태(`C:\…`, `\\?\` 없음)를 넘긴다.
+`DocStateDb` 는 경로를 `platform::path_key` 로 비교한다(`lookup`, `record`, 최근 폴더, 읽을 때의 중복 제거) — Windows 에서 대소문자·구분자만 다른
+두 경로는 한 기록이고, 마지막에 넘긴 철자가 남는다. Linux 에서는 지금처럼 글자 그대로 비교한다.
 최근 문서 목록은 따로 저장하지 않고 `DocStateDb::recent` 로 얻는다.
 
 `fingerprint` 는 파일 전체의 XXH3-128. 백그라운드에서 계산하고 (size, mtime) 이 같으면 다시 계산하지 않는다.
@@ -500,7 +538,15 @@ impl DocStateDb {
 
 > `IpcRequest::Open` 에는 `find: Option<String>` 이 있다(FIND-12, 없으면 직렬화하지 않는다). 받은 쪽은 파일을 연 뒤 그 글로 모든 문서 찾기를 시작한다.
 
-`socket_path()` 의 유닉스 소켓에 한 줄짜리 JSON 을 보낸다.
+`socket_path()` 의 유닉스 소켓에 한 줄짜리 JSON 을 보낸다. Windows 에서는 같은 자리의 값이 이름 있는 파이프
+`\\.\pipe\refdesk-<사용자 SID>-<로그인 세션 ID>` 이고, 프로토콜(한 줄 JSON, 응답, 1초 시간 제한)은 같다. 전송만 `platform` 이 한다(§4.18,
+`platform::{IpcServer, IpcStream, ipc_connect, ipc_remove_endpoint}`, 크레이트 안에서만 공개):
+파이프는 소유자가 이 사용자이고 이 사용자만 접근하는 DACL(`O:<SID>D:P(A;;GA;;;<SID>)`), `FILE_FLAG_FIRST_PIPE_INSTANCE`(이름 가로채기 방지),
+`PIPE_REJECT_REMOTE_CLIENTS`, 인스턴스 하나(`nMaxInstances = 1`)로 만든다. 한 인스턴스가 손님을 차례로 받으므로 refdesk 가 도는 동안 이름이
+사라지지 않는다. 서버는 답을 쓴 뒤 손님이 읽고 닫을 때까지(최대 1초) 기다렸다가 `DisconnectNamedPipe` 한다(끊으면 읽지 않은 답이 버려진다).
+읽기·쓰기는 overlapped I/O 로 시간 제한을 건다. 보내는 쪽은 식별 수준(`SECURITY_IDENTIFICATION`)으로 열고, 파이프의 소유자가 자기인지
+확인한 뒤(아니면 `PermissionDenied`), `AllowSetForegroundWindow(ASFW_ANY)` 를 불러 받는 창이 앞으로 올 수 있게 한다. 파이프가 없으면
+`Ok(false)`, 다른 손님을 받는 중이면 1초 기다렸다 한 번 더 열어 보고 안 되면 `Ok(false)`. 이미 있는 이름에 `listen` 하면 `AddrInUse`.
 
 ```rust
 pub enum IpcRequest { Open { targets: Vec<OpenTarget> }, Diff { left: PathBuf, right: PathBuf } }
@@ -592,6 +638,13 @@ impl TranslationCache { pub fn get(&mut self, identity: &str, req: &TranslateReq
 - 트레이트에 `fn release(&self)`(기본은 아무것도 안 함): 앱이 번역 모드를 끌 때와 모델을 바꿀 때 부른다. 내장 백엔드는 모델을 버려 GPU 메모리를 돌려준다. 쓰지 않고 `keep_alive_minutes` 가 지나도 버린다. 오류 변형 `NotBuilt`(기능 없이 빌드됨)와 `Engine(String)`(모델을 읽지 못함)이 있다.
 - 내장 백엔드의 드롭은 엔진 스레드가 모델을 놓을 때까지 최대 3초 기다린다(기다리지 않으면 프로세스가 끝나며 GPU 드라이버를 내리는 동안 스레드가 버퍼를 풀다 죽는다). 그래서 앱은 바꾼 백엔드를 UI 스레드 밖에서 드롭한다.
 - 실측(2026-11-26, RTX 4070 Laptop 8GB, `translategemma:4b`, 100% GPU): 모델 올리기 17초, 단어 0.05 ~ 0.1초, 한 줄 0.35 ~ 0.6초, 85 토큰/초.
+- **Windows**(WP-104, PORT-1): 모델 폴더는 `%LOCALAPPDATA%\refdesk\models`(PORT-3). 모델 이름에 `:` 가 있으면(기본값 `translategemma:4b` 는 Ollama 이름) 폴더에 잇지 않는다 — NTFS 에서 `a:b` 는 파일 `a` 의 스트림 `b` 다. 그래서 바로 "폴더의 첫 `.gguf`"로 간다(Linux 는 그대로 정확한 이름 → `.gguf` 붙인 이름 → 첫 `.gguf`). 판단은 `platform::model_name_fits_file_names`(순수, 양쪽 규칙을 테스트).
+  - `embedded-vulkan` 의 refdesk.exe 는 `vulkan-1.dll` 을 **지연 로드**한다(`crates/app/build.rs` 의 `/DELAYLOAD:vulkan-1.dll` + `delayimp.lib`). llama.cpp 의 Vulkan 백엔드가 Vulkan 함수 몇 개를 직접 불러 보통 링크하면 가져오기 표에 `vulkan-1.dll` 이 들어가고, Vulkan 드라이버가 없는 PC 에서는 프로그램이 아예 시작하지 않는다. 엔진이 llama.cpp 를 처음 부르기 전에 `platform::prepare_gpu_library()` 가 `vulkan-1.dll` 을 System32 에서 올린다. 없으면 C 런타임 환경에 `GGML_DISABLE_VULKAN=1` 을 넣어(`_putenv_s` — ggml 은 `getenv` 로 읽고, `SetEnvironmentVariableW` 는 C 런타임의 사본을 바꾸지 않는다) ggml 이 Vulkan 을 건드리지 않게 한다. 실패한 지연 로드는 C++ 예외가 아니라 구조적 예외라 프로세스가 끝나기 때문이다. DLL 은 있지만 GPU·드라이버가 없으면 ggml 이 Vulkan 초기화 오류를 스스로 잡고 CPU 로 돈다.
+  - 그 밖의 방법을 고르지 않은 까닭: ggml 의 동적 백엔드(`GGML_BACKEND_DL`, llama-cpp-2 의 `dynamic-backends`)는 llama.dll·ggml*.dll 과 백엔드 DLL 여럿을 함께 배포하고 불러올 폴더를 관리해야 한다. Vulkan 없는 기본 배포 + 별도 Vulkan 배포는 사용자가 골라야 한다. 지연 로드는 실행 파일 하나로 둘 다 된다.
+  - 빌드: Vulkan SDK(`VULKAN_SDK`, `glslc`; SPIRV-Headers 는 SDK 의 `Lib\cmake` 에 있어 따로 필요 없다)와 **`CMAKE_GENERATOR=Ninja`**(Visual Studio 빌드 도구의 `Common7\IDE\CommonExtensions\Microsoft\CMake\Ninja` 를 `PATH` 에). Visual Studio 생성기로는 llama.cpp 의 `vulkan-shaders-gen` 하위 빌드(ExternalProject)의 configure·build·install 단계가 MSBuild 에서 동시에 돌아 실패한다(CMake 4.4, MSBuild 17.14 에서 두 번 재현).
+  - 배포(WP-105): Windows zip·설치 프로그램은 `embedded-vulkan` 으로 만든다(GPU 가 있으면 Vulkan, 없으면 CPU — 실행 파일 하나). 실행 파일은 MSVC 런타임을 동적으로 쓴다(`MSVCP140.dll`, `VCRUNTIME140.dll`, `VCRUNTIME140_1.dll` 를 가져온다 — llama.cpp 가 C++). 정적 런타임은 `mupdf-sys` 의 vcxproj 가 `/MD` 로 고정되어 있어 쓰지 않는다. 그래서 이 세 DLL 을 `refdesk.exe` 옆에 둔다(Visual Studio 의 `VC\Redist\MSVC\<버전>\x64\Microsoft.VC143.CRT`, 재배포 허용 파일). `api-ms-win-crt-*`(UCRT)는 Windows 10 부터 운영체제에 있다. `vulkan-1.dll` 은 넣지 않는다(GPU 드라이버가 설치한다).
+  - 기본 모델은 `scripts/install-model.ps1`(`install-model.sh` 와 같은 주소·revision·sha256, 약관 동의, `curl.exe --continue-at -` 로 이어받기, 확인 뒤 이름 바꾸기). 실행 정책 때문에 `powershell -ExecutionPolicy Bypass -File install-model.ps1` 로 돌린다. 모델이 없을 때의 안내 문구는 `platform::model_installer()` 로 운영체제에 맞는 설치 방법을 말한다.
+  - 실측(2026-12-15, 가상 머신 `refdesk-win11`: CPU 8개 중 4스레드, GPU 없음, 디버그 빌드 — llama.cpp 는 `/O2`): `refdesk --translate` 로 두 문장(`translategemma-4b-it.Q4_K_M.gguf`): 파일이 캐시에 없을 때 올리기 12초·전체 27초, 있을 때 올리기 2초·전체 7초(`embedded`)와 9초(`embedded-vulkan`, Vulkan 없이 CPU). Vulkan 의 실제 속도는 실제 PC 에서 본다.
 - 테스트는 실제 Ollama 를 쓰지 않는다. 테스트가 직접 띄운 가짜 서버(`127.0.0.1:0`)에만 붙는다.
 
 ### 4.15 project — 프로젝트 (WP-90, PROJ-1 ~ 5)
@@ -652,8 +705,15 @@ impl TranslationCache { pub fn get(&mut self, identity: &str, req: &TranslateReq
   - `DocumentInfo` 에 `kind`(`Pdf`/`Markdown`), `line_length`(Markdown 이면 배치에 쓴 한 줄 길이), `anchors`(제목 id →
     `Location`)를 둔다. 다른 문서의 제목으로 가는 링크(`other.md#usage`)는 `LinkTarget::OtherDocument` 의 `fragment` 로
     오고, app 은 그 문서를 연 뒤(`Action::OpenAtAnchor`) 탭에 기다리는 id 를 두었다가 문서가 열리면 `anchors` 에서 찾아 간다.
+  - 링크 주소와 그림 주소가 가리키는 파일은 `link::file_path_of(주소, PathStyle)` 한 곳에서 정한다(양쪽 규칙을 양쪽에서 테스트).
+    Windows 에서는 `C:\…`·`C:/…`·`file:///C:/…`·`file://localhost/C:/…`·PDF 식 `file:///C/…` 가 절대 경로이고(Linux 에서 `C:` 는 여전히 스킴),
+    `file://서버/공유/…` 는 `\\서버\공유\…` 가 된다. 원격(`platform::is_remote`)인 그림은 읽지 않고 `[대체 글]`로 보이며, 원격인 링크는
+    문서라도 열지 않고 "다른 컴퓨터에 있는 파일이라 열지 않았습니다" 안내를 띄운다(PORT-7). Linux 에서 `file://a/b` 는 전처럼 상대 경로 `a/b` 다
+    (MuPDF 가 상대 URI 동작 `a/b` 를 그렇게 쓴다). Windows 에서는 `file://이름` 처럼 뒤에 경로가 없으면 문서 폴더의 파일 `이름`
+    (같은 폴더의 다른 문서로 가는 상대 링크), `file://a/b` 처럼 뒤에 경로가 있으면 원격으로 친다(서버와 구별할 수 없다).
   - `page=` 같은 PDF 여는 인자가 아닌 조각만 `fragment` 가 된다. `.pdf`·`.md`·`.markdown` 이 아닌 로컬 파일은 기본 프로그램
     (`xdg-open`)으로 연다. 실행 권한이 있는 파일, `.desktop`, 없는 파일은 열지 않는다(문서가 프로그램을 실행시킬 수 없게).
+    Windows 에서는 실행 권한 대신 형식으로 판단한다(`platform::is_dangerous_to_open`, §4.18).
     그 밖의 파일도 확인 대화상자(파일 경로, "열기"/"취소")를 거친다. `.jar`, `.exe`(Wine)처럼 기본 프로그램이 곧 실행하는
     형식이 있고, 받은 문서의 링크는 믿을 수 없기 때문이다. "열기" 때 다시 확인한다(그사이 실행 파일이 됐을 수 있다).
     판단은 `views/links.rs` 의 `local_open` 순수 함수.
@@ -666,6 +726,156 @@ impl TranslationCache { pub fn get(&mut self, identity: &str, req: &TranslateReq
 - 미리 번역 저장소의 키에 Markdown 문서는 한 줄 길이 설정을 더한다(쪽마다 저장하므로 배치가 바뀌면 다른 문서다).
 - 알려진 한계: MuPDF 의 SVG 는 `text-anchor` 를 따르지 않아 가운데 맞춘 글이 오른쪽으로 밀린다. `<details>` 는 펼친 채로,
   표의 칸 폭은 MuPDF 가 정한다.
+
+### 4.18 platform — 운영체제마다 다른 것 (Windows 지원, PORT-1 ~ 11)
+
+R-11 에 따라 운영체제마다 다른 코드는 여기에만 있다. 판단 로직(위험한 파일 형식, 이름 규칙, 경로 비교)도 core 의 `platform` 에
+두고 양쪽 운영체제에서 단위 테스트한다(R-10). 운영체제와 상관없이 정할 수 있는 판단은 `mod.rs` 의 순수 함수로 두어 양쪽에서 테스트한다.
+
+```
+crates/core/src/platform/mod.rs      공통 API(문서 주석에 Linux·Windows 동작), 순수 판단 함수, 운영체제별 구현을 고른다
+crates/core/src/platform/unix.rs     지금까지 흩어져 있던 Linux 구현을 옮긴 것(동작 그대로)
+crates/core/src/platform/windows.rs  Windows 구현(windows-sys)
+crates/app/src/platform/{mod,unix,windows}.rs   다른 프로그램·클립보드와 닿는 것
+```
+
+**core::platform** (WP-100 이 만든 실제 시그니처. "WP-10x" 는 그 WP 가 Windows 쪽을 채울 때까지의 안전한 기본값)
+
+```rust
+pub fn default_paths() -> Paths;                                  // Paths::from_env 가 부른다
+pub fn mtime_secs(meta: &Metadata) -> i64;
+pub fn os_string_from_bytes(bytes: Vec<u8>) -> Option<OsString>;  // file: URI 의 퍼센트 디코딩 결과
+pub fn sync_dir(dir: &Path) -> io::Result<()>;
+pub fn replace_file(from: &Path, to: &Path) -> io::Result<()>;
+pub enum DocumentSource { Path(String), Bytes(Vec<u8>) }
+pub fn read_document(path: &Path) -> io::Result<DocumentSource>;
+pub fn is_executable(meta: &Metadata) -> bool;
+pub fn is_dangerous_to_open(path: &Path, meta: &Metadata) -> bool;
+pub fn is_remote(path: &Path) -> bool;
+pub fn on_battery() -> Option<bool>;
+pub fn ui_language() -> Option<String>;
+// 순수 함수(양쪽에서 테스트)
+pub fn power_supply_on_battery(dir: &Path) -> bool;               // /sys/class/power_supply 형식의 폴더
+pub fn is_unc_or_device_path(name: &str) -> bool;                 // \\서버\…, //서버/…, \\?\UNC\…, \\.\… (\\?\C:\… 는 아님)
+pub fn is_document_name(path: &Path) -> bool;                     // .pdf, .md, .markdown
+// 경로와 이름 (WP-101, PORT-5·8)
+pub fn canonical(path: &Path) -> io::Result<PathBuf>;             // 실제 경로. 화면·세션·기록에 쓰는 보통 형태
+pub fn plain_path(path: &Path) -> PathBuf;                        // \\?\ 형태를 보통 형태로(Windows)
+pub struct PathKey;                                               // 비교·사전 키(Hash, Eq, Ord). starts_with(&PathKey), as_path()
+pub fn path_key(path: &Path) -> PathKey;                          // 저장하지 않는다. 저장은 보이는 경로
+pub fn same_path(a: &Path, b: &Path) -> bool;                     // path_key 가 같다
+pub fn same_entry(a: &Path, b: &Path) -> io::Result<bool>;        // 디스크의 같은 항목(링크는 따라가지 않는다)
+pub fn is_hidden(path: &Path, meta: &Metadata) -> bool;
+pub fn is_hidden_entry(entry: &DirEntry) -> bool;                 // 폴더 목록용: 양쪽 다 시스템 호출을 더하지 않는다
+pub fn is_hidden_path(path: &Path) -> bool;                       // 메타데이터가 없을 때(감시자): Linux 는 이름만
+pub fn move_entry(from: &Path, to: &Path) -> io::Result<()>;      // 이름 바꾸기·이동. Windows 는 덮어쓰지 않는다
+pub enum NameRules { Linux, Windows }                             // NameRules::CURRENT = 이 운영체제
+impl NameRules { fn allows_char(c) -> bool; fn check(name) -> Result<(), NameProblem>;
+                 fn sanitize(name) -> String; fn name_key(name) -> String }
+pub enum NameProblem { Empty, BadChar(char), TrailingDotOrSpace, Reserved, TooLong }
+pub fn check_file_name(name: &str) -> Result<(), NameProblem>;    // = NameRules::CURRENT.check
+pub fn sanitize_file_name(name: &str) -> String;                  // = NameRules::CURRENT.sanitize (빈 문자열이면 호출자가 정한다)
+pub fn same_file_name(a: &OsStr, b: &OsStr) -> bool;              // name_key 가 같다(.refdesk 보호)
+// 순수 함수(양쪽에서 테스트)
+pub fn plain_windows_path(text: &str) -> Option<String>;          // \\?\C:\… → C:\…, \\?\UNC\서버\… → \\서버\…, 못 바꾸면 None
+pub fn windows_path_key(text: &str) -> String;                    // Windows 의 path_key
+pub fn attributes_are_hidden(attributes: u32) -> bool;            // FILE_ATTRIBUTE_HIDDEN (SYSTEM 만으로는 아님)
+// 내장 번역 엔진 (WP-104)
+pub fn model_name_is_a_file_name(model: &str) -> bool;            // model_name_fits_file_names(model, 이 운영체제)
+pub fn model_name_fits_file_names(model: &str, windows: bool) -> bool;   // 순수. Windows 규칙: `:` `* ? " < > |`·제어 문자 없음
+pub enum ModelInstaller { Shell, PowerShell }
+pub fn model_installer() -> ModelInstaller;                       // 모델이 없을 때의 안내 문구를 고른다
+pub fn prepare_gpu_library() -> Option<&'static str>;             // llama.cpp 를 처음 부르기 전에. Some 은 로그에 남길 말
+// 링크 (WP-102, PORT-7)
+pub enum PathStyle { Unix, Windows }  // PathStyle::CURRENT — 링크 주소의 판단을 양쪽 규칙으로 테스트하려고 (WP-102)
+pub fn is_remote_name(name: &str, style: PathStyle) -> bool;      // is_remote 의 순수판. 경로 글자 또는 file: URI
+pub const WINDOWS_DANGEROUS_TYPES: &[&str];                       // 실행·설치·연결하는 형식(출처는 주석: Outlook 차단 목록 ∪ Chromium)
+pub fn is_dangerous_windows_name(name: &str, pathext: Option<&str>) -> bool;  // 대소문자, 끝의 점·공백, ADS(`:`)
+// 크레이트 안(ipc.rs 가 쓴다, §4.11)
+pub(crate) struct IpcServer;   // bind(&Path) -> io::Result<IpcServer>, accept(&self) -> io::Result<IpcStream>
+pub(crate) struct IpcStream;   // set_timeout(&self, Duration), Read·Write for &IpcStream
+pub(crate) fn ipc_connect(endpoint: &Path, wait: Duration) -> io::Result<Option<IpcStream>>;
+pub(crate) fn ipc_remove_endpoint(endpoint: &Path);
+```
+
+| 함수 | Linux | Windows |
+|---|---|---|
+| `default_paths()` | `XDG_*`, `HOME` (`Paths::from_values`) | 환경 변수 `APPDATA`·`LOCALAPPDATA` 를 먼저, 없으면 알려진 폴더(`directories`). 사진·문서 폴더. 아무것도 없으면 임시 폴더 아래(`/tmp` 같은 Unix 기본값은 없다) (PORT-3, `Paths::from_windows_values`) |
+| ipc 전송 | 유닉스 소켓(0600), 낡은 소켓 파일 정리 | 이름 있는 파이프(§4.11의 보안 조건 전부) |
+| `mtime_secs` | `st_mtime` | `modified()` 를 유닉스 초로(1970 이전은 내림) |
+| `os_string_from_bytes` | 아무 바이트나 | UTF-8 이 아니면 `None`(그 링크는 따라가지 않는다) |
+| `sync_dir` | 폴더 fsync | 하지 않음 |
+| `replace_file` | `rename` | `rename`, 공유 위반·접근 거부·잠금 위반이면 50ms 간격으로 20번까지 |
+| `read_document` | `Path`(지금처럼 MuPDF 가 연다). 경로가 UTF-8 이 아니면 `Bytes` | 늘 `Bytes` — MuPDF 가 파일을 잡고 있지 않게 (PORT-6). `engine/backend.rs` 가 `Document::from_bytes(…, "application/pdf")` 를 부른다(R-2 는 그대로) |
+| `is_executable` | 실행 비트 | `false` — 실행 권한이 없고 형식이 정한다(이름이 필요해 `is_dangerous_to_open` 이 맡는다). 유일한 다른 호출(캡처의 `wl-copy` 찾기)은 Windows 에서 돌지 않는다 (WP-102) |
+| `is_dangerous_to_open` | 실행 비트 또는 `.desktop` | `is_dangerous_windows_name`(`WINDOWS_DANGEROUS_TYPES` + `PATHEXT` 의 형식, ADS 는 늘 위험) 또는 `AssocIsDangerous`. 적힌 이름과 파일 시스템의 이름(`canonicalize` — 8.3 짧은 이름은 긴 이름으로, 심볼릭 링크는 대상으로) 둘 다 본다. 원격이면 늘 위험. 형식이 없는 파일은 위험하지 않다(Linux 처럼 확인을 받는다) (WP-102) |
+| `is_remote` | `false` | `is_remote_name(.., Windows)`: UNC·장치 경로(`\\서버\`, `//서버/`, `\\?\UNC\`, `\\.\`, `\??\`), 예약 장치 이름이 든 경로(`CON`, `nul.txt`, `COM1` …), 호스트가 있는 `file:` URI. 이름만 보고 아무것도 건드리지 않는다. 매핑된 네트워크 드라이브(`Z:\`)는 원격이 아니다 — 사용자가 연결해 둔 것이라 새 로그인 정보가 가지 않고, 문서는 서버를 고를 수 없다 (WP-102) |
+| `on_battery` | `power_supply_on_battery("/sys/class/power_supply")` | `GetSystemPowerStatus` → `power_status_on_battery`: 배터리 없음 `Some(false)`, AC 아님 `Some(true)`, AC `Some(false)`, 모름 `None`(전원으로 친다) (WP-103) |
+| `ui_language` | `LANG` | `GetUserPreferredUILanguages` 의 첫 언어(`ko-KR` 같은 BCP 47 이름). app 의 `lang_from_env_value` 가 `_ - . @` 앞의 언어 부분이 `ko` 면 한국어 (WP-103) |
+| `canonical` | `fs::canonicalize` | `fs::canonicalize` 뒤 `\\?\C:\…` → `C:\…`, `\\?\UNC\서버\…` → `\\서버\…`. 이름 하나라도 보통 형태로 쓸 수 없으면(끝의 점·공백, `NUL` 같은 장치 이름, `.`·`..`) 그대로. 260자가 넘어도 보통 형태(std 가 시스템에 넘길 때 접두사를 붙인다). 파일 감시자의 뿌리만은 시스템 형태 그대로(`notify` 가 그대로 넘긴다) |
+| `plain_path` | 그대로 | `plain_windows_path`, 못 바꾸면 그대로 |
+| `path_key` | 경로 그대로(대소문자 구별) | `windows_path_key`: `/` → `\`, `\\?\` 형태 → 보통 형태, 글자마다 대문자로(한 글자가 한 글자로 바뀔 때만, NTFS 처럼) |
+| `same_entry` | 장치 + inode(`symlink_metadata`) | 볼륨 일련번호 + 파일 인덱스(`GetFileInformationByHandle`, 접근 권한 없이 `FILE_FLAG_BACKUP_SEMANTICS \| FILE_FLAG_OPEN_REPARSE_POINT` 로 연다) |
+| `is_hidden*` | 이름이 `.` 으로 시작 | 그것에 더해 `FILE_ATTRIBUTE_HIDDEN`. `SYSTEM` 만 있는 것은 탐색기처럼 보인다 |
+| `move_entry` | `rename`(지금처럼. 호출자가 먼저 있는지 본다) | `MoveFileExW`(덮어쓰기 없음 — 대상이 있으면 `AlreadyExists`, 대소문자만 다른 자기 자신은 된다). 공유 위반·접근 거부·잠금 위반이면 `replace_file` 처럼 50ms 간격 20번까지. 248자가 넘으면 `\\?\` 를 붙여 부른다 |
+| 이름 규칙(`NameRules::CURRENT`) | `Linux`: `/`·제어 문자만 안 된다(지금 그대로). `.`·`..` 도 안 된다 | `Windows`: `\ / : * ? " < > \|`·제어 문자, 끝의 점·공백, 장치 이름(`CON` `PRN` `AUX` `NUL` `CONIN$` `CONOUT$` `COM0`~`9` `LPT0`~`9` `COM¹²³` `LPT¹²³`, 확장자가 붙어도), 255 UTF-16 단위 초과. `sanitize` 는 `_` 로 바꾸고 끝의 점·공백을 떼고 장치 이름 뒤에 `_`(`CON` → `CON_`, `nul.txt` → `nul_.txt`). `name_key` 는 `:` 뒤(대체 데이터 스트림)와 끝의 점·공백을 떼고 대문자로 |
+| `model_name_is_a_file_name` (WP-104) | 늘 `true` (정확한 이름 → `.gguf` 붙인 이름 → 첫 `.gguf`, 그대로) | `:` 나 Windows 이름에 없는 글자가 있으면 `false` — 폴더에 잇지 않고 첫 `.gguf` 로 (`translategemma:4b` 가 NTFS 스트림을 가리키지 않게) |
+| `model_installer` (WP-104) | `Shell`: `refdesk-install-model`(.deb), `./install-model.sh`(tar) | `PowerShell`: refdesk 폴더의 `install-model.ps1` |
+| `prepare_gpu_library` (WP-104) | 아무것도 안 함(`None`) | `embedded-vulkan` 이면 `vulkan-1.dll` 을 System32 에서 올린다. 없으면 `_putenv_s("GGML_DISABLE_VULKAN", "1")` 하고 CPU 로 돈다는 말을 돌려준다. 엔진 스레드에서 llama.cpp 를 처음 부르기 직전에 한 번(`OnceLock`) 부른다. refdesk.exe 는 `vulkan-1.dll` 을 지연 로드한다(`crates/app/build.rs`) |
+| `fonts::named_font` / `fonts::cjk_font` — MuPDF 가 이름으로 찾는 글꼴(CSS `font-family`, 내장되지 않은 PDF 글꼴) | `None` — mupdf 의 `system-fonts`(font-kit + fontconfig)가 답한다 | mupdf 의 `system-fonts` 는 끈다(없는 이름마다 설치된 글꼴 파일을 전부 읽었다 — Markdown 하나에 2분 반). DirectWrite(`dwrote`)의 가족 이름 조회 → PostScript 이름 표(처음 필요할 때 한 번, 글꼴의 정보 문자열로) → `name_guesses`(`ArialMT`, `Arial,Bold`, 부분 집합 접두사). 찾은 것·못 찾은 것 모두 (이름, 굵기, 기울임)별로 프로세스 동안 캐시. CJK 는 `cjk_names` 표(Batang, Gulim, MS-Mincho … 뒤에 Malgun Gothic, Yu Gothic 등) (WP-103) |
+| `fonts::fallback_font` — 글리프가 없을 때(MuPDF 의 fallback 요청) | font-kit `select_best_match`: Noto CJK KR, Noto Sans KR, NanumGothic, UnDotum, Malgun Gothic / Noto Sans CJK JP … / Noto Sans Symbols2 … | DirectWrite: 한글·한자 Malgun Gothic, 가나 Yu Gothic·Meiryo·MS Gothic, 기호 Segoe UI Symbol·Segoe UI Emoji. 양쪽 모두 (문자 체계, 굵기)별 캐시 (WP-103) |
+| `fonts::ui_fallback_font` — 화면 글자(egui)의 마지막 대체 글꼴. 앱의 `platform::add_font_fallback` 이 eframe 의 시스템 글꼴 조회 **뒤에** 묻는 `FontProvider` 로 단다 | `None`(목록이 비었다) — eframe 의 조회가 fontconfig 의 대체까지 가서 어떤 글자든 찾는다 | eframe 의 조회(fontique)는 문자 체계가 없는 글자(기호·구두점)에 일반 가족 여섯(Arial, Segoe UI, Segoe UI Emoji, Cambria Math, Times New Roman, Consolas)만 묻는다. 거기 없는 확대 단추의 `⏷`(Segoe UI Symbol), 변경 목록의 전각 `＋ － ～`(Malgun Gothic)가 네모로 나왔다. `ui_fallback_families` 를 차례로, DirectWrite 의 `glyph_indices` 로 그 글자가 있는 첫 가족의 보통 굵기. 파일은 `named_font` 와 같은 캐시로 한 번 읽는다 (WP-105 확인 뒤) |
+| `fonts::css_fonts` — Markdown CSS 의 `font-family` | 본문 Noto Sans CJK KR, Noto Sans KR, NanumGothic, Malgun Gothic / 코드 Noto Sans Mono CJK KR, D2Coding, NanumGothicCoding, Consolas (그대로) | 본문 Malgun Gothic / 코드 Consolas, Cascadia Mono — Windows 에 없는 Linux 이름을 앞에 두지 않는다 (WP-103) |
+
+부르는 곳(WP-101): app `state::normalize_path`(= `canonical`, 없는 파일은 글자로 정리한 뒤 `plain_path`)와 `DocStore`(키 `path_key`),
+세션 복원·"이미 열린 문서"·기록 조회(`same_path`), core `workspace`(스캔의 실제 경로, `find` 의 키, 숨김, 감시자),
+`project`(가져오기의 실제 경로·숨김, `move_entry`, 대소문자만 바꾸는 `rename` 은 `same_path` + `same_entry` 로 허용,
+`.refdesk` 는 `same_file_name` 으로 — Windows 에서 `.REFDESK`·`.refdesk.`·`.refdesk `·`.refdesk:x` 도 보호),
+`project::folder_name`·app 의 이름 입력 확인(`check_file_name`, 문제마다 i18n 안내)·캡처 파일 이름(`sanitize_file_name`), `DocStateDb`.
+감시자: Windows 는 이름 바꾸기를 추적 번호 없는 from·to 두 이벤트로 보낸다. 짝 없는 from 의 수를 세어 두었다가 to 가 오면 줄이고,
+창이 끝날 때 남아 있으면(밖으로 옮겨짐) 알린다 — 추적 번호가 있는 Linux 와 같은 판단. 지운 것이 파일인지 폴더인지 알려고
+`notify` 의 `with_windows_extended_information(true)`(`ReadDirectoryChangesExW`, NTFS)로 감시하고, 그것이 안 되는 파일 시스템이면
+기본 설정으로 다시 감시한다(그때는 지운 것은 이름과 상관없이 모두 바뀜으로 친다). 다른 운영체제는 이 설정을 무시한다.
+
+**app::platform**
+
+```rust
+pub fn open_with_default(target: &OsStr) -> Result<(), String>;   // 블록한다. 스레드에서 부른다(explorer::SystemOpener)
+pub fn show_in_file_manager(file: &Path) -> Result<(), String>;    // 블록한다. "파일 관리자에서 보기"(파일)
+pub const APP_USER_MODEL_ID: &str = "desafin.refdesk";             // WP-105 의 시작 메뉴 바로 가기도 같은 값
+pub fn set_app_identity();                                         // main, 첫 창 전에
+pub fn with_app_identity(builder: egui::ViewportBuilder) -> egui::ViewportBuilder;  // 모든 창
+pub fn attach_console();                                           // main 의 맨 처음
+pub fn screen_work_area() -> Option<egui::Rect>;                   // 새 창의 크기 (session::with_fitting_size)
+pub fn wl_copy_program() -> Option<PathBuf>;                       // 캡처의 이미지 복사
+// 순수 함수(양쪽에서 테스트)
+pub fn explorer_select_argument(path: &str) -> Result<String, String>;  // `/select,"C:\…"`
+pub fn shell_target(target: &str) -> Result<&str, String>;              // NUL 이 든 대상은 거절
+pub fn ico_png_entry(ico: &[u8], size: u32) -> Option<&[u8]>;          // assets/refdesk.ico 의 PNG 항목
+```
+
+| 함수 | Linux | Windows |
+|---|---|---|
+| `open_with_default` | `xdg-open` | `ShellExecuteExW("open")`, `SEE_MASK_NOASYNC \| SEE_MASK_FLAG_NO_UI`(Windows 의 오류 상자 대신 시스템 오류 글을 돌려주어 상태 표시줄에 보인다), 그 스레드에 COM(STA). `cmd /c start` 는 쓰지 않는다 (WP-103) |
+| `show_in_file_manager` | 부모 폴더를 `open_with_default`(전과 같다) | `%SystemRoot%\explorer.exe /select,"경로"`(파일이 선택된 채 폴더가 열린다). 인자는 `raw_arg` 로 그대로, `\\?\` 접두사를 떼고 `/` 를 `\` 로 (WP-103) |
+| `set_app_identity` | 없음 | `SetCurrentProcessExplicitAppUserModelID(APP_USER_MODEL_ID)` — 작업 표시줄 묶음 (WP-103) |
+| `with_app_identity` | `with_app_id("refdesk")`(GNOME 이 `refdesk.desktop` 과 맞춘다) | `with_icon`(`assets/refdesk.ico` 의 256 항목, 한 번 디코드한 같은 `Arc`) — 제목 표시줄·Alt+Tab. 탐색기·작업 표시줄의 exe 아이콘은 리소스 (WP-103) |
+| `attach_console` | 없음 | `AttachConsole(ATTACH_PARENT_PROCESS)`, 비어 있는 표준 출력·오류만 `CONOUT$` 로(GUI 프로그램은 붙어도 표준 핸들을 받지 못한다. 부모가 파일·파이프로 돌린 것은 그대로) — 터미널에서 띄우면 `--help`·`--version`·`--translate`·인자 오류·로그(표준 오류)가 그 터미널로. 탐색기에서 띄우면 붙을 콘솔이 없어 로그는 버려진다(Linux 데스크톱 실행과 같다) (WP-103, PORT-10) |
+| `screen_work_area` | `None`(GNOME 이 화면보다 큰 창을 줄인다) | 주 모니터의 작업 영역(`GetMonitorInfoW` 의 `rcWork`, 작업 표시줄 제외)을 그 배율(`GetDpiForMonitor`)로 나눈 점 단위, 한 번 읽어 둔다(같은 빌더가 매 프레임 같아야 egui 가 창을 옮기지 않는다). Windows 는 요청한 크기대로 화면 밖까지 창을 연다. `session::fit_on_screen` 이 창과 틀(좌우 16, 위아래 39점)이 들어가게 줄이고, 줄였을 때만 가운데에 둔다(기본 1280×800 은 1920×1080 150% 노트북의 1280×688 에 안 들어간다) |
+| `wl_copy_program` | Wayland 세션이면 `PATH` 의 `wl-copy` | `None`(arboard/egui 만) |
+
+실행 파일(WP-103, PORT-9·10): `main.rs` 의 `#![cfg_attr(not(test), windows_subsystem = "windows")]` 로 GUI 서브시스템(콘솔 창이 뜨지 않는다).
+디버그 빌드도 같다 — 가상 머신에서 확인하는 것이 배포되는 것과 같아야 하고, 디버그 로그도 터미널에서 띄우면 `attach_console` 로 그 터미널에 나온다.
+테스트 실행 파일은 빼서 cargo 가 출력을 읽는다. `crates/app/build.rs` 가 Windows 에서만 `winresource` 로 아이콘(`assets/refdesk.ico`:
+16, 20, 24, 32, 40, 48, 64, 256 — `scripts/make-ico.py` 가 `assets/refdesk.svg` 에서 크기마다 그린 PNG), 버전 정보, 매니페스트
+(`crates/app/refdesk.exe.manifest`: Windows 10/11 `supportedOS`, Common Controls 6, `asInvoker`, `PerMonitorV2, PerMonitor` DPI 인식,
+`longPathAware`)를 넣는다. DPI 인식은 winit 이 시작할 때 부르는 `SetProcessDpiAwarenessContext(PER_MONITOR_AWARE_V2)` 와 같은 값이라
+winit 의 호출은 이미 정해진 값을 만나 아무것도 바꾸지 않는다.
+`AllowSetForegroundWindow(ASFW_ANY)` 는 앱이 아니라 core 의 `ipc_connect`(Windows)가 보내기 직전에 부른다(PORT-4).
+
+끌어다 놓기(PORT-11, OPEN-8)는 `windows::draw_window` 가 그 창의 `raw.dropped_files` 를 `windows::dropped_actions` 로 바꾼다:
+폴더는 `OpenFolder`(작업 폴더), 파일은 한 번의 `OpenFiles` — 명령줄로 받은 것과 같다. 놓은 창이 초점을 받아 그 창에 열린다.
+운영체제와 무관한 코드다(Wayland 에서는 그 이벤트가 오지 않을 뿐).
 
 ### 4.12 testutil — 테스트용 PDF
 
@@ -942,3 +1152,96 @@ pub fn dispatch(state: &mut AppState, action: Action, ctx: &egui::Context);
 - app: `dispatch` 와 상태 변환은 창 없이 테스트. 위젯은 `egui_kittest` 로 상호작용과 화면을 검증.
 - 테스트는 창을 띄우지 않고, 네트워크와 사용자 홈 디렉터리를 건드리지 않는다(경로는 임시 디렉터리로 주입).
 - 버그를 고칠 때는 그 버그를 재현하는 테스트를 먼저 넣는다.
+- 테스트는 Linux 와 Windows 에서 모두 돈다(§9). 경로는 임시 디렉터리에서 `join` 으로 만든다(`"/x/state"` 같은 글자 그대로의 경로는
+  Windows 에서 절대 경로가 아니다). 한쪽에서만 뜻이 있는 테스트(실행 비트, 셸 스크립트, 이름 있는 파이프)는 `#[cfg(unix)]`·`#[cfg(windows)]` 로 가르고,
+  `platform` 의 판단 로직(위험한 형식, 이름 규칙, 경로 키)은 운영체제와 상관없이 돌 수 있게 순수 함수로 만들어 양쪽 규칙을 다 테스트한다.
+
+## 9. Windows 빌드와 확인
+
+**도구**(가상 머신과 GitHub 러너 같음): Visual Studio 2022 빌드 도구(MSVC, MSBuild — `mupdf-sys` 가 MuPDF 를 `msbuild` 로 빌드한다),
+Rust 1.95 `x86_64-pc-windows-msvc`, Git, 내장 엔진용 CMake·LLVM(`LIBCLANG_PATH`, bindgen)·Vulkan SDK(`VULKAN_SDK`), 설치 프로그램용 Inno Setup 6.
+MSBuild 의 경로 길이 제한 때문에 빌드 폴더는 짧게 둔다(`CARGO_TARGET_DIR=C:\t`).
+
+**CI**(`.github/workflows/ci.yml`): `windows-latest` 작업(WP-100) — Linux 와 같은 게이트(fmt, clippy `--features embedded -D warnings`,
+test `--features embedded`)를 `CARGO_TARGET_DIR=C:\t`, `LIBCLANG_PATH`(러너의 LLVM), `MUPDF_MSVC_PLATFORM_TOOLSET=v143`(러너는 Visual Studio 2026 이라
+mupdf-sys 가 v142 를 고른다), cargo 캐시로 돈다. `build-windows-vulkan` 작업(WP-104) — 러너에 Vulkan SDK 가 없어 llama.cpp 의 릴리스 워크플로처럼 LunarG 설치 프로그램을 무인으로 돌리고(`VULKAN_SDK`),
+`CMAKE_GENERATOR=Ninja`(러너 이미지의 Ninja)로 `cargo build -p refdesk --features embedded-vulkan` 만 한다(GPU 가 없어 테스트는 게이트의 `embedded` 로 충분).
+끝에 `dumpbin /dependents` 로 `vulkan-1.dll` 이 지연 로드인지 확인한다. 게이트와 따로 돌아 90분 제한을 나눠 쓰지 않는다. 릴리스 워크플로는 Windows 묶음(설치 프로그램 exe, zip)을 만들어 같은 릴리스에 붙인다(§9.1).
+서드파티 고지는 대상마다 의존성이 달라(`windows-sys`, `dwrote` …) 대상마다 따로 만든다(§9.1).
+
+**로컬 가상 머신**: VirtualBox 의 `refdesk-win11`(Windows 11 Pro 25H2 한국어, CPU 8, 메모리 16GB, GPU 없음). 이 머신에서
+`127.0.0.1:2222` 의 SSH 로 들어간다. `scripts/win-vm.sh` 가 감싼다:
+
+- `sync` — 지금 작업 트리(git 이 아는 파일 + 바뀐 것)를 가상 머신의 `C:\src\refdesk` 로 보낸다. 빌드 폴더 `C:\t` 를 여러 worktree 가
+  같이 쓰므로 파일 시각은 보낸 시각이다(`tar -m`). 원래 시각이면 cargo 가 다른 worktree 의 빌드를 그대로 쓴다
+- `check` — `sync` 뒤 가상 머신에서 게이트(fmt, clippy, 전체 테스트, `--features embedded`)
+- `build [cargo 인자]` — `sync` 뒤 `cargo build -p refdesk`
+- `run <인자>` — 로그인된 데스크톱 세션에서 `C:\t\debug\refdesk.exe` 를 새 자료 폴더로 띄운다(SSH 세션의 프로세스는 화면에
+  보이지 않으므로 예약 작업으로 띄운다). `stop` 은 끝낸다
+- `shot <파일.png>` — 호스트에서 `VBoxManage controlvm … screenshotpng` 로 가상 머신 화면 전체를 찍는다(대화상자·메뉴 포함)
+- `type <글>`, `key <조합>…` — VirtualBox 로 글자·키를 보낸다
+- `desktop '<PowerShell>'` — 데스크톱 세션에서 PowerShell 을 돌려 결과를 받는다(UI Automation 으로 메뉴·단추 누르기, 설치 확인)
+- `ssh ['<PowerShell>']` — SSH 의 PowerShell. 이 세션은 관리자 권한으로 높여진 토큰이라 설치·제거 확인은 `desktop` 으로 한다
+- `hold <명령>…` — 가상 머신 잠금을 쥔 채 명령을 돌린다. 잠금은 `win-vm.sh` 호출 하나 동안만 가고 `ssh` 는 잠그지 않으므로,
+  `sync` 뒤 `ssh` 로 빌드하는 것처럼 여러 단계를 이을 때는 `hold` 안에서 한다(그 안의 `win-vm.sh` 는 잠금을 다시 잡지 않는다).
+  다른 사용자의 `sync` 는 `C:\src\refdesk` 를 지우고 다시 만든다
+
+가상 머신의 소프트웨어 렌더러에서는 속도를 판단하지 않는다. Vulkan GPU 경로는 실제 Windows PC 에서 확인한다(SPEC §10 R10).
+
+### 9.1 Windows 배포 (WP-105, PORT-2)
+
+GitHub Releases 에 Linux 묶음과 함께 `refdesk-<버전>-x86_64-windows-setup.exe`(Inno Setup 6)와
+`refdesk-<버전>-x86_64-windows.zip` 을 올린다. 둘 다 `scripts/package-windows.ps1` 이 만든다(Windows PowerShell 5.1, ASCII).
+
+**묶음 만들기**(`scripts/package-windows.ps1 [-Features embedded-vulkan] [-NoBuild]`):
+
+1. 도구를 찾고 없는 것을 모두 적어 멈춘다: cargo, vswhere 로 찾은 Visual Studio(C++ 도구), 그 안의 `dumpbin.exe`, 재배포 폴더
+   `VC\Redist\MSVC\<가장 새 버전>\x64\Microsoft.VC14x.CRT`, `LIBCLANG_PATH`(없으면 `C:\Program Files\LLVM\bin`), CMake·Ninja(없으면
+   Visual Studio 에 든 것), Vulkan 기능이면 `VULKAN_SDK`, Inno Setup 6 의 `ISCC.exe`(Program Files (x86)·Program Files·
+   `%LOCALAPPDATA%\Programs`·`PATH`), `SOURCE_DATE_EPOCH` 가 없으면 git. `MUPDF_MSVC_PLATFORM_TOOLSET` 은 없으면 `v143`,
+   `CMAKE_GENERATOR` 는 없으면 `Ninja`(다른 값이면 멈춘다).
+2. `cargo build --release --locked -p refdesk --features embedded-vulkan`.
+3. `dumpbin /dependents`: `vulkan-1.dll` 은 지연 로드 쪽에만 있어야 한다. 가져오는 DLL 마다 재배포 폴더에 있으면 묶음에 넣고
+   (그 DLL 이 가져오는 것도 같은 규칙으로), `api-ms-win-*`·System32 에 있는 것은 Windows 의 것, 그 밖은 멈춘다.
+   지금 들어가는 것: `msvcp140.dll`, `vcruntime140.dll`, `vcruntime140_1.dll`. 정적 런타임은 쓰지 않는다(mupdf-sys 의 MSBuild 가 `/MD`).
+4. 폴더 `refdesk-<버전>\`: `refdesk.exe`, 위 DLL, `install-model.ps1`, `LICENSE.txt`, `THIRD-PARTY-NOTICES.md`
+   (= 저장소의 `THIRD-PARTY-NOTICES-windows.md`), `README.txt`(`packaging/windows/README.txt`, 영어·한국어, `@VERSION@` 을 바꾼다).
+   글 파일은 git 이 어떻게 꺼냈든 CRLF·UTF-8(BOM 없음)로 쓴다. 모든 파일 시각은 `SOURCE_DATE_EPOCH`(기본: 마지막 커밋 시각).
+   묶은 `refdesk.exe --version` 이 `refdesk <버전>` 인지 본다.
+5. zip: .NET 의 `ZipArchive` 로 `refdesk-<버전>/` 폴더 항목과 파일을 이름 순(서수)으로, 시각은 `SOURCE_DATE_EPOCH`(UTC 로 적힌다).
+   같은 실행 파일이면 같은 바이트다(가상 머신에서 두 번 만들어 확인. 설치 프로그램도 같았다). .NET 버전이 다르면(PowerShell 7) deflate 결과가
+   다를 수 있어 워크플로도 Windows PowerShell 5.1 로 돌린다.
+6. `ISCC.exe /DAppVersion=… /DStageDir=… /DOutputDir=dist packaging\windows\refdesk.iss`.
+7. `dist\SHA256SUMS`: Linux 의 `sha256sum` 형식(소문자 16진, 공백 둘, LF).
+
+**설치 프로그램**(`packaging/windows/refdesk.iss`, UTF-8 BOM):
+
+| 항목 | 값 |
+|---|---|
+| 권한·위치 | `PrivilegesRequired=lowest`, `{autopf}\refdesk` = `%LOCALAPPDATA%\Programs\refdesk`. x64 만, Windows 10 이상 |
+| AppId | `{0D719C2E-3DD2-466F-B7FC-28C0AB055060}`(바꾸지 않는다). 제거 항목 `HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\{AppId}_is1` |
+| 언어 | 영어, 한국어(Inno 의 `Languages\Korean.isl`. 없으면 컴파일을 멈춘다). Windows 표시 언어로 고르고 처음에 묻는다 |
+| 시작 메뉴 | `refdesk\refdesk.lnk`(AppUserModelID `desafin.refdesk` = `app::platform::APP_USER_MODEL_ID`, 테스트가 비교), `refdesk\번역 모델 설치.lnk`·`Install the translation model.lnk`(`powershell -NoExit -NoLogo -NoProfile -ExecutionPolicy Bypass -File "{app}\install-model.ps1"`) |
+| 바탕 화면 | 선택 작업, 기본 꺼짐 |
+| ProgID | `HKCU\Software\Classes\refdesk.pdf`, `refdesk.markdown`: 이름(설치 언어의 "PDF 문서"/"Markdown 문서"), `DefaultIcon` `"…\refdesk.exe",0`, `shell\open\command` `"…\refdesk.exe" "%1"` |
+| 연결 프로그램 | `HKCU\Software\Classes\.pdf\OpenWithProgids` 에 `refdesk.pdf`, `.md`·`.markdown` 에 `refdesk.markdown`(빈 REG_SZ — Inno 의 `ValueType: none` 은 값을 만들지 않는다) |
+| Applications | `HKCU\Software\Classes\Applications\refdesk.exe`: `FriendlyAppName`, `DefaultIcon`, `shell\open\command`, `SupportedTypes`(.pdf .md .markdown) |
+| 기본 앱 설정 | `HKCU\Software\refdesk\Capabilities`(+`FileAssociations`)와 `HKCU\Software\RegisteredApplications\refdesk` — 설정 ▸ 앱 ▸ 기본 앱에 refdesk 가 나온다 |
+| App Paths | `HKCU\Software\Microsoft\Windows\CurrentVersion\App Paths\refdesk.exe`(Win+R, `start refdesk`) |
+| 기본 앱 | 바꾸지 않는다(`UserChoice` 를 쓰지 않는다). `ChangesAssociations=yes` 로 탐색기에 알린다 |
+| 실행 중인 refdesk | 설치·업데이트: `CloseApplications=force`(Restart Manager. winit 은 RM 의 종료 요청에 끝나지 않아 강제로 끝낸다. 세션은 바뀐 뒤 2초에 저장된다). 제거: Inno 제거 프로그램은 RM 이 없어 `[Code]` 의 `InitializeUninstall` 이 `{app}\refdesk.exe` 에서 뜬 프로세스만 PowerShell 로 끝낸다(무인이 아니면 먼저 묻고, 취소하면 제거하지 않는다) |
+| 제거 | 설치한 파일·바로 가기·위 레지스트리 항목(비게 된 `.pdf`·`.md`·`.markdown` 키 포함). 사용자 자료(`%APPDATA%\refdesk`, `%LOCALAPPDATA%\refdesk`, 모델)는 남긴다 |
+| 서명 | 하지 않는다(PORT-12). SmartScreen 안내는 README·사용 안내 |
+
+**고지**: `scripts/third-party-notices.sh` 가 `THIRD-PARTY-NOTICES.md`(Linux, `--features embedded`, 바뀌지 않음)와
+`THIRD-PARTY-NOTICES-windows.md`(`cargo tree --target x86_64-pc-windows-msvc --features embedded-vulkan`)를 만든다. Linux 에서 돌고
+`--check` 는 둘 다 본다(CI·릴리스의 Linux 작업). Windows 판의 차이: Rust 크레이트 목록, freetype-sys 없음(글꼴은 DirectWrite),
+MuPDF 의 Visual Studio 프로젝트가 함께 넣는 Tesseract·Leptonica(refdesk.exe 의 문자열로 확인. MuJS·Brotli·extract·zxing·zint 는 들어가지 않는다),
+llama.cpp/ggml 과 Vulkan 헤더, Microsoft Visual C++ 런타임의 재배포 문구.
+
+**릴리스 워크플로**(`.github/workflows/release.yml`): `build`(Linux, 그대로. 산출물 이름 `refdesk-<버전>-linux`),
+`check-windows`(ci.yml 의 게이트, 캐시 없음), `build-windows`(ci.yml 의 `build-windows-vulkan` 과 같은 Vulkan SDK·Ninja·libclang,
+`core.autocrlf false` 로 꺼내 Linux 와 같은 bash 스크립트로 버전·태그·CHANGELOG 확인, `scripts/package-windows.ps1` 을 Windows PowerShell 5.1 로,
+산출물 `refdesk-<버전>-windows`). `publish` 는 셋이 다 끝나야 돌고, 산출물마다 `sha256sum -c` 한 뒤 모든 파일을 모아 하나의 `SHA256SUMS` 를
+다시 만들어 올린다. `workflow_dispatch` 는 산출물만 남긴다. 러너의 도구는 runner-images 의 `Windows2025-VS2026-Readme.md`(20261207.335.1)를
+근거로 했다: Visual Studio 2026(v143 14.44 도구, `VC.Redist.14.Latest`), Inno Setup 6.7.1, LLVM 20.1.8, CMake 4.5, Ninja 1.13.2.

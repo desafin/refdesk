@@ -14,6 +14,9 @@ use base64::Engine as _;
 use pulldown_cmark::{CowStr, Event, Options, Parser, Tag, TagEnd, html};
 use serde::{Deserialize, Serialize};
 
+use crate::link;
+use crate::platform::{self, PathStyle};
+
 /// Largest image file that is put into a document, in bytes (§4.17).
 pub const MAX_IMAGE_BYTES: u64 = 32 * 1024 * 1024;
 
@@ -379,14 +382,14 @@ impl Slugs {
 fn css(g: &MdGeometry) -> String {
     format!(
         r#"@page {{ margin: {my}pt {mx}pt; }}
-body {{ font-family: "Noto Sans CJK KR", "Noto Sans KR", "NanumGothic", sans-serif; line-height: 1.45; margin: 0; padding: {pad}pt 0; }}
+body {{ font-family: {body_fonts}; line-height: 1.45; margin: 0; padding: {pad}pt 0; }}
 h1 {{ font-size: 1.9em; border-bottom: 1px solid #d0d7de; padding-bottom: 0.2em; margin: 0.4em 0 0.6em 0; }}
 h2 {{ font-size: 1.45em; border-bottom: 1px solid #d0d7de; padding-bottom: 0.15em; margin: 1.2em 0 0.5em 0; }}
 h3 {{ font-size: 1.2em; margin: 1.1em 0 0.4em 0; }}
 h4, h5, h6 {{ font-size: 1em; margin: 1em 0 0.4em 0; }}
 p {{ margin: 0.5em 0; }}
-code {{ font-family: "Noto Sans Mono CJK KR", "D2Coding", "NanumGothicCoding", monospace; font-size: 0.9em; background-color: #eff1f3; }}
-pre {{ font-family: "Noto Sans Mono CJK KR", "D2Coding", "NanumGothicCoding", monospace; font-size: 0.85em; white-space: pre-wrap; background-color: #f6f8fa; border: 1px solid #d0d7de; padding: 8pt; margin: 0.7em 0; }}
+code {{ font-family: {code_fonts}; font-size: 0.9em; background-color: #eff1f3; }}
+pre {{ font-family: {code_fonts}; font-size: 0.85em; white-space: pre-wrap; background-color: #f6f8fa; border: 1px solid #d0d7de; padding: 8pt; margin: 0.7em 0; }}
 pre code {{ background-color: transparent; font-size: 1em; }}
 blockquote {{ margin: 0.7em 0; padding: 0 0 0 10pt; border-left: 3pt solid #d0d7de; color: #57606a; }}
 table {{ border-collapse: collapse; margin: 0.7em 0; }}
@@ -404,6 +407,8 @@ del {{ text-decoration: line-through; }}
         my = fmt_pt(g.margin_y),
         pad = fmt_pt(g.doc_pad_y),
         mx = fmt_pt(g.margin_x),
+        body_fonts = crate::platform::fonts::css_fonts(crate::platform::fonts::CssFonts::Body),
+        code_fonts = crate::platform::fonts::css_fonts(crate::platform::fonts::CssFonts::Code),
     )
 }
 
@@ -497,61 +502,26 @@ enum ImageHtml {
 }
 
 /// The local file an image address names, relative ones taken from `base`. `None` for internet
-/// addresses, `data:` URIs and empty addresses.
+/// addresses, `data:` URIs, empty addresses, and files on another computer.
 fn local_path(url: &str, base: &Path) -> Option<PathBuf> {
-    let url = url.trim();
-    let path = match url.get(..5) {
-        Some(head) if head.eq_ignore_ascii_case("file:") => {
-            let rest = &url[5..];
-            let rest = rest.strip_prefix("//").unwrap_or(rest);
-            rest.strip_prefix("localhost").unwrap_or(rest)
-        }
-        _ if has_scheme(url) => return None,
-        _ => url,
-    };
-    let path = path.split(['?', '#']).next().unwrap_or("");
-    if path.is_empty() {
+    local_path_in(url, base, PathStyle::CURRENT)
+}
+
+/// [`local_path`] under `style`'s path rules ([`link::file_path_of`]): on Windows `C:\a.png`,
+/// `C:/a.png` and `file:///C:/a.png` are absolute paths, and a file on another computer
+/// (`\\server\share\a.png`, `file://server/share/a.png`) is never read — opening it could send
+/// the user's credentials there (PORT-7).
+fn local_path_in(url: &str, base: &Path, style: PathStyle) -> Option<PathBuf> {
+    let address = url.trim().split(['?', '#']).next().unwrap_or("");
+    let bytes = link::file_path_of(address, style)?;
+    if bytes.is_empty() {
         return None;
     }
-    let decoded = percent_decode(path);
-    let path = PathBuf::from(decoded);
-    Some(if path.is_relative() {
-        base.join(path)
-    } else {
-        path
-    })
-}
-
-/// Whether `s` starts with a URI scheme (`https:`, `data:` ...). A Windows-style drive letter
-/// counts as a scheme too, which is fine: such a path is not local here.
-fn has_scheme(s: &str) -> bool {
-    let Some((scheme, _)) = s.split_once(':') else {
-        return false;
-    };
-    let mut chars = scheme.chars();
-    chars.next().is_some_and(|c| c.is_ascii_alphabetic())
-        && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
-}
-
-fn percent_decode(s: &str) -> String {
-    let bytes = s.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'%'
-            && let Some(v) = bytes
-                .get(i + 1..i + 3)
-                .and_then(|h| std::str::from_utf8(h).ok())
-                .and_then(|h| u8::from_str_radix(h, 16).ok())
-        {
-            out.push(v);
-            i += 3;
-            continue;
-        }
-        out.push(bytes[i]);
-        i += 1;
+    let text = String::from_utf8_lossy(&bytes).into_owned();
+    if platform::is_remote_name(&text, style) {
+        return None;
     }
-    String::from_utf8_lossy(&out).into_owned()
+    Some(link::join_link_path(base, PathBuf::from(text), style))
 }
 
 /// Reads and places the images of one document.
@@ -1031,8 +1001,13 @@ mod tests {
     #[test]
     fn css_has_korean_fonts_and_wrapping_code() {
         let html = html_of("x");
-        assert!(html.contains("\"Noto Sans CJK KR\""));
-        assert!(html.contains("\"Noto Sans Mono CJK KR\""));
+        // This system's lists (`platform::fonts`): Noto CJK on Linux, Malgun Gothic on Windows.
+        use crate::platform::fonts::{CssFonts, css_fonts};
+        let body = format!("body {{ font-family: {}; ", css_fonts(CssFonts::Body));
+        assert!(html.contains(&body), "{html}");
+        let code = format!("code {{ font-family: {}; ", css_fonts(CssFonts::Code));
+        assert!(html.contains(&code), "{html}");
+        assert!(css_fonts(CssFonts::Body).contains("Noto Sans CJK KR") || cfg!(windows));
         assert!(html.contains("white-space: pre-wrap"));
         assert!(html.contains("@page { margin: 0pt 40pt; }"), "{html}");
         assert!(html.contains("margin: 0; padding: 24pt 0;"), "{html}");
@@ -1230,7 +1205,9 @@ mod tests {
         let md = format!(
             "![a](img/a.png) ![again](img/a.png) ![net](https://x/y.png) ![none](no.png)\n\n\
              <img src=\"b.svg\">\n\n![far]({})\n",
-            far.display()
+            // A backslash before punctuation is an escape in Markdown (`\.tmp`), so a Windows
+            // path is written with doubled ones (`C:\\Users\\…`).
+            far.display().to_string().replace('\\', "\\\\")
         );
         assert_eq!(
             local_images(&md, dir.path()),
@@ -1256,6 +1233,56 @@ mod tests {
         assert_eq!(local_path("https://a/b.png", base), None);
         assert_eq!(local_path("data:image/png;base64,AA", base), None);
         assert_eq!(local_path("", base), None);
+    }
+
+    #[test]
+    fn on_windows_drive_letters_are_absolute_and_remote_images_are_not_read() {
+        let w = |url: &str| local_path_in(url, Path::new(r"C:\doc"), PathStyle::Windows);
+        let text = |url: &str| w(url).map(|p| p.to_string_lossy().into_owned());
+        for url in [
+            r"C:\img\a.png",
+            "C:/img/a.png",
+            "file:///C:/img/a.png",
+            "file:///c|/img/a.png",
+        ] {
+            assert_eq!(
+                text(url).map(|t| t.to_ascii_uppercase()),
+                Some(r"C:\IMG\A.PNG".to_string()),
+                "{url}"
+            );
+        }
+        for url in [
+            r"\\server\share\a.png",
+            "//server/share/a.png",
+            "file://server/share/a.png",
+            "file:////server/share/a.png",
+            "file:%5C%5Cserver%5Cshare%5Ca.png",
+            r"\\?\UNC\server\share\a.png",
+            r"\\.\pipe\x",
+            "img/nul.png",
+        ] {
+            assert_eq!(w(url), None, "{url}");
+        }
+        assert_eq!(w("https://a/b.png"), None);
+        assert_eq!(w("data:image/png;base64,AA"), None);
+        // Linux reads the same addresses as before: no drive letters, nothing remote.
+        let base = Path::new("/doc");
+        assert_eq!(local_path_in(r"C:\img\a.png", base, PathStyle::Unix), None);
+        assert_eq!(
+            local_path_in("file://server/share/a.png", base, PathStyle::Unix),
+            Some(base.join("server/share/a.png"))
+        );
+    }
+
+    #[test]
+    fn remote_images_are_shown_as_their_alt_text() {
+        // On Windows these are on a server and are not read; on Linux they are missing files.
+        let dir = tempfile::tempdir().expect("tempdir");
+        let md = "![logo](//server/share/logo.png)\n\n<img src=\"file://server/share/b.png\" alt=\"b\">\n";
+        let html = to_html(md, dir.path(), &g());
+        let b = body(&html);
+        assert!(b.contains("[logo]") && b.contains("[b]"), "{b}");
+        assert!(local_images(md, dir.path()).is_empty());
     }
 
     #[test]

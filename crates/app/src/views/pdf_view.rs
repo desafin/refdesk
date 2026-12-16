@@ -1684,7 +1684,7 @@ mod tests {
     }
 
     fn view() -> ViewState {
-        ViewState::new(PathBuf::from("/refdesk-test/a.pdf"))
+        ViewState::new(PathBuf::from(test_path!("/a.pdf")))
     }
 
     #[test]

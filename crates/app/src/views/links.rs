@@ -236,7 +236,8 @@ pub enum LinkAction {
         /// The heading id (`other.md#usage`, MD-6).
         anchor: Option<String>,
     },
-    /// Open a local file that is not a document with the default program (MD-6).
+    /// Open a local file that is not a document with the default program (MD-6), after the
+    /// checks of [`local_open_of`]. A file on another computer comes here too, to be refused.
     OpenLocal(PathBuf),
     /// An address that is not opened; the status bar shows it while the pointer is on the link.
     Blocked(String),
@@ -270,17 +271,18 @@ pub fn is_openable(url: &str) -> bool {
 pub struct LocalFileFacts {
     /// It is a regular file (after following links).
     pub is_file: bool,
-    /// Someone may execute it.
+    /// Handing it to its default program could run it
+    /// ([`refdesk_core::platform::is_dangerous_to_open`]: an execute bit on Linux, a type that
+    /// runs on Windows).
     pub executable: bool,
 }
 
 impl LocalFileFacts {
     /// The facts of `path`; `None` when it does not exist or cannot be read.
     pub fn of(path: &std::path::Path) -> Option<LocalFileFacts> {
-        use std::os::unix::fs::PermissionsExt;
         std::fs::metadata(path).ok().map(|m| LocalFileFacts {
             is_file: m.is_file(),
-            executable: m.permissions().mode() & 0o111 != 0,
+            executable: refdesk_core::platform::is_dangerous_to_open(path, &m),
         })
     }
 }
@@ -294,6 +296,10 @@ pub enum LocalOpen {
     /// Only after the user says "Open": the default program of some formats runs them too
     /// (`.jar`, `.exe` under Wine), and a downloaded document's links are not to be trusted.
     Confirm,
+    /// Never, and not even looked at: it is on another computer (Windows: `\\server\share\…`,
+    /// `file://server/…`, a device name, [`refdesk_core::platform::is_remote`]). Reaching for it
+    /// can send the user's credentials to that computer (PORT-7).
+    Remote,
 }
 
 /// What may happen to a local file a link points to (MD-6), from its name and `facts`.
@@ -307,8 +313,12 @@ pub fn local_open(path: &std::path::Path, facts: Option<LocalFileFacts>) -> Loca
     }
 }
 
-/// [`local_open`] of a file on disk.
+/// [`local_open`] of a file on disk; [`LocalOpen::Remote`], without touching it, for a file on
+/// another computer.
 pub fn local_open_of(path: &std::path::Path) -> LocalOpen {
+    if refdesk_core::platform::is_remote(path) {
+        return LocalOpen::Remote;
+    }
     local_open(path, LocalFileFacts::of(path))
 }
 
@@ -381,7 +391,9 @@ pub fn follow(
             fragment,
         } => {
             let is_document = path.file_name().and_then(DocKind::from_name).is_some();
-            if is_document {
+            // A file on another computer, even a document, goes where local files are
+            // refused with a notice (`local_open_of`); opening it as a document would touch it.
+            if is_document && !refdesk_core::platform::is_remote(path) {
                 LinkAction::OpenFile {
                     path: path.clone(),
                     page: dest.map(|d| d.page),
@@ -1127,6 +1139,102 @@ mod tests {
         }
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn on_windows_programs_are_refused_and_other_files_wait_for_a_confirmation() {
+        let dir = tempfile_dir("links-win");
+        let confirm = ["manual.pdf", "notes.txt", "README", "diagram.drawio"];
+        let refuse = [
+            "setup.bat",
+            "tool.EXE",
+            "shortcut.lnk",
+            "script.ps1",
+            "install.msi",
+            "page.url",
+            "run.appref-ms",
+            "remote.rdp",
+        ];
+        for name in confirm.iter().chain(&refuse) {
+            std::fs::write(dir.join(name), "x").expect("write");
+        }
+        for name in confirm {
+            assert_eq!(local_open_of(&dir.join(name)), LocalOpen::Confirm, "{name}");
+        }
+        for name in refuse {
+            assert_eq!(local_open_of(&dir.join(name)), LocalOpen::Refuse, "{name}");
+        }
+        // Trailing dots and an alternate data stream do not hide the type.
+        let dotted = PathBuf::from(format!("{}.", dir.join("tool.EXE").display()));
+        assert_eq!(local_open_of(&dotted), LocalOpen::Refuse);
+        let stream = PathBuf::from(format!("{}:x.exe", dir.join("notes.txt").display()));
+        assert_eq!(local_open_of(&stream), LocalOpen::Refuse);
+        assert_eq!(local_open_of(&dir), LocalOpen::Refuse);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn on_windows_links_to_another_computer_are_refused_untouched() {
+        for path in [
+            r"\\server\share\spec.pdf",
+            r"\\server\share\notes.md",
+            r"\\?\UNC\server\share\a.txt",
+            r"\\server\share\tool.exe",
+            r"C:\docs\NUL",
+        ] {
+            // Even a document is not opened as one: that would read it.
+            assert_eq!(
+                follow(&other_doc(path), ClickButton::Primary, NONE, &sizes(1)),
+                LinkAction::OpenLocal(PathBuf::from(path)),
+                "{path}"
+            );
+            assert_eq!(local_open_of(Path::new(path)), LocalOpen::Remote, "{path}");
+        }
+        // A local document still opens as a document, a local file still asks.
+        let local = r"C:\docs\spec.pdf";
+        assert!(matches!(
+            follow(&other_doc(local), ClickButton::Primary, NONE, &sizes(1)),
+            LinkAction::OpenFile { .. }
+        ));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn on_windows_markdown_and_pdf_link_addresses_become_these_actions() {
+        // What the engine makes of the addresses (core `engine::uri`), followed here.
+        let doc = other_doc;
+        assert!(matches!(
+            follow(&doc(r"C:\a\b.pdf"), ClickButton::Primary, NONE, &sizes(1)),
+            LinkAction::OpenFile { path, .. } if path == Path::new(r"C:\a\b.pdf")
+        ));
+        assert_eq!(
+            follow(
+                &doc(r"C:\a\notes.txt"),
+                ClickButton::Primary,
+                NONE,
+                &sizes(1)
+            ),
+            LinkAction::OpenLocal(PathBuf::from(r"C:\a\notes.txt"))
+        );
+    }
+
+    #[cfg(windows)]
+    fn other_doc(path: &str) -> LinkTarget {
+        LinkTarget::OtherDocument {
+            path: PathBuf::from(path),
+            dest: None,
+            fragment: None,
+        }
+    }
+
+    #[cfg(windows)]
+    fn tempfile_dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("refdesk-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        dir
+    }
+
+    #[cfg(unix)]
     #[test]
     fn only_plain_local_files_go_to_the_default_program() {
         let dir = std::env::temp_dir().join(format!("refdesk-links-{}", std::process::id()));

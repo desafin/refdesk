@@ -1,8 +1,15 @@
-# Builds the release bundles. On a pushed tag v<version> it checks that the tag matches the
-# version in Cargo.toml and that CHANGELOG.md has a dated section for it, runs the gate,
-# packages, and publishes a GitHub release with the files in dist/. Run by hand
-# (workflow_dispatch) it only builds and keeps the bundles as a workflow artifact.
-# The build steps are the scripts that scripts/verify-in-container.sh runs in ubuntu:24.04.
+# Builds the release bundles for Linux and Windows. On a pushed tag v<version> every build job
+# checks that the tag matches the version in Cargo.toml and that CHANGELOG.md has a dated section
+# for it; the jobs run the gate of their system and package; `publish` then makes one GitHub
+# release with all the files and one SHA256SUMS. Run by hand (workflow_dispatch) it only builds
+# and keeps the bundles as workflow artifacts.
+# Linux: the scripts that scripts/verify-in-container.sh runs in ubuntu:24.04.
+# Windows (docs/ARCHITECTURE.md §9): the gate of ci.yml's check-windows job, and
+# scripts/package-windows.ps1 with the environment of ci.yml's build-windows-vulkan job. What the
+# windows-latest runner has is read from actions/runner-images
+# (images/windows/Windows2025-VS2026-Readme.md, image 20261207.335.1): Visual Studio 2026 with the
+# v143 (14.44) toolset, its VC.Redist.14.Latest component and vswhere, LLVM 20.1.8, CMake 4.5,
+# Ninja 1.13.2, Inno Setup 6.7.1, Git, Windows PowerShell 5.1; no Vulkan SDK.
 name: Release
 
 on:
@@ -56,39 +63,171 @@ jobs:
       - name: Keep the bundles
         uses: actions/upload-artifact@v7
         with:
-          name: refdesk-${{ steps.version.outputs.version }}
+          name: refdesk-${{ steps.version.outputs.version }}-linux
           path: |
             dist/
             notes/
           if-no-files-found: error
 
+  # The gate of ci.yml's check-windows job, without its cache (release builds start clean).
+  check-windows:
+    name: fmt, clippy, test (Windows)
+    runs-on: windows-latest
+    timeout-minutes: 90
+    env:
+      # MSBuild (mupdf-sys builds MuPDF with it) fails on long paths: keep the build folder short.
+      CARGO_TARGET_DIR: C:\t
+      # mupdf-sys picks v142 for any Visual Studio but 2022; ask for 2022's toolset, as in the VM.
+      MUPDF_MSVC_PLATFORM_TOOLSET: v143
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      # The same LF files as the VM gate (scripts/win-vm.sh copies them from Linux); Git for
+      # Windows would check them out with CRLF line ends.
+      - name: Check out with LF line ends
+        run: git config --global core.autocrlf false
+
+      - uses: actions/checkout@v7
+
+      - name: Point bindgen at LLVM's libclang
+        run: |
+          $dir = 'C:\Program Files\LLVM\bin'
+          if (-not (Test-Path (Join-Path $dir 'libclang.dll'))) {
+            $dir = Split-Path (Get-Command clang.exe -ErrorAction Stop).Source
+          }
+          if (-not (Test-Path (Join-Path $dir 'libclang.dll'))) { throw "libclang.dll not found" }
+          "LIBCLANG_PATH=$dir" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Rust toolchain from rust-toolchain.toml
+        run: |
+          rustup toolchain install
+          cargo --version
+
+      - name: cargo fmt
+        run: cargo fmt --all --check
+
+      - name: cargo clippy
+        run: cargo clippy --workspace --all-targets --features embedded -- -D warnings
+
+      - name: cargo test
+        run: cargo test --workspace --features embedded
+
+  # The Windows bundles: refdesk.exe with embedded-vulkan, the installer and the zip
+  # (scripts/package-windows.ps1). The Vulkan SDK and Ninja as in ci.yml's build-windows-vulkan job.
+  build-windows:
+    name: Build the Windows bundles
+    runs-on: windows-latest
+    timeout-minutes: 120
+    env:
+      CARGO_TARGET_DIR: C:\t
+      MUPDF_MSVC_PLATFORM_TOOLSET: v143
+      CMAKE_GENERATOR: Ninja
+      VULKAN_VERSION: 1.4.363.0
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      # The version and changelog checks are the Linux job's bash scripts; Git for Windows would
+      # check them out with CRLF line ends, which bash does not take.
+      - name: Check out with LF line ends
+        run: git config --global core.autocrlf false
+
+      - uses: actions/checkout@v7
+
+      - name: Point bindgen at LLVM's libclang
+        run: |
+          $dir = 'C:\Program Files\LLVM\bin'
+          if (-not (Test-Path (Join-Path $dir 'libclang.dll'))) {
+            $dir = Split-Path (Get-Command clang.exe -ErrorAction Stop).Source
+          }
+          if (-not (Test-Path (Join-Path $dir 'libclang.dll'))) { throw "libclang.dll not found" }
+          "LIBCLANG_PATH=$dir" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Install the Vulkan SDK
+        run: |
+          $installer = Join-Path $env:RUNNER_TEMP 'VulkanSDK-Installer.exe'
+          curl.exe --fail --location --retry 3 -o $installer "https://sdk.lunarg.com/sdk/download/$env:VULKAN_VERSION/windows/vulkansdk-windows-X64-$env:VULKAN_VERSION.exe"
+          & $installer --accept-licenses --default-answer --confirm-command install
+          if ($LASTEXITCODE) { throw "the Vulkan SDK installer failed ($LASTEXITCODE)" }
+          $sdk = "C:\VulkanSDK\$env:VULKAN_VERSION"
+          "VULKAN_SDK=$sdk" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "$sdk\Bin" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+
+      - name: Rust toolchain from rust-toolchain.toml
+        run: |
+          rustup toolchain install
+          cargo --version
+          ninja --version
+
+      - name: Check the version, the tag and the changelog
+        id: version
+        shell: bash
+        run: |
+          version="$(bash packaging/version.sh)"
+          echo "version=$version" >>"$GITHUB_OUTPUT"
+          if [ "$GITHUB_EVENT_NAME" = push ]; then
+            if [ "$GITHUB_REF_NAME" != "v$version" ]; then
+              echo "::error::tag $GITHUB_REF_NAME does not match the version $version in Cargo.toml"
+              exit 1
+            fi
+            bash packaging/release-notes.sh "$version" --require-date >/dev/null
+          else
+            bash packaging/release-notes.sh "$version" >/dev/null
+          fi
+
+      # Windows PowerShell 5.1, as on a user's PC and in the VM (the zip is written by its .NET).
+      - name: scripts/package-windows.ps1
+        run: |
+          powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts\package-windows.ps1
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+
+      - name: Keep the bundles
+        uses: actions/upload-artifact@v7
+        with:
+          name: refdesk-${{ steps.version.outputs.version }}-windows
+          path: dist/
+          if-no-files-found: error
+
   publish:
     name: Publish the GitHub release
-    needs: build
+    needs: [build, check-windows, build-windows]
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
       contents: write
     steps:
+      # One folder per artifact: refdesk-<version>-linux/{dist,notes}, refdesk-<version>-windows/.
       - uses: actions/download-artifact@v8
         with:
           path: artifact
-          merge-multiple: true
+
+      - name: Collect the files and their checksums
+        run: |
+          set -euo pipefail
+          ls -lR artifact
+          mkdir release
+          for dist in artifact/*-linux/dist artifact/*-windows; do
+            (cd "$dist" && sha256sum -c SHA256SUMS)
+            find "$dist" -maxdepth 1 -type f ! -name SHA256SUMS -exec cp -t release {} +
+          done
+          (cd release && sha256sum -- * >SHA256SUMS && cat SHA256SUMS)
+          cp artifact/*-linux/notes/release-notes.md release-notes.md
 
       - name: Create the release
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
         run: |
-          ls -l artifact/dist
+          ls -l release
           prerelease=()
           case "$TAG" in
             *-*) prerelease=(--prerelease) ;;
           esac
-          gh release create "$TAG" artifact/dist/* \
+          gh release create "$TAG" release/* \
             --repo "$GITHUB_REPOSITORY" \
             --verify-tag \
             --title "refdesk ${TAG#v}" \
-            --notes-file artifact/notes/release-notes.md \
+            --notes-file release-notes.md \
             "${prerelease[@]}"

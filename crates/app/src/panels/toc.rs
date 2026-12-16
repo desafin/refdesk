@@ -1535,7 +1535,7 @@ mod tests {
         dispatch(&mut state, Action::ToggleToc, &ctx);
         dispatch(
             &mut state,
-            Action::OpenFiles(vec![OpenTarget::parse("/refdesk-test/missing-toc.pdf")]),
+            Action::OpenFiles(vec![OpenTarget::parse(test_path!("/missing-toc.pdf"))]),
             &ctx,
         );
         for _ in 0..3 {

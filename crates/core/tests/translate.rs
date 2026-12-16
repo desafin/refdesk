@@ -212,7 +212,8 @@ fn serve(stream: TcpStream, reply: Reply, log: &(Mutex<Vec<Recorded>>, Condvar))
 fn closed_endpoint() -> String {
     for port in [9u16, 7, 13, 19, 37, 79, 113] {
         let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
-        let refused = std::net::TcpStream::connect_timeout(&addr, Duration::from_millis(500))
+        // Windows tries a refused connection again for about two seconds before it gives up.
+        let refused = std::net::TcpStream::connect_timeout(&addr, Duration::from_secs(5))
             .is_err_and(|e| e.kind() == std::io::ErrorKind::ConnectionRefused);
         if refused {
             return format!("http://{addr}");

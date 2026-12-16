@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use super::atomic::{Loaded, atomic_write, load_with};
 use super::{FORMAT_VERSION, SAVED_HISTORY_ENTRIES, json_version, lenient_items, warn_if_newer};
 use crate::model::ViewState;
+use crate::platform::{path_key, same_path};
 
 /// The most records kept. Beyond this the least recently opened are dropped.
 pub const MAX_RECORDS: usize = 2000;
@@ -33,8 +34,9 @@ pub struct RecentFolder {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(from = "DocRecordRepr")]
 pub struct DocRecord {
-    /// Where the file was when last opened. Compared as given: the caller decides whether to
-    /// canonicalize it.
+    /// Where the file was when last opened, as given (shown and stored as it is). Compared by
+    /// [`crate::platform::path_key`]: the caller decides whether to canonicalize it; on Windows
+    /// two spellings that differ only in case or separators are the same path.
     pub path: PathBuf,
     /// XXH3-128 of the file contents (see `fingerprint_file`), once it has been computed.
     pub fingerprint: Option<String>,
@@ -134,17 +136,19 @@ impl DocStateDb {
         self.records.is_empty()
     }
 
-    /// The record of a document: among the records with the same `path` or the same
-    /// `fingerprint`, the one with the greatest `last_opened` (on a tie, the path match wins).
+    /// The record of a document: among the records with the same `path` (by
+    /// [`crate::platform::path_key`]) or the same `fingerprint`, the one with the greatest
+    /// `last_opened` (on a tie, the path match wins).
     ///
     /// The same path is the same document even if the fingerprint differs (a new version at the
     /// same place). A record without a fingerprint never matches by fingerprint, and neither does
     /// a lookup with `None`.
     pub fn lookup(&self, path: &Path, fingerprint: Option<&str>) -> Option<&DocRecord> {
+        let key = path_key(path);
         self.records
             .iter()
             .filter_map(|rec| {
-                let by_path = rec.path == path;
+                let by_path = path_key(&rec.path) == key;
                 let by_fingerprint = matches!(
                     (fingerprint, rec.fingerprint.as_deref()),
                     (Some(a), Some(b)) if a == b
@@ -155,10 +159,12 @@ impl DocStateDb {
             .map(|(rec, _)| rec)
     }
 
-    /// Stores `rec`, replacing the record with the same path if there is one. When there are
-    /// more than [`MAX_RECORDS`] records, the least recently opened are dropped.
+    /// Stores `rec`, replacing the record with the same path (by [`crate::platform::path_key`];
+    /// the path of `rec` is the one kept) if there is one. When there are more than
+    /// [`MAX_RECORDS`] records, the least recently opened are dropped.
     pub fn record(&mut self, rec: DocRecord) {
-        match self.records.iter_mut().find(|r| r.path == rec.path) {
+        let key = path_key(&rec.path);
+        match self.records.iter_mut().find(|r| path_key(&r.path) == key) {
             Some(existing) => *existing = rec,
             None => self.records.push(rec),
         }
@@ -174,7 +180,7 @@ impl DocStateDb {
     }
 
     /// Remembers that the folder `path` was opened as a workspace at `now` (Unix seconds). The
-    /// same path is kept once. At most [`MAX_RECENT_FOLDERS`] are kept; the least recent go.
+    /// same path (by [`crate::platform::path_key`]) is kept once, as given last. At most [`MAX_RECENT_FOLDERS`] are kept; the least recent go.
     pub fn record_folder(&mut self, path: &Path, now: i64) {
         self.record_project_folder(path, None, now);
     }
@@ -182,7 +188,7 @@ impl DocStateDb {
     /// Like [`DocStateDb::record_folder`] for a folder that is a project called `project` (or
     /// not a project, with `None`).
     pub fn record_project_folder(&mut self, path: &Path, project: Option<&str>, now: i64) {
-        self.recent_folders.retain(|f| f.path != path);
+        self.recent_folders.retain(|f| !same_path(&f.path, path));
         self.recent_folders.insert(
             0,
             RecentFolder {
@@ -244,12 +250,15 @@ fn parse_db(bytes: &[u8]) -> Result<Loaded<DocStateDb>, String> {
     db.recent_folders
         .sort_by_key(|f| std::cmp::Reverse(f.last_opened));
     let mut seen = std::collections::HashSet::new();
-    db.recent_folders.retain(|f| seen.insert(f.path.clone()));
+    db.recent_folders.retain(|f| seen.insert(path_key(&f.path)));
     db.sort_folders();
     // A hand-edited file may hold the same path twice; keep the most recent.
     let mut unique: Vec<DocRecord> = Vec::with_capacity(db.records.len());
+    let mut index: std::collections::HashMap<crate::platform::PathKey, usize> =
+        std::collections::HashMap::new();
     for rec in db.records.drain(..) {
-        match unique.iter_mut().find(|r| r.path == rec.path) {
+        let at = *index.entry(path_key(&rec.path)).or_insert(unique.len());
+        match unique.get_mut(at) {
             Some(existing) if existing.last_opened < rec.last_opened => *existing = rec,
             Some(_) => {}
             None => unique.push(rec),
@@ -643,5 +652,35 @@ mod tests {
             bad_path(&path).exists(),
             "the dropped item keeps the original"
         );
+    }
+
+    #[test]
+    fn paths_are_compared_by_the_rules_of_this_system() {
+        // On Windows the case and the separators do not matter; on Linux they do.
+        let windows = crate::platform::NameRules::CURRENT == crate::platform::NameRules::Windows;
+        let mut db = db_of(vec![rec(r"C:\Docs\A.pdf", None, 10)]);
+        assert_eq!(
+            db.lookup(Path::new(r"c:/docs/a.PDF"), None).is_some(),
+            windows
+        );
+        db.record(rec("c:/docs/a.PDF", None, 20));
+        db.record_folder(Path::new(r"C:\Docs"), 1);
+        db.record_folder(Path::new("c:/docs"), 2);
+        let expected = if windows { 1 } else { 2 };
+        assert_eq!(db.len(), expected);
+        assert_eq!(db.recent_folders(10).len(), expected);
+        // The path given last is the one kept and stored.
+        assert_eq!(db.recent(1)[0].path, PathBuf::from("c:/docs/a.PDF"));
+        assert_eq!(db.recent_folders(1)[0].path, PathBuf::from("c:/docs"));
+
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("documents.json");
+        db.save(&file).unwrap();
+        let text = fs::read_to_string(&file).unwrap();
+        assert!(text.contains("c:/docs/a.PDF"), "{text}");
+        // A hand-edited file with both spellings keeps one record per path.
+        let both = r#"{"version":1,"records":[{"path":"C:/X/a.pdf","last_opened":1},{"path":"c:/x/A.pdf","last_opened":2}]}"#;
+        fs::write(&file, both).unwrap();
+        assert_eq!(DocStateDb::load(&file).len(), expected);
     }
 }

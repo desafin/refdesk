@@ -1,6 +1,6 @@
 //! Crash-safe file writing and the "read or fall back to default" helpers (R-8).
 
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -13,8 +13,9 @@ static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 /// one, never a mix.
 ///
 /// The data goes to a temporary file in the same directory, is fsynced, and is renamed over
-/// `path`; then the directory is fsynced (best effort: the rename has happened by then, so a
-/// failure there is only logged). Missing parent directories are created. If anything fails the
+/// `path` ([`crate::platform::replace_file`]: on Windows a target held open by another program
+/// is tried again briefly); then the directory is fsynced on Linux (best effort: the rename has
+/// happened by then, so a failure there is only logged; Windows has no directory fsync). Missing parent directories are created. If anything fails the
 /// temporary file is removed and `path` is untouched.
 pub fn atomic_write(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let parent = match path.parent() {
@@ -37,7 +38,7 @@ pub fn atomic_write(path: &Path, bytes: &[u8]) -> io::Result<()> {
         let _ = fs::remove_file(&tmp);
         return result;
     }
-    if let Err(e) = File::open(parent).and_then(|d| d.sync_all()) {
+    if let Err(e) = crate::platform::sync_dir(parent) {
         log::warn!("could not fsync directory {}: {e}", parent.display());
     }
     Ok(())
@@ -48,7 +49,7 @@ fn write_then_rename(tmp: &Path, dest: &Path, bytes: &[u8]) -> io::Result<()> {
     file.write_all(bytes)?;
     file.sync_all()?;
     drop(file);
-    fs::rename(tmp, dest)
+    crate::platform::replace_file(tmp, dest)
 }
 
 /// `path` with `.bad` appended to its file name.
@@ -145,7 +146,6 @@ pub fn read_json_or_default<T: DeserializeOwned + Default>(path: &Path) -> T {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::unix::fs::PermissionsExt;
 
     fn names(dir: &Path) -> Vec<String> {
         let mut v: Vec<String> = fs::read_dir(dir)
@@ -196,8 +196,10 @@ mod tests {
         assert_eq!(names(dir.path()), ["target"]);
     }
 
+    #[cfg(unix)]
     #[test]
     fn failure_to_create_the_temp_file_keeps_the_old_file() {
+        use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
         let sub = dir.path().join("sub");
         fs::create_dir(&sub).unwrap();

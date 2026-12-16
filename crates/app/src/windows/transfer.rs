@@ -225,8 +225,8 @@ mod tests {
     fn detaching_moves_the_tab_with_its_view_into_a_new_window() {
         let ctx = egui::Context::default();
         let mut state = AppState::new();
-        let a = open(&mut state, &ctx, "/refdesk-test/a.pdf");
-        let b = open(&mut state, &ctx, "/refdesk-test/b.pdf");
+        let a = open(&mut state, &ctx, test_path!("/a.pdf"));
+        let b = open(&mut state, &ctx, test_path!("/b.pdf"));
         if let Some(Tab::Pdf(pdf)) = state.tabs.get_mut(b) {
             pdf.view.anchor = Location::new(7, 10.0, 300.0);
         }
@@ -248,7 +248,7 @@ mod tests {
     fn detaching_the_last_tab_of_the_main_window_leaves_the_start_page() {
         let ctx = egui::Context::default();
         let mut state = AppState::new();
-        let a = open(&mut state, &ctx, "/refdesk-test/a.pdf");
+        let a = open(&mut state, &ctx, test_path!("/a.pdf"));
         dispatch(&mut state, Action::DetachTab(a), &ctx);
         assert_eq!(state.windows.len(), 2);
         assert!(is_start_only(&state, 0));
@@ -260,8 +260,8 @@ mod tests {
     fn detaching_the_last_tab_of_another_window_closes_that_window() {
         let ctx = egui::Context::default();
         let mut state = AppState::new();
-        open(&mut state, &ctx, "/refdesk-test/a.pdf");
-        let b = open(&mut state, &ctx, "/refdesk-test/b.pdf");
+        open(&mut state, &ctx, test_path!("/a.pdf"));
+        let b = open(&mut state, &ctx, test_path!("/b.pdf"));
         dispatch(&mut state, Action::DetachTab(b), &ctx);
         let second = state.windows[1].id;
 
@@ -287,9 +287,9 @@ mod tests {
     fn moving_goes_into_the_focused_pane_of_the_target() {
         let ctx = egui::Context::default();
         let mut state = AppState::new();
-        let a = open(&mut state, &ctx, "/refdesk-test/a.pdf");
-        let b = open(&mut state, &ctx, "/refdesk-test/b.pdf");
-        let c = open(&mut state, &ctx, "/refdesk-test/c.pdf");
+        let a = open(&mut state, &ctx, test_path!("/a.pdf"));
+        let b = open(&mut state, &ctx, test_path!("/b.pdf"));
+        let c = open(&mut state, &ctx, test_path!("/c.pdf"));
         dispatch(&mut state, Action::DetachTab(b), &ctx);
         let second = state.windows[1].id;
         // Split the second window; its right pane gets the focus.
@@ -314,8 +314,8 @@ mod tests {
     fn moving_into_a_start_page_window_replaces_the_start_page() {
         let ctx = egui::Context::default();
         let mut state = AppState::new();
-        let a = open(&mut state, &ctx, "/refdesk-test/a.pdf");
-        let b = open(&mut state, &ctx, "/refdesk-test/b.pdf");
+        let a = open(&mut state, &ctx, test_path!("/a.pdf"));
+        let b = open(&mut state, &ctx, test_path!("/b.pdf"));
         dispatch(&mut state, Action::NewWindow, &ctx);
         let second = state.windows[1].id;
         let start = tabs_of(&state, 1)[0];
@@ -330,7 +330,7 @@ mod tests {
     fn moving_to_an_unknown_or_the_same_window_does_nothing() {
         let ctx = egui::Context::default();
         let mut state = AppState::new();
-        let a = open(&mut state, &ctx, "/refdesk-test/a.pdf");
+        let a = open(&mut state, &ctx, test_path!("/a.pdf"));
         dispatch(&mut state, Action::NewWindow, &ctx);
         let windows_before = ids(&state);
         let focus_before = state.focus;
@@ -356,7 +356,7 @@ mod tests {
     fn moving_the_last_tab_out_of_the_main_window_leaves_the_start_page() {
         let ctx = egui::Context::default();
         let mut state = AppState::new();
-        let a = open(&mut state, &ctx, "/refdesk-test/a.pdf");
+        let a = open(&mut state, &ctx, test_path!("/a.pdf"));
         dispatch(&mut state, Action::NewWindow, &ctx);
         let second = state.windows[1].id;
         dispatch(&mut state, Action::MoveTab { tab: a, to: second }, &ctx);
@@ -368,11 +368,11 @@ mod tests {
     fn merging_brings_every_tab_to_the_main_window_in_order() {
         let ctx = egui::Context::default();
         let mut state = AppState::new();
-        let a = open(&mut state, &ctx, "/refdesk-test/a.pdf");
-        let b = open(&mut state, &ctx, "/refdesk-test/b.pdf");
-        let c = open(&mut state, &ctx, "/refdesk-test/c.pdf");
-        let d = open(&mut state, &ctx, "/refdesk-test/d.pdf");
-        let e = open(&mut state, &ctx, "/refdesk-test/e.pdf");
+        let a = open(&mut state, &ctx, test_path!("/a.pdf"));
+        let b = open(&mut state, &ctx, test_path!("/b.pdf"));
+        let c = open(&mut state, &ctx, test_path!("/c.pdf"));
+        let d = open(&mut state, &ctx, test_path!("/d.pdf"));
+        let e = open(&mut state, &ctx, test_path!("/e.pdf"));
         dispatch(&mut state, Action::DetachTab(b), &ctx);
         let second = state.windows[1].id;
         dispatch(&mut state, Action::MoveTab { tab: c, to: second }, &ctx);
@@ -399,7 +399,7 @@ mod tests {
     fn merging_into_a_start_page_main_window_drops_its_start_page() {
         let ctx = egui::Context::default();
         let mut state = AppState::new();
-        let a = open(&mut state, &ctx, "/refdesk-test/a.pdf");
+        let a = open(&mut state, &ctx, test_path!("/a.pdf"));
         dispatch(&mut state, Action::DetachTab(a), &ctx);
         dispatch(&mut state, Action::MergeAllWindows, &ctx);
         assert_eq!(state.windows.len(), 1);
@@ -412,8 +412,8 @@ mod tests {
     fn closing_a_window_closes_its_tabs_and_drops_documents_no_one_shows() {
         let ctx = egui::Context::default();
         let mut state = AppState::new();
-        let a = open(&mut state, &ctx, "/refdesk-test/a.pdf");
-        let b = open(&mut state, &ctx, "/refdesk-test/b.pdf");
+        let a = open(&mut state, &ctx, test_path!("/a.pdf"));
+        let b = open(&mut state, &ctx, test_path!("/b.pdf"));
         // A second view of a stays in the main window.
         dispatch(&mut state, Action::DuplicateTab(a), &ctx);
         let a2 = state.focus.expect("copy");
@@ -432,13 +432,13 @@ mod tests {
         assert!(
             state
                 .docs
-                .find(std::path::Path::new("/refdesk-test/a.pdf"))
+                .find(std::path::Path::new(test_path!("/a.pdf")))
                 .is_some()
         );
         assert!(
             state
                 .docs
-                .find(std::path::Path::new("/refdesk-test/b.pdf"))
+                .find(std::path::Path::new(test_path!("/b.pdf")))
                 .is_none()
         );
         assert_eq!(state.focus, Some(a));
@@ -450,7 +450,7 @@ mod tests {
         let doc = state.tabs.pdf(reopened).expect("pdf").doc;
         assert_eq!(
             state.docs.get(doc).expect("doc").path(),
-            std::path::Path::new("/refdesk-test/b.pdf")
+            std::path::Path::new(test_path!("/b.pdf"))
         );
         assert_eq!(state.window_of(reopened), Some(0));
     }
@@ -459,8 +459,8 @@ mod tests {
     fn reopening_goes_to_the_focused_window() {
         let ctx = egui::Context::default();
         let mut state = AppState::new();
-        open(&mut state, &ctx, "/refdesk-test/a.pdf");
-        let b = open(&mut state, &ctx, "/refdesk-test/b.pdf");
+        open(&mut state, &ctx, test_path!("/a.pdf"));
+        let b = open(&mut state, &ctx, test_path!("/b.pdf"));
         dispatch(&mut state, Action::CloseTab(b), &ctx);
         dispatch(&mut state, Action::NewWindow, &ctx);
         dispatch(&mut state, Action::ReopenClosedTab, &ctx);
@@ -473,7 +473,7 @@ mod tests {
     fn closing_the_main_window_quits_and_keeps_the_state() {
         let ctx = egui::Context::default();
         let mut state = AppState::new();
-        let a = open(&mut state, &ctx, "/refdesk-test/a.pdf");
+        let a = open(&mut state, &ctx, test_path!("/a.pdf"));
         let main = state.main_window().id;
         let output = ctx.run_ui(egui::RawInput::default(), |_ui| {
             dispatch(&mut state, Action::CloseWindow(main), &ctx);
@@ -494,7 +494,7 @@ mod tests {
     fn closing_an_unknown_window_does_nothing() {
         let ctx = egui::Context::default();
         let mut state = AppState::new();
-        open(&mut state, &ctx, "/refdesk-test/a.pdf");
+        open(&mut state, &ctx, test_path!("/a.pdf"));
         let unknown = state.new_window_id();
         dispatch(&mut state, Action::CloseWindow(unknown), &ctx);
         assert_eq!(state.windows.len(), 1);
@@ -505,7 +505,7 @@ mod tests {
     fn one_document_in_two_windows_keeps_two_independent_views() {
         let ctx = egui::Context::default();
         let mut state = AppState::new();
-        let a = open(&mut state, &ctx, "/refdesk-test/a.pdf");
+        let a = open(&mut state, &ctx, test_path!("/a.pdf"));
         dispatch(&mut state, Action::DuplicateTab(a), &ctx);
         let a2 = state.focus.expect("copy");
         dispatch(&mut state, Action::DetachTab(a2), &ctx);
@@ -535,14 +535,14 @@ mod tests {
     fn opening_a_document_open_in_another_window_focuses_its_tab_there() {
         let ctx = egui::Context::default();
         let mut state = AppState::new();
-        let a = open(&mut state, &ctx, "/refdesk-test/a.pdf");
-        open(&mut state, &ctx, "/refdesk-test/b.pdf");
+        let a = open(&mut state, &ctx, test_path!("/a.pdf"));
+        open(&mut state, &ctx, test_path!("/b.pdf"));
         dispatch(&mut state, Action::DetachTab(a), &ctx);
         // Back in the main window.
         let main_tab = state.main_window().dock.focused_tab().expect("tab");
         dispatch(&mut state, Action::FocusTab(main_tab), &ctx);
 
-        let again = open(&mut state, &ctx, "/refdesk-test/a.pdf");
+        let again = open(&mut state, &ctx, test_path!("/a.pdf"));
         assert_eq!(again, a);
         assert_eq!(state.window_of(a), Some(1));
         assert_eq!(state.windows[1].dock.focused_tab(), Some(a));
@@ -568,13 +568,8 @@ mod tests {
     fn a_comparison_tab_can_be_detached_and_moved_to_another_window() {
         let ctx = egui::Context::default();
         let mut state = AppState::new();
-        open(&mut state, &ctx, "/refdesk-test/a.pdf");
-        let diff = start_diff(
-            &mut state,
-            &ctx,
-            "/refdesk-test/a.pdf",
-            "/refdesk-test/b.pdf",
-        );
+        open(&mut state, &ctx, test_path!("/a.pdf"));
+        let diff = start_diff(&mut state, &ctx, test_path!("/a.pdf"), test_path!("/b.pdf"));
         dispatch(&mut state, Action::DetachTab(diff), &ctx);
         assert_eq!(state.windows.len(), 2);
         assert_eq!(tabs_of(&state, 1), vec![diff]);
@@ -602,14 +597,9 @@ mod tests {
     fn merging_all_windows_keeps_a_comparison_tab_of_a_secondary_window() {
         let ctx = egui::Context::default();
         let mut state = AppState::new();
-        open(&mut state, &ctx, "/refdesk-test/a.pdf");
+        open(&mut state, &ctx, test_path!("/a.pdf"));
         dispatch(&mut state, Action::NewWindow, &ctx);
-        let diff = start_diff(
-            &mut state,
-            &ctx,
-            "/refdesk-test/b.pdf",
-            "/refdesk-test/c.pdf",
-        );
+        let diff = start_diff(&mut state, &ctx, test_path!("/b.pdf"), test_path!("/c.pdf"));
         assert_eq!(state.window_of(diff), Some(1));
         dispatch(&mut state, Action::MergeAllWindows, &ctx);
         assert_eq!(state.windows.len(), 1);
@@ -623,14 +613,9 @@ mod tests {
     fn closing_a_window_with_a_comparison_tab_releases_its_documents() {
         let ctx = egui::Context::default();
         let mut state = AppState::new();
-        open(&mut state, &ctx, "/refdesk-test/a.pdf");
+        open(&mut state, &ctx, test_path!("/a.pdf"));
         dispatch(&mut state, Action::NewWindow, &ctx);
-        let diff = start_diff(
-            &mut state,
-            &ctx,
-            "/refdesk-test/a.pdf",
-            "/refdesk-test/b.pdf",
-        );
+        let diff = start_diff(&mut state, &ctx, test_path!("/a.pdf"), test_path!("/b.pdf"));
         let id = state.windows[1].id;
         assert_eq!(state.docs.len(), 2);
         dispatch(&mut state, Action::CloseWindow(id), &ctx);
@@ -643,7 +628,7 @@ mod tests {
         assert!(
             state
                 .docs
-                .find(std::path::Path::new("/refdesk-test/a.pdf"))
+                .find(std::path::Path::new(test_path!("/a.pdf")))
                 .is_some()
         );
         assert!(

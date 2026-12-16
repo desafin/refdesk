@@ -441,6 +441,9 @@ pub enum MenuEffect {
     Copy(String),
     /// Show a folder in the file manager.
     Reveal(PathBuf),
+    /// Show the folder of a file in the file manager, the file selected where the file manager
+    /// can (Windows).
+    RevealFile(PathBuf),
     /// Start typing a name in the explorer (new folder, rename).
     Edit(InlineEdit),
 }
@@ -556,7 +559,7 @@ pub static EXPLORER_MENU: &[ExplorerMenuEntry] = &[
         separator_before: false,
         name: |_| "explorer.menu.reveal",
         enabled: yes,
-        effect: |m| Some(MenuEffect::Reveal(m.path.parent()?.to_path_buf())),
+        effect: |m| Some(MenuEffect::RevealFile(m.path.clone())),
     },
     // A folder.
     ExplorerMenuEntry {
@@ -826,10 +829,19 @@ pub trait FolderOpener: Send + Sync {
     /// Opens `dir` without blocking the caller; `done` gets the outcome.
     fn open_folder(&self, dir: &Path, done: OpenDone);
 
-    /// Opens a web address without blocking the caller; `done` gets the outcome. `xdg-open`
-    /// takes addresses and folders alike.
+    /// Opens a web address without blocking the caller; `done` gets the outcome. The desktop's
+    /// launcher ([`crate::platform::open_with_default`]) takes addresses and folders alike.
     fn open_url(&self, url: &str, done: OpenDone) {
         self.open_folder(Path::new(url), done);
+    }
+
+    /// Shows the folder of `file` without blocking the caller, the file selected where the file
+    /// manager can; `done` gets the outcome. By default the folder is opened.
+    fn show_file(&self, file: &Path, done: OpenDone) {
+        match file.parent() {
+            Some(dir) => self.open_folder(dir, done),
+            None => done(Err(format!("{} has no folder", file.display()))),
+        }
     }
 }
 
@@ -842,11 +854,14 @@ impl TextClipboard for EguiClipboard {
     }
 }
 
-/// `xdg-open DIR` on a thread of its own: it may take a moment to start the file manager.
-pub(crate) struct XdgOpen;
+/// [`crate::platform::open_with_default`] (`xdg-open DIR` on Linux) and
+/// [`crate::platform::show_in_file_manager`] on a thread of their own: they may take a moment to
+/// start the file manager.
+pub(crate) struct SystemOpener;
 
-impl FolderOpener for XdgOpen {
-    fn open_folder(&self, dir: &Path, done: OpenDone) {
+impl SystemOpener {
+    /// Runs `open` with `path` on a new thread and hands its outcome to `done`.
+    fn run(path: &Path, open: fn(&Path) -> Result<(), String>, done: OpenDone) {
         // Shared so that `done` is still there to report a thread that could not start.
         let done = Arc::new(Mutex::new(Some(done)));
         let finish = |slot: &Mutex<Option<OpenDone>>, result| {
@@ -854,29 +869,27 @@ impl FolderOpener for XdgOpen {
                 done(result);
             }
         };
-        let (dir, slot) = (dir.to_path_buf(), Arc::clone(&done));
+        let (path, slot) = (path.to_path_buf(), Arc::clone(&done));
         let spawned = std::thread::Builder::new()
-            .name("refdesk-xdg-open".into())
-            .spawn(move || {
-                let result = std::process::Command::new("xdg-open")
-                    .arg(&dir)
-                    .stdin(std::process::Stdio::null())
-                    .stdout(std::process::Stdio::null())
-                    .stderr(std::process::Stdio::null())
-                    .status()
-                    .map_err(|e| format!("xdg-open: {e}"))
-                    .and_then(|status| {
-                        if status.success() {
-                            Ok(())
-                        } else {
-                            Err(format!("xdg-open: {status}"))
-                        }
-                    });
-                finish(&slot, result);
-            });
+            .name("refdesk-open".into())
+            .spawn(move || finish(&slot, open(&path)));
         if let Err(err) = spawned {
             finish(&done, Err(err.to_string()));
         }
+    }
+}
+
+impl FolderOpener for SystemOpener {
+    fn open_folder(&self, dir: &Path, done: OpenDone) {
+        Self::run(
+            dir,
+            |dir| crate::platform::open_with_default(dir.as_os_str()),
+            done,
+        );
+    }
+
+    fn show_file(&self, file: &Path, done: OpenDone) {
+        Self::run(file, crate::platform::show_in_file_manager, done);
     }
 }
 
@@ -893,7 +906,7 @@ impl Default for ExplorerServices {
     fn default() -> Self {
         ExplorerServices {
             clipboard: Arc::new(EguiClipboard),
-            opener: Arc::new(XdgOpen),
+            opener: Arc::new(SystemOpener),
         }
     }
 }
@@ -1076,22 +1089,29 @@ impl ExplorerState {
             }
             MenuEffect::Edit(edit) => self.edit = Some(edit),
             MenuEffect::Reveal(dir) => {
-                let (errors, ctx) = (Arc::clone(&self.reveal_errors), ctx.clone());
-                self.services.opener.open_folder(
-                    &dir,
-                    Box::new(move |result| {
-                        if let Err(err) = result {
-                            log::warn!("cannot show the folder in the file manager: {err}");
-                            errors
-                                .lock()
-                                .unwrap_or_else(PoisonError::into_inner)
-                                .push(err);
-                            ctx.request_repaint();
-                        }
-                    }),
-                );
+                let done = self.reveal_done(ctx);
+                self.services.opener.open_folder(&dir, done);
+            }
+            MenuEffect::RevealFile(file) => {
+                let done = self.reveal_done(ctx);
+                self.services.opener.show_file(&file, done);
             }
         }
+    }
+
+    /// What the file manager reports to: a failure becomes a status bar notice next frame.
+    fn reveal_done(&self, ctx: &egui::Context) -> OpenDone {
+        let (errors, ctx) = (Arc::clone(&self.reveal_errors), ctx.clone());
+        Box::new(move |result| {
+            if let Err(err) = result {
+                log::warn!("cannot show the folder in the file manager: {err}");
+                errors
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .push(err);
+                ctx.request_repaint();
+            }
+        })
     }
 
     /// Turns the file manager's errors reported since the last frame into status bar notices.
@@ -1388,7 +1408,8 @@ pub fn open_folder(state: &mut AppState, path: &Path, ctx: &egui::Context) {
     // A folder that became a project (or stopped being one) is scanned anew, with the
     // project's options (WP-91).
     let same = state.workspace.as_ref().is_some_and(|ws| {
-        ws.root == root && ws.project.is_some() == crate::panels::project::is_project_folder(&root)
+        refdesk_core::platform::same_path(&ws.root, &root)
+            && ws.project.is_some() == crate::panels::project::is_project_folder(&root)
     });
     match &mut state.workspace {
         Some(ws) if same => {
@@ -1910,8 +1931,8 @@ fn show_tree(
     let pick_idx = explorer
         .compare_pick
         .as_deref()
-        .and_then(|p| p.strip_prefix(&index.root).ok())
-        .and_then(|rel| index.find(rel));
+        .filter(|p| p.is_absolute())
+        .and_then(|p| index.find(p));
     let env = RowEnv {
         index,
         prepared: &prepared,
@@ -2150,7 +2171,11 @@ mod tests {
                 parent,
             });
         }
-        Arc::new(WorkspaceIndex::new(PathBuf::from("/ws"), entries, false))
+        Arc::new(WorkspaceIndex::new(
+            PathBuf::from(test_abs!("/ws")),
+            entries,
+            false,
+        ))
     }
 
     /// specs/{net/{tcp.pdf, udp.pdf}, intro.pdf}, guides/{deep/{deeper/{x.pdf}}}, a.pdf, B.pdf
@@ -2293,7 +2318,7 @@ mod tests {
     fn the_current_document_is_marked_and_its_folders_open() {
         let index = sample();
         let mut state = ExplorerState::default();
-        let p = state.prepare(&index, Some(Path::new("/ws/specs/net/udp.pdf")));
+        let p = state.prepare(&index, Some(Path::new(test_abs!("/ws/specs/net/udp.pdf"))));
         let udp = idx(&index, "specs/net/udp.pdf");
         assert_eq!(p.current, Some(udp));
         assert!(p.current_changed);
@@ -2312,7 +2337,7 @@ mod tests {
         );
         assert_eq!(p.current_row, Some(4));
         // The next frame with the same document: no scroll target, the mark stays.
-        let p = state.prepare(&index, Some(Path::new("/ws/specs/net/udp.pdf")));
+        let p = state.prepare(&index, Some(Path::new(test_abs!("/ws/specs/net/udp.pdf"))));
         assert_eq!(p.current, Some(udp));
         assert!(!p.current_changed);
         assert_eq!(p.current_row, None);
@@ -2322,14 +2347,17 @@ mod tests {
     fn a_folder_folded_by_hand_stays_folded_until_the_document_changes() {
         let index = sample();
         let mut state = ExplorerState::default();
-        let tcp = Path::new("/ws/specs/net/tcp.pdf");
+        let tcp = Path::new(test_abs!("/ws/specs/net/tcp.pdf"));
         state.prepare(&index, Some(tcp));
         state.toggle(idx(&index, "specs"));
         let p = state.prepare(&index, Some(tcp));
         assert_eq!(p.rows.len(), 4, "the hand-folded folder stays folded");
         assert_eq!(p.current_row, None);
         // Another document: its path opens and the list scrolls to it.
-        let p = state.prepare(&index, Some(Path::new("/ws/guides/deep/deeper/x.pdf")));
+        let p = state.prepare(
+            &index,
+            Some(Path::new(test_abs!("/ws/guides/deep/deeper/x.pdf"))),
+        );
         assert!(p.current_changed);
         assert_eq!(p.current_row, Some(3));
         // Back to the first: open again.
@@ -2349,7 +2377,7 @@ mod tests {
         assert_eq!(p.current_row, None);
         assert_eq!(p.rows.len(), 4);
         // A folder of the workspace is not a document either.
-        let p = state.prepare(&index, Some(Path::new("/ws/specs")));
+        let p = state.prepare(&index, Some(Path::new(test_abs!("/ws/specs"))));
         assert_eq!(p.current, None);
     }
 
@@ -2358,7 +2386,7 @@ mod tests {
         let empty = index_of(&[("a.pdf", false)]);
         let full = sample();
         let mut state = ExplorerState::default();
-        let tcp = Path::new("/ws/specs/net/tcp.pdf");
+        let tcp = Path::new(test_abs!("/ws/specs/net/tcp.pdf"));
         assert!(!state.prepare(&empty, Some(tcp)).current_changed);
         let p = state.prepare(&full, Some(tcp));
         assert!(p.current_changed);
@@ -2374,10 +2402,10 @@ mod tests {
         let mut state = ExplorerState::default();
         state.prepare(&index, None);
         state.filter = "intro".into();
-        let p = state.prepare(&index, Some(Path::new("/ws/specs/net/tcp.pdf")));
+        let p = state.prepare(&index, Some(Path::new(test_abs!("/ws/specs/net/tcp.pdf"))));
         assert!(!p.current_changed);
         state.filter.clear();
-        let p = state.prepare(&index, Some(Path::new("/ws/specs/net/tcp.pdf")));
+        let p = state.prepare(&index, Some(Path::new(test_abs!("/ws/specs/net/tcp.pdf"))));
         assert!(p.current_changed);
         assert!(state.is_expanded(idx(&index, "specs/net")));
     }
@@ -2498,7 +2526,11 @@ mod tests {
                 }
             }
         }
-        Arc::new(WorkspaceIndex::new(PathBuf::from("/ws"), entries, false))
+        Arc::new(WorkspaceIndex::new(
+            PathBuf::from(test_abs!("/ws")),
+            entries,
+            false,
+        ))
     }
 
     #[test]
@@ -2658,7 +2690,7 @@ mod tests {
         let mut state = AppState::new();
         dispatch(
             &mut state,
-            Action::OpenFiles(vec![OpenTarget::parse("/refdesk-test/wp71-kept.pdf")]),
+            Action::OpenFiles(vec![OpenTarget::parse(test_path!("/wp71-kept.pdf"))]),
             &ctx,
         );
         let tabs_before = pdf_tabs(&state);
@@ -2710,7 +2742,7 @@ mod tests {
 
         dispatch(
             &mut state,
-            Action::OpenFiles(vec![OpenTarget::parse("/refdesk-test/wp71-stay.pdf")]),
+            Action::OpenFiles(vec![OpenTarget::parse(test_path!("/wp71-stay.pdf"))]),
             &ctx,
         );
         let tabs = pdf_tabs(&state);
@@ -2763,7 +2795,7 @@ mod tests {
         let mut state = AppState::new();
         dispatch(
             &mut state,
-            Action::OpenFolder(PathBuf::from("/refdesk-test/wp71-no-such-folder")),
+            Action::OpenFolder(PathBuf::from(test_path!("/wp71-no-such-folder"))),
             &ctx,
         );
         wait_for(&ctx, &repaints, "the failed scan", || {
@@ -2874,7 +2906,7 @@ mod tests {
         truncated.truncated = true;
         let view = |index: Option<Arc<WorkspaceIndex>>, scanning: bool, error: Option<&str>| {
             WorkspaceView {
-                root: PathBuf::from("/ws"),
+                root: PathBuf::from(test_abs!("/ws")),
                 index,
                 scanning,
                 error: error.map(str::to_owned),
@@ -2906,7 +2938,7 @@ mod tests {
                         ui,
                         v.as_ref(),
                         &mut explorer,
-                        Some(Path::new("/ws/specs/net/tcp.pdf")),
+                        Some(Path::new(test_abs!("/ws/specs/net/tcp.pdf"))),
                         WindowId::MAIN,
                         &mut queue,
                     );
@@ -2981,7 +3013,7 @@ mod tests {
         // The row is now the current document; clicking it again adds no tab.
         dispatch(
             &mut state,
-            Action::OpenFiles(vec![OpenTarget::parse("/refdesk-test/wp71-other.pdf")]),
+            Action::OpenFiles(vec![OpenTarget::parse(test_path!("/wp71-other.pdf"))]),
             &ctx,
         );
         let opened = click_at(&ctx, &mut state, pos);
@@ -3363,7 +3395,7 @@ mod tests {
     fn the_file_menu_opens_in_four_ways_and_copies_both_paths() {
         let index = sample();
         let m = menu_context(&index, MenuOn::File, Some("specs/net/tcp.pdf"), None, None);
-        let path = PathBuf::from("/ws/specs/net/tcp.pdf");
+        let path = PathBuf::from(test_abs!("/ws/specs/net/tcp.pdf"));
         for (name, how) in [
             ("explorer.menu.open", ExplorerOpen::Pinned),
             ("explorer.menu.open_background", ExplorerOpen::Background),
@@ -3382,7 +3414,13 @@ mod tests {
         }
         assert_eq!(
             effect_of(&m, "explorer.menu.copy_path"),
-            Some(MenuEffect::Copy("/ws/specs/net/tcp.pdf".into()))
+            // The root joined with the entry's relative path, as the menu builds it.
+            Some(MenuEffect::Copy(
+                Path::new(test_abs!("/ws"))
+                    .join("specs/net/tcp.pdf")
+                    .display()
+                    .to_string()
+            ))
         );
         assert_eq!(
             effect_of(&m, "explorer.menu.copy_relative"),
@@ -3390,12 +3428,14 @@ mod tests {
         );
         assert_eq!(
             effect_of(&m, "explorer.menu.reveal"),
-            Some(MenuEffect::Reveal(PathBuf::from("/ws/specs/net")))
+            Some(MenuEffect::RevealFile(
+                Path::new(test_abs!("/ws")).join("specs/net/tcp.pdf")
+            ))
         );
         let folder = menu_context(&index, MenuOn::Folder, Some("specs"), None, None);
         assert_eq!(
             effect_of(&folder, "explorer.menu.reveal"),
-            Some(MenuEffect::Reveal(PathBuf::from("/ws/specs")))
+            Some(MenuEffect::Reveal(PathBuf::from(test_abs!("/ws/specs"))))
         );
         assert_eq!(
             effect_of(&folder, "explorer.menu.expand"),
@@ -3414,8 +3454,8 @@ mod tests {
     #[test]
     fn a_picked_file_is_compared_as_the_older_side_and_the_current_document_too() {
         let index = sample();
-        let tcp = PathBuf::from("/ws/specs/net/tcp.pdf");
-        let udp = PathBuf::from("/ws/specs/net/udp.pdf");
+        let tcp = PathBuf::from(test_abs!("/ws/specs/net/tcp.pdf"));
+        let udp = PathBuf::from(test_abs!("/ws/specs/net/udp.pdf"));
         let reading = PathBuf::from("/elsewhere/reading.pdf");
         let picking = menu_context(&index, MenuOn::File, Some("specs/net/tcp.pdf"), None, None);
         assert_eq!(
@@ -3464,27 +3504,46 @@ mod tests {
             ..Default::default()
         };
         let mut queue = Vec::new();
-        explorer.apply(MenuEffect::Copy("/ws/a.pdf".into()), &ctx, &mut queue);
-        assert_eq!(*clipboard.0.lock().expect("lock"), ["/ws/a.pdf"]);
-        assert!(matches!(&queue[..], [Action::ShowNotice(text)] if text.contains("/ws/a.pdf")));
+        explorer.apply(
+            MenuEffect::Copy(test_abs!("/ws/a.pdf").into()),
+            &ctx,
+            &mut queue,
+        );
+        assert_eq!(*clipboard.0.lock().expect("lock"), [test_abs!("/ws/a.pdf")]);
+        assert!(
+            matches!(&queue[..], [Action::ShowNotice(text)] if text.contains(test_abs!("/ws/a.pdf")))
+        );
         queue.clear();
         explorer.apply(
-            MenuEffect::Reveal(PathBuf::from("/ws/specs")),
+            MenuEffect::Reveal(PathBuf::from(test_abs!("/ws/specs"))),
             &ctx,
             &mut queue,
         );
         assert_eq!(
             *opener.opened.lock().expect("lock"),
-            [PathBuf::from("/ws/specs")]
+            [PathBuf::from(test_abs!("/ws/specs"))]
+        );
+        // A file: its folder, unless the opener can do better (Windows selects the file).
+        explorer.apply(
+            MenuEffect::RevealFile(PathBuf::from(test_abs!("/ws/specs/a.pdf"))),
+            &ctx,
+            &mut queue,
+        );
+        assert_eq!(
+            opener.opened.lock().expect("lock").last(),
+            Some(&PathBuf::from(test_abs!("/ws/specs")))
         );
         explorer.report_reveal_errors(&mut queue);
         assert!(queue.is_empty(), "no failure, no notice");
         explorer.apply(
-            MenuEffect::Pick(PathBuf::from("/ws/a.pdf")),
+            MenuEffect::Pick(PathBuf::from(test_abs!("/ws/a.pdf"))),
             &ctx,
             &mut queue,
         );
-        assert_eq!(explorer.compare_pick(), Some(Path::new("/ws/a.pdf")));
+        assert_eq!(
+            explorer.compare_pick(),
+            Some(Path::new(test_abs!("/ws/a.pdf")))
+        );
     }
 
     #[test]
@@ -3496,7 +3555,11 @@ mod tests {
             ..Default::default()
         };
         let mut queue = Vec::new();
-        explorer.apply(MenuEffect::Reveal(PathBuf::from("/ws")), &ctx, &mut queue);
+        explorer.apply(
+            MenuEffect::Reveal(PathBuf::from(test_abs!("/ws"))),
+            &ctx,
+            &mut queue,
+        );
         assert_eq!(opener.opened.lock().expect("lock").len(), 1);
         explorer.report_reveal_errors(&mut queue);
         assert!(
@@ -3530,7 +3593,7 @@ mod tests {
         open_folder_and_wait(&ctx, &repaints, &mut state, &first.0, 1);
         let pick = |state: &mut AppState| {
             state.windows[0].explorer.apply(
-                MenuEffect::Pick(PathBuf::from("/refdesk-test/wp72-old.pdf")),
+                MenuEffect::Pick(PathBuf::from(test_path!("/wp72-old.pdf"))),
                 &egui::Context::default(),
                 &mut Vec::new(),
             );
@@ -3540,8 +3603,8 @@ mod tests {
         dispatch(
             &mut state,
             Action::StartDiff {
-                left: PathBuf::from("/refdesk-test/wp72-old.pdf"),
-                right: PathBuf::from("/refdesk-test/wp72-new.pdf"),
+                left: PathBuf::from(test_path!("/wp72-old.pdf")),
+                right: PathBuf::from(test_path!("/wp72-new.pdf")),
             },
             &ctx,
         );

@@ -1,5 +1,45 @@
 //! refdesk application entry point.
 
+// A GUI program on Windows: no console window opens when Explorer or the Start menu starts it
+// (PORT-10). Output for a terminal goes through `platform::attach_console`. Debug builds are the
+// same so that what is tried in the test machine is what ships; their log reaches the terminal
+// they are started from all the same. Not for the test harness, whose output cargo reads.
+// A crate attribute, so it can only be here (an exception to rule R-11, ARCHITECTURE §1).
+#![cfg_attr(not(test), windows_subsystem = "windows")]
+
+/// An absolute path for tests: the literal on Linux, `C:` and the literal on Windows.
+#[cfg(test)]
+#[cfg(unix)]
+macro_rules! test_abs {
+    ($path:literal) => {
+        $path
+    };
+}
+#[cfg(test)]
+#[cfg(windows)]
+macro_rules! test_abs {
+    ($path:literal) => {
+        concat!("C:", $path)
+    };
+}
+
+/// An absolute path for tests that never touch the disk: `/refdesk-test…` on Linux,
+/// `C:/refdesk-test…` on Windows (where `/refdesk-test` has no drive and is not absolute).
+#[cfg(test)]
+#[cfg(unix)]
+macro_rules! test_path {
+    ($rest:literal) => {
+        concat!("/refdesk-test", $rest)
+    };
+}
+#[cfg(test)]
+#[cfg(windows)]
+macro_rules! test_path {
+    ($rest:literal) => {
+        concat!("C:/refdesk-test", $rest)
+    };
+}
+
 mod action;
 mod app;
 mod cli;
@@ -7,6 +47,7 @@ mod commands;
 mod i18n;
 mod overlays;
 mod panels;
+mod platform;
 mod session;
 mod state;
 mod theme;
@@ -159,6 +200,7 @@ fn translate_once(paths: &Paths, config: &Config, text: &str) -> i32 {
 }
 
 fn main() -> eframe::Result {
+    platform::attach_console();
     init_logging();
     let paths = Paths::from_env();
     // Read first: the language setting applies to the help text too. Never written by the app.
@@ -210,11 +252,12 @@ fn main() -> eframe::Result {
     // The session is read before the window exists: the main window opens at its saved size.
     let startup = Startup::load(paths, config, restore);
     let main_window = session::main_geometry(&startup.session);
-    let mut viewport = egui::ViewportBuilder::default()
-        .with_title("refdesk")
-        // Lets GNOME match the window to `refdesk.desktop` (StartupWMClass=refdesk).
-        .with_app_id("refdesk")
-        .with_inner_size(session::sane_size(main_window.size));
+    platform::set_app_identity();
+    // Shrunk to the screen on Windows, which opens a window past the screen's edge.
+    let mut viewport = session::with_fitting_size(
+        platform::with_app_identity(egui::ViewportBuilder::default()).with_title("refdesk"),
+        session::sane_size(main_window.size),
+    );
     if main_window.maximized {
         viewport = viewport.with_maximized(true);
     }
@@ -226,6 +269,8 @@ fn main() -> eframe::Result {
         "refdesk",
         options,
         Box::new(move |cc| {
+            // After eframe's own lookup of the system fonts.
+            platform::add_font_fallback(&cc.egui_ctx);
             let (tx, remote) = mpsc::channel();
             let listener =
                 single_instance.then(|| start_listener(&socket, tx, cc.egui_ctx.clone()));
@@ -274,6 +319,7 @@ mod log_tests {
 }
 
 #[cfg(test)]
+#[cfg(unix)]
 mod script_tests {
     //! The install scripts change the user's home directory, so they are only ever run with
     //! `--dry-run` and a throwaway `HOME`.

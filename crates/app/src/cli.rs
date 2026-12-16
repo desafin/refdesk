@@ -172,7 +172,6 @@ fn file_target(arg: &OsStr) -> OpenTarget {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::unix::ffi::OsStringExt;
 
     fn parse_strs(args: &[&str]) -> Cli {
         parse(args.iter().map(OsString::from))
@@ -371,8 +370,10 @@ mod tests {
         assert_eq!(parse_strs(&["-"]), open(vec![target("-", None)], true));
     }
 
+    #[cfg(unix)]
     #[test]
     fn an_argument_that_is_not_utf8_is_a_plain_path() {
+        use std::os::unix::ffi::OsStringExt;
         let raw = OsString::from_vec(vec![b'a', 0xff, b'.', b'p', b'd', b'f']);
         let Cli::Run {
             request: IpcRequest::Open { targets, .. },

@@ -7,6 +7,7 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, PoisonError};
 
+use refdesk_core::platform::{self, PathKey};
 use refdesk_core::{
     Config, DocStateDb, DocumentHandle, Paths, Prefs, SearchHistory, ViewState, WorkspaceScan,
     WorkspaceWatcher,
@@ -62,9 +63,12 @@ impl WindowId {
 }
 
 /// Makes `path` absolute and free of `.`, `..` and symlinks, so two spellings of one file compare
-/// equal. A file that does not exist (yet) is cleaned lexically instead.
+/// equal ([`platform::canonical`]: on Windows also the case of the names as they are on disk,
+/// and the ordinary form rather than `\\?\`, PORT-5). A file that does not exist (yet) is cleaned
+/// lexically instead. Maps of open documents look paths up by [`platform::path_key`] of the
+/// result.
 pub fn normalize_path(path: &Path) -> PathBuf {
-    if let Ok(canonical) = path.canonicalize() {
+    if let Ok(canonical) = platform::canonical(path) {
         return canonical;
     }
     let absolute = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
@@ -79,14 +83,19 @@ pub fn normalize_path(path: &Path) -> PathBuf {
             other => out.push(other.as_os_str()),
         }
     }
-    out
+    platform::plain_path(&out)
+}
+
+/// The key of a document's path in [`DocStore`]: [`platform::path_key`] of [`normalize_path`].
+fn doc_key(path: &Path) -> PathKey {
+    platform::path_key(&normalize_path(path))
 }
 
 /// The open documents. A file is opened once, however many tabs show it.
 #[derive(Default)]
 pub struct DocStore {
     docs: HashMap<DocId, DocumentHandle>,
-    by_path: HashMap<PathBuf, DocId>,
+    by_path: HashMap<PathKey, DocId>,
     next: u64,
 }
 
@@ -96,16 +105,17 @@ impl DocStore {
         DocStore::default()
     }
 
-    /// The document opened from `path` (compared after [`normalize_path`]).
+    /// The document opened from `path` (compared after [`normalize_path`], by
+    /// [`platform::path_key`]: on Windows `C:\X\A.pdf` and `c:/x/a.PDF` are one document).
     pub fn find(&self, path: &Path) -> Option<DocId> {
-        self.by_path.get(&normalize_path(path)).copied()
+        self.by_path.get(&doc_key(path)).copied()
     }
 
     /// Stores a handle under its normalized path and returns its new id.
     pub fn insert(&mut self, handle: DocumentHandle) -> DocId {
         let id = DocId(self.next);
         self.next += 1;
-        self.by_path.insert(normalize_path(handle.path()), id);
+        self.by_path.insert(doc_key(handle.path()), id);
         self.docs.insert(id, handle);
         id
     }
@@ -118,7 +128,12 @@ impl DocStore {
     /// Drops a document and its handle. The worker ends with the last handle clone.
     pub fn remove(&mut self, id: DocId) {
         if let Some(handle) = self.docs.remove(&id) {
-            self.by_path.remove(&normalize_path(handle.path()));
+            let key = doc_key(handle.path());
+            // Another document may have the key by now (a case-only rename opened the file
+            // again under its new name before this one went).
+            if self.by_path.get(&key) == Some(&id) {
+                self.by_path.remove(&key);
+            }
         }
     }
 
@@ -601,9 +616,15 @@ mod tests {
 
     #[test]
     fn normalize_handles_dot_and_dotdot_for_missing_files() {
-        let a = normalize_path(Path::new("/refdesk-test-missing/dir/./a.pdf"));
-        let b = normalize_path(Path::new("/refdesk-test-missing/other/../dir/a.pdf"));
-        assert_eq!(a, PathBuf::from("/refdesk-test-missing/dir/a.pdf"));
+        let a = normalize_path(Path::new(concat!(test_path!(""), "-missing/dir/./a.pdf")));
+        let b = normalize_path(Path::new(concat!(
+            test_path!(""),
+            "-missing/other/../dir/a.pdf"
+        )));
+        assert_eq!(
+            a,
+            PathBuf::from(concat!(test_path!(""), "-missing/dir/a.pdf"))
+        );
         assert_eq!(a, b);
     }
 
@@ -617,6 +638,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn normalize_resolves_symlinks_of_existing_files() {
         let dir = std::env::temp_dir().join(format!(
             "refdesk-wp14-{}-{:?}",
@@ -631,5 +653,82 @@ mod tests {
         std::os::unix::fs::symlink(&file, &link).unwrap();
         assert_eq!(normalize_path(&file), normalize_path(&link));
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A new empty folder of its own under the system's temporary folder.
+    fn temp_dir(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "refdesk-wp101-{tag}-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn open_doc(path: &Path) -> DocumentHandle {
+        DocumentHandle::open(path, std::sync::Arc::new(|| {}))
+    }
+
+    #[test]
+    fn a_document_is_found_by_any_spelling_of_its_path_and_removed_once() {
+        let dir = temp_dir("store");
+        let file = dir.join("A.pdf");
+        std::fs::write(&file, b"%PDF-1.4").unwrap();
+        let mut store = DocStore::new();
+        let id = store.insert(open_doc(&normalize_path(&file)));
+        assert_eq!(store.find(&file), Some(id));
+        assert_eq!(store.find(&dir.join(".").join("A.pdf")), Some(id));
+        assert_eq!(store.find(&dir.join("B.pdf")), None);
+        // A second handle under the same key replaces the lookup; removing the first one
+        // leaves the second findable.
+        let second = store.insert(open_doc(&file));
+        store.remove(id);
+        assert_eq!(store.find(&file), Some(second));
+        store.remove(second);
+        assert_eq!(store.find(&file), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn on_windows_case_slashes_and_the_verbatim_form_name_one_document() {
+        let dir = temp_dir("spellings");
+        let file = dir.join("X").join("A.pdf");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, b"%PDF-1.4").unwrap();
+        let plain = normalize_path(&file);
+        assert!(
+            !plain.to_string_lossy().starts_with(r"\\?\"),
+            "{}",
+            plain.display()
+        );
+        let verbatim = std::fs::canonicalize(&file).unwrap();
+        assert!(verbatim.to_string_lossy().starts_with(r"\\?\"));
+        assert_eq!(normalize_path(&verbatim), plain);
+        let other = PathBuf::from(
+            file.to_string_lossy()
+                .replace('\\', "/")
+                .replace("X/A.pdf", "x/a.PDF"),
+        );
+        assert_eq!(normalize_path(&other), plain);
+        // A missing file in the verbatim form is written the ordinary way too.
+        let missing = PathBuf::from(format!(
+            r"\\?\{}",
+            plain.with_file_name("gone.pdf").display()
+        ));
+        assert_eq!(normalize_path(&missing), plain.with_file_name("gone.pdf"));
+
+        let mut store = DocStore::new();
+        let id = store.insert(open_doc(&plain));
+        assert_eq!(store.find(&other), Some(id));
+        assert_eq!(store.find(&verbatim), Some(id));
+        assert_eq!(
+            store.find(Path::new(&plain.to_string_lossy().to_uppercase())),
+            Some(id)
+        );
+        drop(store);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
