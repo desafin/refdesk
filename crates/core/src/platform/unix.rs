@@ -191,3 +191,7 @@ pub(super) fn ipc_remove_endpoint(endpoint: &Path) {
         log::warn!("could not remove {}: {err}", endpoint.display());
     }
 }
+
+pub(super) fn prepare_gpu_library() -> Option<&'static str> {
+    None
+}

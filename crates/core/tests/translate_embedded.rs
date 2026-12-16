@@ -98,6 +98,17 @@ fn an_unknown_name_with_several_files_uses_the_first_by_name() {
 }
 
 #[test]
+fn a_name_with_a_colon_is_a_file_name_on_linux_only() {
+    let dir = tempfile::tempdir().unwrap();
+    let first = touch(dir.path(), "a.gguf");
+    // On Linux this is a file; on Windows (NTFS) the same write makes the file `translategemma`
+    // with a stream `4b.gguf`, which the lookup must not take for a model file.
+    let named = touch(dir.path(), "translategemma:4b.gguf");
+    let want = if cfg!(windows) { first } else { named };
+    assert_eq!(resolve_model(dir.path(), "translategemma:4b"), Ok(want));
+}
+
+#[test]
 fn no_model_file_is_model_missing() {
     let dir = tempfile::tempdir().unwrap();
     assert_eq!(

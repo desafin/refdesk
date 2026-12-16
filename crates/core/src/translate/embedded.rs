@@ -23,6 +23,7 @@
 use std::path::{Path, PathBuf};
 
 use super::{TranslateBackend, TranslateError, TranslateRequest};
+use crate::platform;
 use crate::store::TranslateConfig;
 
 /// The automatic thread count never goes above this: in the spike 32 threads on a 32-thread CPU
@@ -80,7 +81,8 @@ pub fn list_models(dir: &Path) -> Result<Vec<String>, TranslateError> {
 /// The model file for the `model` setting:
 ///
 /// * an absolute path is used as it is;
-/// * a file `model` or `model.gguf` in `dir` is used;
+/// * a file `model` or `model.gguf` in `dir` is used — on Windows only when `model` can be a
+///   file name there ([`platform::model_name_is_a_file_name`]: no `:`);
 /// * otherwise (such as the default `translategemma:4b`, an Ollama name) the first `.gguf` file
 ///   of `dir` in name order, which is logged;
 /// * no file at all is `ModelMissing` with the model name (or the absolute path).
@@ -99,7 +101,9 @@ fn resolve(dir: &Path, model: &str, log: bool) -> Result<PathBuf, TranslateError
             Err(TranslateError::ModelMissing(model.to_string()))
         };
     }
-    if !model.is_empty() {
+    // On Windows a name such as `translategemma:4b` is not looked up: joined to the folder it
+    // would name an NTFS stream of the file `translategemma`.
+    if !model.is_empty() && platform::model_name_is_a_file_name(model) {
         let exact = dir.join(model);
         if exact.is_file() {
             return Ok(exact);
@@ -589,6 +593,10 @@ mod engine {
         static LLAMA: OnceLock<Result<LlamaBackend, String>> = OnceLock::new();
         LLAMA
             .get_or_init(|| {
+                // Before llama.cpp registers its backends (Vulkan on Windows, WP-104).
+                if let Some(note) = crate::platform::prepare_gpu_library() {
+                    log::info!("translate: {note}");
+                }
                 llama_cpp_2::send_logs_to_tracing(LogOptions::default().with_logs_enabled(false));
                 LlamaBackend::init().map_err(|e| e.to_string())
             })

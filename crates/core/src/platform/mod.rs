@@ -192,6 +192,70 @@ pub fn is_document_name(path: &Path) -> bool {
     })
 }
 
+// --- The embedded translation engine (WP-104) ------------------------------------------------
+
+/// Whether the `model` setting of the embedded engine may be looked up as a file in the models
+/// folder (`translate::embedded::resolve_model`): [`model_name_fits_file_names`] with this
+/// system's rules.
+///
+/// * Linux: always.
+/// * Windows: not when it has a `:` (the default `translategemma:4b` is an Ollama name), or a
+///   character no Windows file name has.
+pub fn model_name_is_a_file_name(model: &str) -> bool {
+    model_name_fits_file_names(model, cfg!(windows))
+}
+
+/// Whether the model name `model` can be joined to a folder as a file name (or a relative path)
+/// under Linux rules or, with `windows`, Windows rules. Pure, so that both systems test both.
+///
+/// * Linux: any name; the file may simply not exist.
+/// * Windows: no `:` — on NTFS `a:b` names the stream `b` of the file `a`, and `C:x` a path
+///   relative to the current folder of drive C, so joining either would open something other
+///   than a file in the folder — and none of `* ? " < > |` or control characters, which no
+///   Windows file name has. `\` and `/` are fine (a subfolder).
+pub fn model_name_fits_file_names(model: &str, windows: bool) -> bool {
+    !windows
+        || !model
+            .chars()
+            .any(|c| matches!(c, ':' | '*' | '?' | '"' | '<' | '>' | '|') || c.is_control())
+}
+
+/// How the default translation model is installed on this system; the app names it when the
+/// embedded engine finds no model file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ModelInstaller {
+    /// `refdesk-install-model` (the .deb) or `./install-model.sh` (the release tarball).
+    Shell,
+    /// `install-model.ps1` in the refdesk folder (the zip and the installer).
+    PowerShell,
+}
+
+/// The [`ModelInstaller`] of this system.
+///
+/// * Linux: [`ModelInstaller::Shell`].
+/// * Windows: [`ModelInstaller::PowerShell`].
+pub fn model_installer() -> ModelInstaller {
+    if cfg!(windows) {
+        ModelInstaller::PowerShell
+    } else {
+        ModelInstaller::Shell
+    }
+}
+
+/// Readies the GPU library the embedded engine was built with. `translate::embedded` calls it
+/// once, before llama.cpp starts; the text it returns goes to the log.
+///
+/// * Linux: nothing (`None`); `libvulkan` is an ordinary dependency there.
+/// * Windows, built with `embedded-vulkan`: `refdesk.exe` loads `vulkan-1.dll` only when the
+///   engine first uses it (`/DELAYLOAD`, `crates/app/build.rs`), so that it starts on a PC
+///   without Vulkan. This loads it now from System32, where GPU drivers install it (never from
+///   the program's or the current folder). When it is not there, ggml is told to leave Vulkan
+///   alone (`GGML_DISABLE_VULKAN`): a delayed load that fails would end the process. The engine
+///   then runs on the CPU. Without `embedded-vulkan`: nothing.
+pub fn prepare_gpu_library() -> Option<&'static str> {
+    os::prepare_gpu_library()
+}
+
 /// Connects to the single-instance endpoint (`docs/ARCHITECTURE.md` §4.11).
 ///
 /// `Ok(None)` when nobody listens there: no socket file or a stale one (Linux), no pipe of that
@@ -251,6 +315,51 @@ mod tests {
         for other in ["a.exe", "a.pdf.exe", "pdf", "a.mdx", "a", "a.desktop"] {
             assert!(!is_document_name(Path::new(other)), "{other}");
         }
+    }
+
+    #[test]
+    fn model_names_with_a_colon_are_not_file_names_on_windows() {
+        for name in [
+            "translategemma-4b-it.Q4_K_M.gguf",
+            "translategemma-4b-it.Q4_K_M",
+            "모델.gguf",
+            r"sub\m.gguf",
+            "sub/m.gguf",
+            "a b.gguf",
+        ] {
+            assert!(model_name_fits_file_names(name, false), "{name}");
+            assert!(model_name_fits_file_names(name, true), "{name}");
+        }
+        for name in [
+            "translategemma:4b",
+            "llama3:latest",
+            "C:m.gguf",
+            "m.gguf:stream",
+            "m?.gguf",
+            "m*.gguf",
+            "m|x",
+            "m\"x",
+            "<m>",
+            "m\u{1}.gguf",
+        ] {
+            assert!(model_name_fits_file_names(name, false), "{name}");
+            assert!(!model_name_fits_file_names(name, true), "{name}");
+        }
+        assert_eq!(
+            model_name_is_a_file_name("translategemma:4b"),
+            !cfg!(windows)
+        );
+        assert!(model_name_is_a_file_name("m.gguf"));
+    }
+
+    #[test]
+    fn the_model_installer_matches_the_system() {
+        let want = if cfg!(windows) {
+            ModelInstaller::PowerShell
+        } else {
+            ModelInstaller::Shell
+        };
+        assert_eq!(model_installer(), want);
     }
 
     fn supply(dir: &Path, name: &str, kind: &str, online: Option<&str>) {
