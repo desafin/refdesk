@@ -13,8 +13,8 @@ use std::sync::Once;
 
 use mupdf::pdf::PdfDocument;
 use mupdf::{
-    Colorspace, DestinationKind, Document, Font, FontHints, FontLoader, Matrix, MetadataName, Page,
-    TextPageFlags, text_page::TextBlockType,
+    CjkFontOrdering, Colorspace, DestinationKind, Document, Font, FontHints, FontLoader, Matrix,
+    MetadataName, Page, TextPageFlags, text_page::TextBlockType,
 };
 
 use super::uri;
@@ -45,56 +45,62 @@ const SCRIPT_HIRAGANA: u32 = 32;
 const SCRIPT_KATAKANA: u32 = 33;
 const SCRIPT_HAN: u32 = 35;
 
-/// Answers MuPDF's "no loaded font has this glyph" requests (Korean in a font without it, ☑,
-/// arrows ...). mupdf 0.8's Linux system font loader does not implement this hook, so missing
-/// glyphs came out as boxes (§4.17). Fonts come from the system through font-kit.
-struct FallbackFonts;
+/// Answers MuPDF's font requests from the system's fonts (`platform::fonts`, §4.18):
+///
+/// * "no loaded font has this glyph" (Korean in a font without it, ☑, arrows ...): mupdf 0.8's
+///   system font loader does not implement this hook, so missing glyphs came out as boxes
+///   (§4.17);
+/// * on Windows also fonts by name (CSS families, PDF fonts without their file) and CJK fonts,
+///   where the `mupdf` crate's own loader is not built (it searched every font file for each
+///   name it did not find). On Linux those return `None` and that loader answers.
+struct SystemFonts;
 
-impl FontLoader for FallbackFonts {
-    fn load_fallback_font(&self, script: u32, _language: u32, hints: FontHints) -> Option<Font> {
-        use font_kit::family_name::FamilyName;
-        use font_kit::handle::Handle;
-        use font_kit::properties::{Properties, Weight};
-        use font_kit::source::SystemSource;
-        let families: &[&str] = match script {
-            SCRIPT_HANGUL | SCRIPT_HAN => {
-                // Malgun Gothic: Windows' Korean font (WP-103 completes the Windows list).
-                &[
-                    "Noto Sans CJK KR",
-                    "Noto Sans KR",
-                    "NanumGothic",
-                    "UnDotum",
-                    "Malgun Gothic",
-                ]
-            }
-            SCRIPT_HIRAGANA | SCRIPT_KATAKANA => &["Noto Sans CJK JP", "Noto Sans JP"],
-            _ => &["Noto Sans Symbols2", "Noto Sans Symbols", "DejaVu Sans"],
-        };
-        let names: Vec<FamilyName> = families
-            .iter()
-            .map(|f| FamilyName::Title((*f).to_string()))
-            .collect();
-        let mut props = Properties::new();
-        props.weight(if hints.bold {
-            Weight::BOLD
-        } else {
-            Weight::NORMAL
-        });
-        let handle = SystemSource::new().select_best_match(&names, &props).ok()?;
-        let index = match &handle {
-            Handle::Path { font_index, .. } | Handle::Memory { font_index, .. } => *font_index,
-        };
-        let loaded = handle.load().ok()?;
-        let data = loaded.copy_font_data()?;
-        log::debug!("fallback font for script {script}: {}", loaded.full_name());
-        Font::from_bytes_with_index(&loaded.family_name(), i32::try_from(index).ok()?, &data).ok()
+impl SystemFonts {
+    fn to_mupdf(found: platform::fonts::SystemFont) -> Option<Font> {
+        Font::from_bytes_with_index(&found.name, i32::try_from(found.index).ok()?, &found.data).ok()
     }
 }
 
-/// Registers [`FallbackFonts`] with MuPDF, once per process, before the first document opens.
+impl FontLoader for SystemFonts {
+    fn load_font(&self, name: &str, hints: FontHints) -> Option<Font> {
+        let found = platform::fonts::named_font(name, hints.bold, hints.italic)?;
+        let font = Self::to_mupdf(found)?;
+        // As the `mupdf` crate's loader: a font whose metrics must match is refused in the
+        // wrong style rather than drawn with made-up bold or slant.
+        if hints.needs_exact_metrics
+            && ((hints.bold && !font.is_bold()) || (hints.italic && !font.is_italic()))
+        {
+            return None;
+        }
+        Some(font)
+    }
+
+    fn load_cjk_font(&self, name: &str, ordering: CjkFontOrdering, serif: bool) -> Option<Font> {
+        use platform::fonts::CjkCollection;
+        let collection = match ordering {
+            CjkFontOrdering::AdobeCns => CjkCollection::Cns,
+            CjkFontOrdering::AdobeGb => CjkCollection::Gb,
+            CjkFontOrdering::AdobeJapan => CjkCollection::Japan,
+            CjkFontOrdering::AdobeKorea => CjkCollection::Korea,
+        };
+        Self::to_mupdf(platform::fonts::cjk_font(name, collection, serif)?)
+    }
+
+    fn load_fallback_font(&self, script: u32, _language: u32, hints: FontHints) -> Option<Font> {
+        use platform::fonts::FallbackScript;
+        let script = match script {
+            SCRIPT_HANGUL | SCRIPT_HAN => FallbackScript::Korean,
+            SCRIPT_HIRAGANA | SCRIPT_KATAKANA => FallbackScript::Japanese,
+            _ => FallbackScript::Symbols,
+        };
+        Self::to_mupdf(platform::fonts::fallback_font(script, hints.bold)?)
+    }
+}
+
+/// Registers [`SystemFonts`] with MuPDF, once per process, before the first document opens.
 fn install_font_loader() {
     static ONCE: Once = Once::new();
-    ONCE.call_once(|| mupdf::set_font_loader(FallbackFonts));
+    ONCE.call_once(|| mupdf::set_font_loader(SystemFonts));
 }
 
 /// Runs `f`, turning a panic inside the `mupdf` crate into an error (rule R-9). The crate has a
@@ -733,6 +739,43 @@ fn crop(rgb: &[u8], w: u32, h: u32, clip: Rect, scale: f32) -> Option<(RenderedI
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A PDF font without its file (`ArialMT`, `TimesNewRoman,Bold`) is drawn with the system's
+    /// font of that name; Linux answers through the `mupdf` crate's own loader instead.
+    #[cfg(windows)]
+    #[test]
+    fn fonts_named_by_documents_come_from_windows() {
+        let loader = SystemFonts;
+        let font = loader
+            .load_font("ArialMT", FontHints::default())
+            .expect("Arial");
+        assert_eq!(font.name(), "Arial");
+        let bold = FontHints {
+            bold: true,
+            ..FontHints::default()
+        };
+        let font = loader.load_font("TimesNewRoman,Bold", bold).expect("Times");
+        assert!(
+            font.name().starts_with("Times New Roman"),
+            "{}",
+            font.name()
+        );
+        assert!(font.is_bold());
+        assert!(
+            loader
+                .load_font("Noto Sans CJK KR", FontHints::default())
+                .is_none()
+        );
+        let korean = loader
+            .load_cjk_font("", CjkFontOrdering::AdobeKorea, false)
+            .expect("a Korean font");
+        assert!(!korean.name().is_empty());
+        let fallback = loader
+            .load_fallback_font(SCRIPT_HANGUL, 0, FontHints::default())
+            .expect("Malgun Gothic");
+        // DirectWrite names it in the system's language first ("맑은 고딕" on Korean Windows).
+        assert!(!fallback.name().is_empty());
+    }
 
     const PAGE: Size = Size { w: 100.0, h: 200.0 };
 

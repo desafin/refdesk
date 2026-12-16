@@ -28,6 +28,8 @@ mod windows;
 #[cfg(windows)]
 use windows as os;
 
+pub mod fonts;
+
 pub(crate) use os::{IpcServer, IpcStream};
 
 /// The directories and the single-instance endpoint of this user, read from the environment.
@@ -140,15 +142,16 @@ pub fn is_remote(path: &Path) -> bool {
 /// Whether the machine runs on battery (TR-18); `None` when it cannot be told.
 ///
 /// * Linux: [`power_supply_on_battery`] of `/sys/class/power_supply`.
-/// * Windows: `None` for now (WP-103 asks `GetSystemPowerStatus`).
+/// * Windows: `GetSystemPowerStatus` read by [`power_status_on_battery`].
 pub fn on_battery() -> Option<bool> {
     os::on_battery()
 }
 
-/// The user's interface language as a locale name (`ko_KR.UTF-8`, `en-US`); `None` when unknown.
+/// The user's interface language as a locale name (`ko_KR.UTF-8`, `ko-KR`); `None` when unknown.
 ///
 /// * Linux: `LANG`.
-/// * Windows: `None` for now (WP-103 asks for the user's display language).
+/// * Windows: the first of the user's display languages (`GetUserPreferredUILanguages`, the
+///   language Windows shows its own menus in), as a BCP 47 name such as `ko-KR`.
 pub fn ui_language() -> Option<String> {
     os::ui_language()
 }
@@ -201,6 +204,34 @@ pub fn is_document_name(path: &Path) -> bool {
             .iter()
             .any(|d| e.eq_ignore_ascii_case(d))
     })
+}
+
+/// Reads the two fields of a Windows `SYSTEM_POWER_STATUS` that tell the power source:
+/// `Some(false)` when the machine has no battery (`BatteryFlag` 128) or runs on mains
+/// (`ACLineStatus` 1), `Some(true)` when it does not (`ACLineStatus` 0), `None` when Windows does
+/// not know (255, or anything else).
+pub fn power_status_on_battery(ac_line_status: u8, battery_flag: u8) -> Option<bool> {
+    const NO_SYSTEM_BATTERY: u8 = 128;
+    const UNKNOWN: u8 = 255;
+    if battery_flag != UNKNOWN && battery_flag & NO_SYSTEM_BATTERY != 0 {
+        return Some(false);
+    }
+    match ac_line_status {
+        0 => Some(true),
+        1 => Some(false),
+        _ => None,
+    }
+}
+
+/// The first string of a Windows multi-string (UTF-16 strings each ended by a NUL, the list by
+/// an empty one), such as the language list `GetUserPreferredUILanguages` fills in. `None` when
+/// the list is empty or the first string is not valid UTF-16.
+pub fn first_of_multi_string(units: &[u16]) -> Option<String> {
+    let first = units.split(|&u| u == 0).next()?;
+    if first.is_empty() {
+        return None;
+    }
+    String::from_utf16(first).ok()
 }
 
 // ------------------------------------------------------------------------------------------------
@@ -922,6 +953,39 @@ mod tests {
     }
 
     #[test]
+    fn the_windows_power_status_is_read() {
+        // On mains, with and without a battery.
+        assert_eq!(power_status_on_battery(1, 0), Some(false));
+        assert_eq!(power_status_on_battery(1, 8), Some(false));
+        // On battery: high, low, critical.
+        assert_eq!(power_status_on_battery(0, 1), Some(true));
+        assert_eq!(power_status_on_battery(0, 4), Some(true));
+        // No battery at all: a desktop, whatever the line says.
+        assert_eq!(power_status_on_battery(255, 128), Some(false));
+        assert_eq!(power_status_on_battery(0, 128), Some(false));
+        // Unknown.
+        assert_eq!(power_status_on_battery(255, 255), None);
+        assert_eq!(power_status_on_battery(255, 1), None);
+        assert_eq!(power_status_on_battery(0, 255), Some(true));
+    }
+
+    #[test]
+    fn the_first_display_language_is_taken() {
+        let multi = |s: &str| s.encode_utf16().collect::<Vec<u16>>();
+        assert_eq!(
+            first_of_multi_string(&multi("ko-KR\0en-US\0\0")),
+            Some("ko-KR".to_string())
+        );
+        assert_eq!(
+            first_of_multi_string(&multi("en-US\0\0")),
+            Some("en-US".to_string())
+        );
+        assert_eq!(first_of_multi_string(&multi("\0\0")), None);
+        assert_eq!(first_of_multi_string(&[]), None);
+        assert_eq!(first_of_multi_string(&[0xD800, 0]), None);
+    }
+
+    #[test]
     fn mtime_secs_matches_the_modified_time() {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("a");
@@ -1150,8 +1214,15 @@ mod tests {
         assert!(!is_executable(&meta));
         assert!(is_remote(Path::new(r"\\server\share\a.pdf")));
         assert!(!is_remote(&text));
-        assert_eq!(on_battery(), None);
-        assert_eq!(ui_language(), None);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_tells_the_display_language_and_answers_about_the_battery() {
+        let lang = ui_language().expect("a display language");
+        assert!(lang.len() >= 2 && lang.is_ascii(), "{lang}");
+        // Any answer will do (the test machine may be a laptop); it must not fail.
+        let _ = on_battery();
     }
 
     #[cfg(windows)]

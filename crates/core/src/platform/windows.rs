@@ -21,6 +21,7 @@ use windows_sys::Win32::Foundation::{
     ERROR_SHARING_VIOLATION, ERROR_SUCCESS, FALSE, GENERIC_READ, GENERIC_WRITE, HANDLE,
     INVALID_HANDLE_VALUE, LocalFree, TRUE, WAIT_OBJECT_0, WAIT_TIMEOUT,
 };
+use windows_sys::Win32::Globalization::{GetUserPreferredUILanguages, MUI_LANGUAGE_NAME};
 use windows_sys::Win32::Security::Authorization::{
     ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, GetSecurityInfo,
     SDDL_REVISION_1, SE_KERNEL_OBJECT,
@@ -39,6 +40,7 @@ use windows_sys::Win32::System::Pipes::{
     ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, PIPE_READMODE_BYTE,
     PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_WAIT, WaitNamedPipeW,
 };
+use windows_sys::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
 use windows_sys::Win32::System::RemoteDesktop::ProcessIdToSessionId;
 use windows_sys::Win32::System::Threading::{
     CreateEventW, GetCurrentProcess, GetCurrentProcessId, INFINITE, OpenProcessToken,
@@ -189,13 +191,39 @@ pub(super) fn is_remote(path: &Path) -> bool {
 pub(super) const PATH_STYLE: super::PathStyle = super::PathStyle::Windows;
 
 pub(super) fn on_battery() -> Option<bool> {
-    // WP-103: GetSystemPowerStatus.
-    None
+    let mut status = SYSTEM_POWER_STATUS {
+        ACLineStatus: 0,
+        BatteryFlag: 0,
+        BatteryLifePercent: 0,
+        SystemStatusFlag: 0,
+        BatteryLifeTime: 0,
+        BatteryFullLifeTime: 0,
+    };
+    // SAFETY: `status` is a valid, writable SYSTEM_POWER_STATUS.
+    if unsafe { GetSystemPowerStatus(&mut status) } == FALSE {
+        return None;
+    }
+    super::power_status_on_battery(status.ACLineStatus, status.BatteryFlag)
 }
 
 pub(super) fn ui_language() -> Option<String> {
-    // WP-103: the user's display language.
-    None
+    let (mut count, mut len) = (0u32, 0u32);
+    // SAFETY: a null buffer with length 0 asks for the length needed.
+    let sized = unsafe {
+        GetUserPreferredUILanguages(MUI_LANGUAGE_NAME, &mut count, ptr::null_mut(), &mut len)
+    };
+    if sized == FALSE || len == 0 {
+        return None;
+    }
+    let mut buf = vec![0u16; len as usize];
+    // SAFETY: `buf` holds `len` UTF-16 units, as the call above asked for.
+    let filled = unsafe {
+        GetUserPreferredUILanguages(MUI_LANGUAGE_NAME, &mut count, buf.as_mut_ptr(), &mut len)
+    };
+    if filled == FALSE {
+        return None;
+    }
+    super::first_of_multi_string(&buf)
 }
 
 // ------------------------------------------------------------------------------------------------

@@ -382,14 +382,14 @@ impl Slugs {
 fn css(g: &MdGeometry) -> String {
     format!(
         r#"@page {{ margin: {my}pt {mx}pt; }}
-body {{ font-family: "Noto Sans CJK KR", "Noto Sans KR", "NanumGothic", "Malgun Gothic", sans-serif; line-height: 1.45; margin: 0; padding: {pad}pt 0; }}
+body {{ font-family: {body_fonts}; line-height: 1.45; margin: 0; padding: {pad}pt 0; }}
 h1 {{ font-size: 1.9em; border-bottom: 1px solid #d0d7de; padding-bottom: 0.2em; margin: 0.4em 0 0.6em 0; }}
 h2 {{ font-size: 1.45em; border-bottom: 1px solid #d0d7de; padding-bottom: 0.15em; margin: 1.2em 0 0.5em 0; }}
 h3 {{ font-size: 1.2em; margin: 1.1em 0 0.4em 0; }}
 h4, h5, h6 {{ font-size: 1em; margin: 1em 0 0.4em 0; }}
 p {{ margin: 0.5em 0; }}
-code {{ font-family: "Noto Sans Mono CJK KR", "D2Coding", "NanumGothicCoding", "Consolas", monospace; font-size: 0.9em; background-color: #eff1f3; }}
-pre {{ font-family: "Noto Sans Mono CJK KR", "D2Coding", "NanumGothicCoding", "Consolas", monospace; font-size: 0.85em; white-space: pre-wrap; background-color: #f6f8fa; border: 1px solid #d0d7de; padding: 8pt; margin: 0.7em 0; }}
+code {{ font-family: {code_fonts}; font-size: 0.9em; background-color: #eff1f3; }}
+pre {{ font-family: {code_fonts}; font-size: 0.85em; white-space: pre-wrap; background-color: #f6f8fa; border: 1px solid #d0d7de; padding: 8pt; margin: 0.7em 0; }}
 pre code {{ background-color: transparent; font-size: 1em; }}
 blockquote {{ margin: 0.7em 0; padding: 0 0 0 10pt; border-left: 3pt solid #d0d7de; color: #57606a; }}
 table {{ border-collapse: collapse; margin: 0.7em 0; }}
@@ -407,6 +407,8 @@ del {{ text-decoration: line-through; }}
         my = fmt_pt(g.margin_y),
         pad = fmt_pt(g.doc_pad_y),
         mx = fmt_pt(g.margin_x),
+        body_fonts = crate::platform::fonts::css_fonts(crate::platform::fonts::CssFonts::Body),
+        code_fonts = crate::platform::fonts::css_fonts(crate::platform::fonts::CssFonts::Code),
     )
 }
 
@@ -999,8 +1001,13 @@ mod tests {
     #[test]
     fn css_has_korean_fonts_and_wrapping_code() {
         let html = html_of("x");
-        assert!(html.contains("\"Noto Sans CJK KR\""));
-        assert!(html.contains("\"Noto Sans Mono CJK KR\""));
+        // This system's lists (`platform::fonts`): Noto CJK on Linux, Malgun Gothic on Windows.
+        use crate::platform::fonts::{CssFonts, css_fonts};
+        let body = format!("body {{ font-family: {}; ", css_fonts(CssFonts::Body));
+        assert!(html.contains(&body), "{html}");
+        let code = format!("code {{ font-family: {}; ", css_fonts(CssFonts::Code));
+        assert!(html.contains(&code), "{html}");
+        assert!(css_fonts(CssFonts::Body).contains("Noto Sans CJK KR") || cfg!(windows));
         assert!(html.contains("white-space: pre-wrap"));
         assert!(html.contains("@page { margin: 0pt 40pt; }"), "{html}");
         assert!(html.contains("margin: 0; padding: 24pt 0;"), "{html}");

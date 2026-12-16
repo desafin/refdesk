@@ -15,13 +15,18 @@ homepage = "https://github.com/desafin/refdesk"
 [workspace.dependencies]
 # Pinned together with the feature sets verified on this machine (docs/ARCHITECTURE.md §2.1).
 # `html` and `svg` lay out Markdown documents (converted to HTML) and their SVG images (§4.17).
-mupdf = { version = "0.8.0", default-features = false, features = ["system-fonts", "base14-fonts", "html", "svg"] }
+# `system-fonts` (the crate's font-kit loader) is added by refdesk-core on Linux only: on Windows
+# its PostScript name lookup reads every installed font file per name (WP-103, §4.18).
+mupdf = { version = "0.8.0", default-features = false, features = ["base14-fonts", "html", "svg"] }
 eframe = "0.37"
 egui = "0.37"
 egui_dock = "0.22"
 # eframe's system_fonts (fontique) enables fontconfig in dlopen mode; font-kit must match or the build
 # breaks. That feature is Linux-only: the crates add it under [target.'cfg(target_os = "linux")'].
 font-kit = "0.14"
+# DirectWrite for refdesk-core's Windows font lookups (`platform::fonts`); font-kit's Windows source
+# uses the same crate. No serde.
+dwrote = { version = "0.11.5", default-features = false }
 
 similar = "3.2.1"
 serde = { version = "1.0.229", features = ["derive"] }
