@@ -6,6 +6,53 @@ All notable changes to refdesk are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-16
+
+### Windows
+
+- refdesk now runs on Windows 11 and Windows 10 22H2 (x64). Download
+  `refdesk-0.5.0-x86_64-windows-setup.exe` (installs for your user only, without administrator
+  rights) or the portable `refdesk-0.5.0-x86_64-windows.zip` (unpack it and run `refdesk.exe`).
+- Every feature works as on Linux, including the built-in translation engine, which uses the
+  graphics card through Vulkan when its driver provides it and the processor otherwise. Download
+  its model with **Install the translation model** in the Start menu, or run `install-model.ps1`
+  from the refdesk folder.
+- The installer adds refdesk to the Start menu, to the **Open with** list of PDF and Markdown
+  files and to **Settings ▸ Apps ▸ Default apps**. It does not change your default apps: choose
+  refdesk there, or right-click a PDF ▸ **Open with** ▸ **Choose another app** ▸ **Always**.
+  Uninstalling removes the program but keeps your settings, sessions and models.
+- refdesk is not signed. The first time, Windows may show "Windows protected your PC": click
+  **More info**, then **Run anyway**.
+- What is different on Windows: settings are kept in `%APPDATA%\refdesk`, sessions, history and
+  models in `%LOCALAPPDATA%\refdesk`, captures in `Pictures\refdesk` and new projects in
+  `Documents\refdesk`. The menus follow the Windows display language, Korean text uses Malgun
+  Gothic, and PDF and Markdown files dragged from Explorer onto a window open there (Wayland does
+  not allow this on Linux). No console window opens with refdesk; `refdesk --help` and
+  `--version` print in the terminal they are run from.
+- Link safety on Windows: links never start programs or files that Windows runs (`.exe`, `.bat`,
+  `.cmd`, `.ps1`, `.lnk`, `.msi`, `.js`, `.vbs`, `.reg` and the other types Windows marks as
+  dangerous), and links and Markdown images never reach another computer (`\\server\share\…`,
+  `file://server/…`), so Windows does not send your sign-in to it. Other local files open only
+  after you confirm, as on Linux.
+- File names: project, folder and capture names that Windows cannot store (`\ / : * ? " < > |`,
+  a dot or space at the end, `CON`, `NUL`, `COM1` …) are refused or adjusted, renaming that only
+  changes upper and lower case works, and the same document opened through paths that differ in
+  case is one document. Files with the hidden attribute are hidden like dot files.
+- Not yet on Windows: window positions are not restored, and there is no ARM64 build.
+
+### Also changed
+
+- Markdown documents that name fonts the system does not have open at once; on Windows this took
+  minutes before. Missing characters are looked up in the system fonts once per script, so pages
+  with many of them draw faster on Linux too.
+- A project name made only of dots is no longer accepted (it created the project in the parent
+  folder), and pasted `file://` lines with characters that are not UTF-8 now find their file.
+- Only a Korean language setting (`ko`, `ko_KR` …) shows the Korean interface; other languages
+  whose code starts with `ko` get English.
+- Each download lists the third-party software it contains in `THIRD-PARTY-NOTICES.md`. The
+  Windows list differs (Windows libraries, the Microsoft Visual C++ runtime next to `refdesk.exe`);
+  in the repository it is `THIRD-PARTY-NOTICES-windows.md`.
+
 ## [0.4.1] - 2026-12-15
 
 ### Installing
@@ -189,3 +236,4 @@ once, for Linux x86_64 (GNOME on Wayland; built on Ubuntu 24.04).
 [0.3.0]: https://github.com/desafin/refdesk/releases/tag/v0.3.0
 [0.4.0]: https://github.com/desafin/refdesk/releases/tag/v0.4.0
 [0.4.1]: https://github.com/desafin/refdesk/releases/tag/v0.4.1
+[0.5.0]: https://github.com/desafin/refdesk/releases/tag/v0.5.0

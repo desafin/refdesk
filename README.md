@@ -4,12 +4,17 @@
 
 [한국어](README.ko.md)
 
-A Linux desktop viewer for reading and comparing large technical PDFs and Markdown documents side
-by side. Built with Rust, MuPDF and egui.
+A desktop viewer for Linux and Windows for reading and comparing large technical PDFs and Markdown
+documents side by side. Built with Rust, MuPDF and egui.
 
 <img src="docs/images/overview.png" width="900" alt="refdesk showing two documents side by side">
 
 ## Quick start
+
+refdesk runs on 64-bit Linux (Ubuntu 24.04 or newer; GNOME on Wayland is what it is tested on) and
+on 64-bit Windows 11 and Windows 10 22H2.
+
+### Linux
 
 Download `refdesk-<version>-x86_64-linux.tar.gz` from
 [Releases](https://github.com/desafin/refdesk/releases), then:
@@ -24,6 +29,25 @@ Optional: `./install.sh` adds refdesk and its icon to the application menu (`--s
 makes it the default PDF viewer). On Debian or Ubuntu you can install the `.deb` instead:
 `sudo apt install ./refdesk_<version>_amd64.deb`. Release builds need glibc 2.39 or newer
 (Ubuntu 24.04 or newer).
+
+### Windows
+
+Download `refdesk-<version>-x86_64-windows-setup.exe` from
+[Releases](https://github.com/desafin/refdesk/releases) and run it: it installs refdesk for your
+user, without administrator rights, and adds it to the Start menu and to the **Open with** list of
+PDF and Markdown files. Or download `refdesk-<version>-x86_64-windows.zip`, unpack it anywhere and
+run `refdesk.exe`.
+
+- refdesk is not signed, so Windows may show **Windows protected your PC** the first time. Click
+  **More info**, then **Run anyway**.
+- To make refdesk the default PDF viewer: **Settings ▸ Apps ▸ Default apps ▸ refdesk**, or
+  right-click a PDF ▸ **Open with** ▸ **Choose another app** ▸ **refdesk** ▸ **Always**. The
+  installer leaves your default apps alone.
+- The built-in translation engine needs a model: **Install the translation model** in the Start
+  menu (or `install-model.ps1` in the zip's folder).
+- Uninstalling (**Settings ▸ Apps ▸ Installed apps**) removes the program and keeps your data in
+  `%APPDATA%\refdesk` and `%LOCALAPPDATA%\refdesk`.
+  ([More](docs/guide/en/getting-started.md#windows))
 
 Everything else is done in the app. **Help ▸ Getting Started** walks you through the first steps.
 
@@ -100,8 +124,13 @@ Common shortcuts (all of them: **Help ▸ Keyboard Shortcuts**, `F1`):
 
 ## Limitations
 
-- Linux only; tested primarily on Ubuntu with GNOME on Wayland.
+- Linux and Windows on x64 only (no ARM64). On Linux, tested primarily on Ubuntu with GNOME on
+  Wayland.
 - File-manager drag-and-drop is unavailable on Wayland; use the Open or project import commands.
+  On Windows, files dragged from Explorer open.
+- On Windows, window positions on the screen are not restored, and the downloads are not signed.
+- The built-in translation engine of the release downloads needs a processor with AVX2 (most PCs
+  from 2013 on); on older processors use Ollama or another server.
 - Shortcuts cannot yet be customized.
 - Highlights stay at their page positions if the PDF content changes.
 - Comparison is text-based; changes inside images are not detected.
@@ -110,6 +139,8 @@ Common shortcuts (all of them: **Help ▸ Keyboard Shortcuts**, `F1`):
 ## License and acknowledgements
 
 AGPL-3.0-or-later. See [`LICENSE`](LICENSE) and
-[`THIRD-PARTY-NOTICES.md`](THIRD-PARTY-NOTICES.md) for license details. The demo PDFs are fictional.
+[`THIRD-PARTY-NOTICES.md`](THIRD-PARTY-NOTICES.md) (Linux) and
+[`THIRD-PARTY-NOTICES-windows.md`](THIRD-PARTY-NOTICES-windows.md) (Windows) for license details. The
+demo PDFs are fictional.
 
 Design references and their licenses are listed in [`docs/REFERENCES.md`](docs/REFERENCES.md).

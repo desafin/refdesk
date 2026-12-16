@@ -1163,8 +1163,8 @@ MSBuild 의 경로 길이 제한 때문에 빌드 폴더는 짧게 둔다(`CARGO
 test `--features embedded`)를 `CARGO_TARGET_DIR=C:\t`, `LIBCLANG_PATH`(러너의 LLVM), `MUPDF_MSVC_PLATFORM_TOOLSET=v143`(러너는 Visual Studio 2026 이라
 mupdf-sys 가 v142 를 고른다), cargo 캐시로 돈다. `build-windows-vulkan` 작업(WP-104) — 러너에 Vulkan SDK 가 없어 llama.cpp 의 릴리스 워크플로처럼 LunarG 설치 프로그램을 무인으로 돌리고(`VULKAN_SDK`),
 `CMAKE_GENERATOR=Ninja`(러너 이미지의 Ninja)로 `cargo build -p refdesk --features embedded-vulkan` 만 한다(GPU 가 없어 테스트는 게이트의 `embedded` 로 충분).
-끝에 `dumpbin /dependents` 로 `vulkan-1.dll` 이 지연 로드인지 확인한다. 게이트와 따로 돌아 90분 제한을 나눠 쓰지 않는다. 릴리스 워크플로는 Windows 묶음(설치 프로그램 exe, zip)을 만들어 같은 릴리스에 붙인다.
-서드파티 고지는 대상마다 의존성이 달라(`windows-sys`, `dwrote` …) 두 대상의 합으로 만든다.
+끝에 `dumpbin /dependents` 로 `vulkan-1.dll` 이 지연 로드인지 확인한다. 게이트와 따로 돌아 90분 제한을 나눠 쓰지 않는다. 릴리스 워크플로는 Windows 묶음(설치 프로그램 exe, zip)을 만들어 같은 릴리스에 붙인다(§9.1).
+서드파티 고지는 대상마다 의존성이 달라(`windows-sys`, `dwrote` …) 대상마다 따로 만든다(§9.1).
 
 **로컬 가상 머신**: VirtualBox 의 `refdesk-win11`(Windows 11 Pro 25H2 한국어, CPU 8, 메모리 16GB, GPU 없음). 이 머신에서
 `127.0.0.1:2222` 의 SSH 로 들어간다. `scripts/win-vm.sh` 가 감싼다:
@@ -1176,3 +1176,61 @@ mupdf-sys 가 v142 를 고른다), cargo 캐시로 돈다. `build-windows-vulkan
 - `click`, `key` — 접근성(UI Automation, AccessKit 이 제공)으로 메뉴·단추를 누르고, VirtualBox 로 키를 보낸다
 
 가상 머신의 소프트웨어 렌더러에서는 속도를 판단하지 않는다. Vulkan GPU 경로는 실제 Windows PC 에서 확인한다(SPEC §10 R10).
+
+### 9.1 Windows 배포 (WP-105, PORT-2)
+
+GitHub Releases 에 Linux 묶음과 함께 `refdesk-<버전>-x86_64-windows-setup.exe`(Inno Setup 6)와
+`refdesk-<버전>-x86_64-windows.zip` 을 올린다. 둘 다 `scripts/package-windows.ps1` 이 만든다(Windows PowerShell 5.1, ASCII).
+
+**묶음 만들기**(`scripts/package-windows.ps1 [-Features embedded-vulkan] [-NoBuild]`):
+
+1. 도구를 찾고 없는 것을 모두 적어 멈춘다: cargo, vswhere 로 찾은 Visual Studio(C++ 도구), 그 안의 `dumpbin.exe`, 재배포 폴더
+   `VC\Redist\MSVC\<가장 새 버전>\x64\Microsoft.VC14x.CRT`, `LIBCLANG_PATH`(없으면 `C:\Program Files\LLVM\bin`), CMake·Ninja(없으면
+   Visual Studio 에 든 것), Vulkan 기능이면 `VULKAN_SDK`, Inno Setup 6 의 `ISCC.exe`(Program Files (x86)·Program Files·
+   `%LOCALAPPDATA%\Programs`·`PATH`), `SOURCE_DATE_EPOCH` 가 없으면 git. `MUPDF_MSVC_PLATFORM_TOOLSET` 은 없으면 `v143`,
+   `CMAKE_GENERATOR` 는 없으면 `Ninja`(다른 값이면 멈춘다).
+2. `cargo build --release --locked -p refdesk --features embedded-vulkan`.
+3. `dumpbin /dependents`: `vulkan-1.dll` 은 지연 로드 쪽에만 있어야 한다. 가져오는 DLL 마다 재배포 폴더에 있으면 묶음에 넣고
+   (그 DLL 이 가져오는 것도 같은 규칙으로), `api-ms-win-*`·System32 에 있는 것은 Windows 의 것, 그 밖은 멈춘다.
+   지금 들어가는 것: `msvcp140.dll`, `vcruntime140.dll`, `vcruntime140_1.dll`. 정적 런타임은 쓰지 않는다(mupdf-sys 의 MSBuild 가 `/MD`).
+4. 폴더 `refdesk-<버전>\`: `refdesk.exe`, 위 DLL, `install-model.ps1`, `LICENSE.txt`, `THIRD-PARTY-NOTICES.md`
+   (= 저장소의 `THIRD-PARTY-NOTICES-windows.md`), `README.txt`(`packaging/windows/README.txt`, 영어·한국어, `@VERSION@` 을 바꾼다).
+   글 파일은 git 이 어떻게 꺼냈든 CRLF·UTF-8(BOM 없음)로 쓴다. 모든 파일 시각은 `SOURCE_DATE_EPOCH`(기본: 마지막 커밋 시각).
+   묶은 `refdesk.exe --version` 이 `refdesk <버전>` 인지 본다.
+5. zip: .NET 의 `ZipArchive` 로 `refdesk-<버전>/` 폴더 항목과 파일을 이름 순(서수)으로, 시각은 `SOURCE_DATE_EPOCH`(UTC 로 적힌다).
+   같은 실행 파일이면 같은 바이트다(가상 머신에서 두 번 만들어 확인. 설치 프로그램도 같았다). .NET 버전이 다르면(PowerShell 7) deflate 결과가
+   다를 수 있어 워크플로도 Windows PowerShell 5.1 로 돌린다.
+6. `ISCC.exe /DAppVersion=… /DStageDir=… /DOutputDir=dist packaging\windows\refdesk.iss`.
+7. `dist\SHA256SUMS`: Linux 의 `sha256sum` 형식(소문자 16진, 공백 둘, LF).
+
+**설치 프로그램**(`packaging/windows/refdesk.iss`, UTF-8 BOM):
+
+| 항목 | 값 |
+|---|---|
+| 권한·위치 | `PrivilegesRequired=lowest`, `{autopf}\refdesk` = `%LOCALAPPDATA%\Programs\refdesk`. x64 만, Windows 10 이상 |
+| AppId | `{0D719C2E-3DD2-466F-B7FC-28C0AB055060}`(바꾸지 않는다). 제거 항목 `HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\{AppId}_is1` |
+| 언어 | 영어, 한국어(Inno 의 `Languages\Korean.isl`. 없으면 컴파일을 멈춘다). Windows 표시 언어로 고르고 처음에 묻는다 |
+| 시작 메뉴 | `refdesk\refdesk.lnk`(AppUserModelID `desafin.refdesk` = `app::platform::APP_USER_MODEL_ID`, 테스트가 비교), `refdesk\번역 모델 설치.lnk`·`Install the translation model.lnk`(`powershell -NoExit -NoLogo -NoProfile -ExecutionPolicy Bypass -File "{app}\install-model.ps1"`) |
+| 바탕 화면 | 선택 작업, 기본 꺼짐 |
+| ProgID | `HKCU\Software\Classes\refdesk.pdf`, `refdesk.markdown`: 이름(설치 언어의 "PDF 문서"/"Markdown 문서"), `DefaultIcon` `"…\refdesk.exe",0`, `shell\open\command` `"…\refdesk.exe" "%1"` |
+| 연결 프로그램 | `HKCU\Software\Classes\.pdf\OpenWithProgids` 에 `refdesk.pdf`, `.md`·`.markdown` 에 `refdesk.markdown`(빈 REG_SZ — Inno 의 `ValueType: none` 은 값을 만들지 않는다) |
+| Applications | `HKCU\Software\Classes\Applications\refdesk.exe`: `FriendlyAppName`, `DefaultIcon`, `shell\open\command`, `SupportedTypes`(.pdf .md .markdown) |
+| 기본 앱 설정 | `HKCU\Software\refdesk\Capabilities`(+`FileAssociations`)와 `HKCU\Software\RegisteredApplications\refdesk` — 설정 ▸ 앱 ▸ 기본 앱에 refdesk 가 나온다 |
+| App Paths | `HKCU\Software\Microsoft\Windows\CurrentVersion\App Paths\refdesk.exe`(Win+R, `start refdesk`) |
+| 기본 앱 | 바꾸지 않는다(`UserChoice` 를 쓰지 않는다). `ChangesAssociations=yes` 로 탐색기에 알린다 |
+| 실행 중인 refdesk | 설치·업데이트: `CloseApplications=force`(Restart Manager. winit 은 RM 의 종료 요청에 끝나지 않아 강제로 끝낸다. 세션은 바뀐 뒤 2초에 저장된다). 제거: Inno 제거 프로그램은 RM 이 없어 `[Code]` 의 `InitializeUninstall` 이 `{app}\refdesk.exe` 에서 뜬 프로세스만 PowerShell 로 끝낸다(무인이 아니면 먼저 묻고, 취소하면 제거하지 않는다) |
+| 제거 | 설치한 파일·바로 가기·위 레지스트리 항목(비게 된 `.pdf`·`.md`·`.markdown` 키 포함). 사용자 자료(`%APPDATA%\refdesk`, `%LOCALAPPDATA%\refdesk`, 모델)는 남긴다 |
+| 서명 | 하지 않는다(PORT-12). SmartScreen 안내는 README·사용 안내 |
+
+**고지**: `scripts/third-party-notices.sh` 가 `THIRD-PARTY-NOTICES.md`(Linux, `--features embedded`, 바뀌지 않음)와
+`THIRD-PARTY-NOTICES-windows.md`(`cargo tree --target x86_64-pc-windows-msvc --features embedded-vulkan`)를 만든다. Linux 에서 돌고
+`--check` 는 둘 다 본다(CI·릴리스의 Linux 작업). Windows 판의 차이: Rust 크레이트 목록, freetype-sys 없음(글꼴은 DirectWrite),
+MuPDF 의 Visual Studio 프로젝트가 함께 넣는 Tesseract·Leptonica(refdesk.exe 의 문자열로 확인. MuJS·Brotli·extract·zxing·zint 는 들어가지 않는다),
+llama.cpp/ggml 과 Vulkan 헤더, Microsoft Visual C++ 런타임의 재배포 문구.
+
+**릴리스 워크플로**(`.github/workflows/release.yml`): `build`(Linux, 그대로. 산출물 이름 `refdesk-<버전>-linux`),
+`check-windows`(ci.yml 의 게이트, 캐시 없음), `build-windows`(ci.yml 의 `build-windows-vulkan` 과 같은 Vulkan SDK·Ninja·libclang,
+`core.autocrlf false` 로 꺼내 Linux 와 같은 bash 스크립트로 버전·태그·CHANGELOG 확인, `scripts/package-windows.ps1` 을 Windows PowerShell 5.1 로,
+산출물 `refdesk-<버전>-windows`). `publish` 는 셋이 다 끝나야 돌고, 산출물마다 `sha256sum -c` 한 뒤 모든 파일을 모아 하나의 `SHA256SUMS` 를
+다시 만들어 올린다. `workflow_dispatch` 는 산출물만 남긴다. 러너의 도구는 runner-images 의 `Windows2025-VS2026-Readme.md`(20261207.335.1)를
+근거로 했다: Visual Studio 2026(v143 14.44 도구, `VC.Redist.14.Latest`), Inno Setup 6.7.1, LLVM 20.1.8, CMake 4.5, Ninja 1.13.2.

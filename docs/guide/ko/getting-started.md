@@ -4,8 +4,12 @@
 
 ## refdesk 받아 실행하기
 
-안내 전체에서 터미널을 쓰는 곳은 여기뿐이다. refdesk 는 glibc 2.39 이상의 64비트 Linux(Ubuntu 24.04
-이상)에서 돈다.
+refdesk 는 glibc 2.39 이상의 64비트 Linux(Ubuntu 24.04 이상)와 64비트 Windows 11, Windows 10 22H2 에서
+돈다. ARM 프로세서용은 없다.
+
+### Linux
+
+안내 전체에서 터미널을 쓰는 곳은 여기뿐이다.
 
 1. [Releases 쪽](https://github.com/desafin/refdesk/releases)에서
    `refdesk-<버전>-x86_64-linux.tar.gz` 를 받는다.
@@ -23,6 +27,31 @@
 
 Debian 이나 Ubuntu 에서는 같은 쪽의 `.deb` 꾸러미로 설치해도 된다:
 `sudo apt install ./refdesk_<버전>_amd64.deb`.
+
+### Windows
+
+1. [Releases 쪽](https://github.com/desafin/refdesk/releases)에서
+   `refdesk-<버전>-x86_64-windows-setup.exe`(설치 프로그램)나 `refdesk-<버전>-x86_64-windows.zip`(설치할 것
+   없이 아무 곳에나 풀고 그 폴더의 `refdesk.exe` 를 실행한다)을 받는다.
+2. 설치 프로그램을 실행한다. 관리자 권한을 묻지 않고 지금 사용자에게만 `%LOCALAPPDATA%\Programs\refdesk` 에
+   설치한다. 시작 메뉴의 **refdesk** 폴더에 **refdesk** 와 **번역 모델 설치** 를 넣고, 고르면 바탕 화면 바로
+   가기도 만든다.
+3. refdesk 에는 서명이 없어서 처음에 설치 프로그램이나 `refdesk.exe` 를 실행할 때 **Windows의 PC 보호**
+   (SmartScreen) 창이 뜰 수 있다. **추가 정보** 를 누르고 앱 이름이
+   `refdesk-<버전>-x86_64-windows-setup.exe` 나 `refdesk.exe` 인지 확인한 뒤 **실행** 을 누른다.
+
+설치 프로그램은 PDF·Markdown 파일의 **연결 프로그램** 목록에 refdesk 를 넣지만 기본 앱으로 정하지는 않는다.
+그 선택은 Windows 가 사용자에게 맡긴다. PDF 를 늘 refdesk 로 열려면:
+
+- **설정 ▸ 앱 ▸ 기본 앱** 에서 **refdesk** 를 찾아 `.pdf`(원하면 `.md`, `.markdown` 도)에 정하거나,
+- 탐색기에서 PDF 를 오른쪽 클릭 ▸ **연결 프로그램** ▸ **다른 앱 선택** 에서 **refdesk** 를 고르고
+  **항상** 을 누른다.
+
+zip 으로 받았으면 **다른 앱 선택** ▸ **PC에서 앱 선택** 으로 `refdesk.exe` 를 고른다.
+
+새 판으로 바꾸려면 새 판의 설치 프로그램을 실행한다(떠 있는 refdesk 는 먼저 닫힌다). 지우려면 **설정 ▸ 앱 ▸
+설치된 앱 ▸ refdesk ▸ 제거** 를 누른다(zip 은 폴더를 지운다). 설정·세션·모델은 남는다.
+[설정과 자료](settings.md#refdesk-가-자료를-두는-곳)를 본다.
 
 refdesk 가 이미 떠 있으면 파일 관리자에서 연 파일은 떠 있는 창에 탭으로 열린다.
 
@@ -55,6 +84,9 @@ refdesk 가 이미 떠 있으면 파일 관리자에서 연 파일은 떠 있는
    파일을 두 번 누르거나 탭 제목을 두 번 누르면 탭이 남는다.
 4. 파일을 오른쪽 클릭하면 **새 탭에서 열기(뒤에서)**, **옆 분할에서 열기**, **새 창에서 열기**,
    **경로 복사**, **파일 관리자에서 보기** 가 있다.
+
+Windows 에서는 탐색기에서 PDF·Markdown 파일이나 폴더를 refdesk 창으로 끌어 놓아도 된다(Linux 에서는 Wayland 가
+끌어 놓은 파일을 refdesk 에 넘기지 않는다).
 
 전에 열었던 것을 다시 열려면 **보기 ▸ 빠른 열기…**(`Ctrl+P`)를 누르고 이름 일부를 입력한다. 열린 탭,
 최근 문서, 열린 폴더의 파일이 목록에 나온다.

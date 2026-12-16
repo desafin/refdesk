@@ -4,8 +4,12 @@
 
 ## Download and start refdesk
 
-This is the only part of the guide that uses a terminal. refdesk runs on 64-bit Linux with glibc
-2.39 or newer (Ubuntu 24.04 or newer).
+refdesk runs on 64-bit Linux with glibc 2.39 or newer (Ubuntu 24.04 or newer) and on 64-bit
+Windows 11 and Windows 10 22H2. There is no build for ARM processors.
+
+### Linux
+
+This is the only part of the guide that uses a terminal.
 
 1. Open the [Releases page](https://github.com/desafin/refdesk/releases) and download
    `refdesk-<version>-x86_64-linux.tar.gz`.
@@ -24,6 +28,34 @@ This is the only part of the guide that uses a terminal. refdesk runs on 64-bit 
 
 On Debian or Ubuntu you can install the `.deb` package from the same page instead:
 `sudo apt install ./refdesk_<version>_amd64.deb`.
+
+### Windows
+
+1. Open the [Releases page](https://github.com/desafin/refdesk/releases) and download
+   `refdesk-<version>-x86_64-windows-setup.exe` (the installer) or
+   `refdesk-<version>-x86_64-windows.zip` (nothing to install: unpack it anywhere and run
+   `refdesk.exe` in the folder).
+2. Run the installer. It installs refdesk for your user only, in
+   `%LOCALAPPDATA%\Programs\refdesk`, without asking for administrator rights. It adds
+   **refdesk** and **Install the translation model** to the Start menu (in a **refdesk** folder),
+   and a desktop shortcut if you tick it.
+3. refdesk is not signed, so the first time Windows may show **Windows protected your PC**
+   (SmartScreen) for the installer or for `refdesk.exe`. Click **More info**, check that the app is
+   `refdesk-<version>-x86_64-windows-setup.exe` or `refdesk.exe`, then click **Run anyway**.
+
+The installer puts refdesk in the **Open with** list of PDF and Markdown files, but it does not make
+refdesk the default app; Windows leaves that choice to you. To open PDFs with refdesk by default:
+
+- **Settings ▸ Apps ▸ Default apps**, search for **refdesk**, and set it for `.pdf` (and `.md`,
+  `.markdown` if you like), or
+- right-click a PDF in Explorer ▸ **Open with** ▸ **Choose another app**, select **refdesk** and
+  click **Always**.
+
+With the zip, choose **Choose another app** ▸ **Choose an app on your PC** and pick `refdesk.exe`.
+
+To update, run the installer of the new version; a running refdesk is closed first. To uninstall,
+use **Settings ▸ Apps ▸ Installed apps ▸ refdesk ▸ Uninstall** (with the zip, delete the folder).
+Your settings, sessions and models stay; see [Settings and data](settings.md#where-refdesk-keeps-its-data).
 
 If refdesk is already running, a file opened from the file manager opens as a tab in the running
 window.
@@ -59,6 +91,9 @@ To work with a folder of documents:
    replaces it. Double-click a file, or double-click the tab title, to keep the tab.
 4. Right-click a file for more: **Open in Background Tab**, **Open in Split Beside**,
    **Open in New Window**, **Copy Path** and **Show in File Manager**.
+
+On Windows you can also drag PDF and Markdown files, or a folder, from Explorer onto a refdesk
+window. (On Linux, Wayland does not pass dragged files to refdesk.)
 
 To open something you had open before, choose **View ▸ Quick Open…** (`Ctrl+P`) and type part of
 its name. The list contains the open tabs, recent documents and the files of the open folder.

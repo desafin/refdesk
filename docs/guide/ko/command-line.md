@@ -29,3 +29,7 @@ refdesk 가 이미 실행 중이면 `refdesk 파일.pdf`(와 `--find`, `--diff`)
 넘긴다. 파일은 그 창에 탭으로 열리고 새 창은 뜨지 않는다.
 
 **편집 ▸ 위치 복사** 로 복사한 자리는 `경로#page=N` 꼴이라 명령줄에 그대로 넘길 수 있다.
+
+Windows 의 설치 프로그램은 `refdesk.exe` 를 `%LOCALAPPDATA%\Programs\refdesk` 에 두고 `PATH` 에는 넣지 않는다.
+전체 경로로 실행하거나 `start refdesk 파일.pdf` 를 쓴다. refdesk 는 창 프로그램이라 터미널이 끝나기를 기다리지
+않는다. PowerShell 에서는 `refdesk --help | Out-String` 처럼 하면 기다렸다가 다음 프롬프트 앞에 글을 보인다.
