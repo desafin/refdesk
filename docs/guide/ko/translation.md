@@ -93,7 +93,8 @@ api_key_env = "OPENAI_API_KEY"         # 선택: 환경 변수의 이름
 ### 내장 엔진
 
 refdesk 는 서버 없이 GGUF 모델 파일을 직접 돌릴 수도 있다. 릴리스에서 받은 실행 파일에는 이 엔진이 들어
-있다(프로세서에서 돈다). 직접 빌드할 때는 [소스에서 빌드](building.md#내장-번역-엔진)를 본다.
+있다. Linux 에서는 프로세서에서 돌고, Windows 에서는 그래픽 드라이버가 Vulkan 을 지원하면 그래픽 카드에서,
+아니면 프로세서에서 돈다. 직접 빌드할 때는 [소스에서 빌드](building.md#내장-번역-엔진)를 본다.
 
 ```toml
 [translate]
@@ -102,8 +103,12 @@ model = "translategemma-4b-it.Q4_K_M"   # ~/.local/share/refdesk/models/ 의 파
 gpu_layers = "all"                     # GPU 빌드에서만. 0 = 프로세서만
 ```
 
-모델 파일은 `~/.local/share/refdesk/models/` 에 두거나 `models_dir` 로 정한다. 번역 모드를 끄거나 한동안
-쓰지 않으면 모델을 내린다.
+모델 파일은 `~/.local/share/refdesk/models/`(Windows 는 `%LOCALAPPDATA%\refdesk\models\`)에 두거나
+`models_dir` 로 정한다. 번역 모드를 끄거나 한동안 쓰지 않으면 모델을 내린다.
+
+릴리스의 내장 엔진은 AVX2 를 지원하는 프로세서(대개 2013년 이후의 PC)가 있어야 한다. 그보다 오래된 프로세서나
+일부 Atom·Celeron 에서는 내장 엔진으로 번역을 시작할 때 refdesk 가 닫힐 수 있다. 그럴 때는 Ollama 나 다른
+서버를 쓴다.
 
 ### 로컬 대체 모델
 
@@ -112,6 +117,16 @@ gpu_layers = "all"                     # GPU 빌드에서만. 0 = 프로세서�
 설치하려면 먼저 Google 의 [Gemma 약관](https://ai.google.dev/gemma/terms)을 읽고 동의한 뒤, 압축을 푼
 릴리스 폴더에서 `./install-model.sh` 를, `.deb` 로 설치했으면 `refdesk-install-model` 을 실행한다. 약
 2.5GB 를 `~/.local/share/refdesk/models/` 로 받고 파일을 검사한다.
+
+Windows 에서는 시작 메뉴의 **refdesk ▸ 번역 모델 설치** 를 누른다. zip 으로 받았으면 refdesk 폴더에서
+이렇게 실행한다.
+
+```text
+powershell -ExecutionPolicy Bypass -File install-model.ps1
+```
+
+`AGREE` 를 입력하라고 묻고, 모델을 `%LOCALAPPDATA%\refdesk\models\` 로 받아 검사한다. 받다가 끊기면 다음에
+이어 받는다. 결과를 읽을 수 있게 창은 열린 채로 남는다.
 
 대체를 끄려면 `offline_fallback = false` 로 둔다.
 
@@ -130,7 +145,7 @@ gpu_layers = "all"                     # GPU 빌드에서만. 0 = 프로세서�
 | `word_with_sentence` | `true` | 단어 팝업이 단어가 든 문장도 번역 |
 | `passage_prompt` | 내장 | 글 번역 지시문. `{text}` 를 꼭 넣고 `{target}` 을 쓸 수 있다 |
 | `word_prompt` | 내장 | 단어 번역 지시문. `{word}` 를 꼭 넣고 `{sentence}`, `{target}` 을 쓸 수 있다 |
-| `models_dir` | `~/.local/share/refdesk/models` | GGUF 파일 폴더(내장 엔진) |
+| `models_dir` | `~/.local/share/refdesk/models`(Windows `%LOCALAPPDATA%\refdesk\models`) | GGUF 파일 폴더(내장 엔진) |
 | `gpu_layers` | `"all"` | GPU 에 올릴 층, 또는 `0`(내장 엔진) |
 | `threads` | `0` | 프로세서 스레드. `0` 은 코어의 절반, 최대 16(내장 엔진) |
 | `context_tokens` | `4096` | 문맥 크기(토큰, 내장 엔진) |

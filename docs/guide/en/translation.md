@@ -100,7 +100,8 @@ token and never stores the key itself. Set the variable in the environment refde
 ### The built-in engine
 
 refdesk can run a GGUF model file itself, without a server. The release downloads include this
-engine (it runs on the processor); when you build refdesk yourself, see
+engine. On Linux it runs on the processor; on Windows it uses the graphics card through Vulkan when
+the graphics driver provides it, and the processor otherwise. When you build refdesk yourself, see
 [Building from source](building.md#the-built-in-translation-engine).
 
 ```toml
@@ -110,8 +111,13 @@ model = "translategemma-4b-it.Q4_K_M"   # a file in ~/.local/share/refdesk/model
 gpu_layers = "all"                     # GPU builds only; 0 = processor only
 ```
 
-Put model files in `~/.local/share/refdesk/models/`, or set `models_dir`. The model is unloaded
-when translation mode is turned off or not used for a while.
+Put model files in `~/.local/share/refdesk/models/` (on Windows `%LOCALAPPDATA%\refdesk\models\`),
+or set `models_dir`. The model is unloaded when translation mode is turned off or not used for a
+while.
+
+The engine in the release downloads needs a processor with AVX2 (most PCs from 2013 on). On an
+older processor, and on some Atom and Celeron models, refdesk may close when it starts translating
+with the built-in engine; use Ollama or another server instead.
 
 ### The local fallback model
 
@@ -121,6 +127,17 @@ not included in the download. To install it, first read and accept Google's
 [Gemma Terms](https://ai.google.dev/gemma/terms), then run `./install-model.sh` in the unpacked
 release folder, or `refdesk-install-model` after installing the `.deb`. It downloads about 2.5 GB
 to `~/.local/share/refdesk/models/` and checks the file.
+
+On Windows choose **refdesk ▸ Install the translation model** in the Start menu, or, with the zip
+download, run this in the refdesk folder:
+
+```text
+powershell -ExecutionPolicy Bypass -File install-model.ps1
+```
+
+It asks you to type `AGREE`, downloads the model to `%LOCALAPPDATA%\refdesk\models\` and checks
+it; an interrupted download continues the next time. The window stays open so you can read the
+result.
 
 Set `offline_fallback = false` to turn the fallback off.
 
@@ -139,7 +156,7 @@ Set `offline_fallback = false` to turn the fallback off.
 | `word_with_sentence` | `true` | The word popup also translates the sentence around the word |
 | `passage_prompt` | built in | Your own instruction for passages; must contain `{text}`, may use `{target}` |
 | `word_prompt` | built in | Your own instruction for words; must contain `{word}`, may use `{sentence}` and `{target}` |
-| `models_dir` | `~/.local/share/refdesk/models` | Folder of the GGUF files (built-in engine) |
+| `models_dir` | `~/.local/share/refdesk/models` (Windows `%LOCALAPPDATA%\refdesk\models`) | Folder of the GGUF files (built-in engine) |
 | `gpu_layers` | `"all"` | Layers on the GPU, or `0` (built-in engine) |
 | `threads` | `0` | Processor threads; `0` picks half of the cores, at most 16 (built-in engine) |
 | `context_tokens` | `4096` | Context size in tokens (built-in engine) |

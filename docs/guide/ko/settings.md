@@ -11,8 +11,8 @@
 
 ## 설정 파일
 
-메뉴에 없는 기본값은 `~/.config/refdesk/config.toml`(또는 `$XDG_CONFIG_HOME/refdesk/config.toml`)에서
-정한다. refdesk 는 시작할 때 이 파일을 읽기만 하고 쓰지 않는다. 직접 만들기 전에는 파일이 없다. 잘못된 값은
+메뉴에 없는 기본값은 `~/.config/refdesk/config.toml`(또는 `$XDG_CONFIG_HOME/refdesk/config.toml`,
+Windows 는 `%APPDATA%\refdesk\config.toml`)에서 정한다. refdesk 는 시작할 때 이 파일을 읽기만 하고 쓰지 않는다. 직접 만들기 전에는 파일이 없다. 잘못된 값은
 무시하고 기본값을 쓰며, TOML 로 읽을 수 없는 파일은 `config.toml.bad` 로 이름을 바꾸고 기본값으로 뜬다.
 
 ```toml
@@ -38,18 +38,22 @@ always_save = false        # 캡처할 때마다 PNG 파일로도 저장
 
 ## refdesk 가 자료를 두는 곳
 
-| 무엇 | 어디 |
-|---|---|
-| 설정 | `~/.config/refdesk/config.toml` |
-| 창·탭·자리(`session.json`), 문서마다 읽던 자리(`documents.json`), 메뉴에서 고른 값(`prefs.json`), 검색 기록, 책갈피·마크·하이라이트(`annotations.json`), 번역 캐시(`translations.json`) | `~/.local/state/refdesk/` |
-| 내장 번역 엔진의 모델 파일 | `~/.local/share/refdesk/models/` |
-| 저장한 캡처 | `~/Pictures/refdesk/` |
-| 새 프로젝트 | `~/Documents/refdesk/<이름>/`(데스크톱의 문서 폴더) |
-| 프로젝트 자체의 자료: 이름(`refdesk-project.toml`), 백그라운드 번역과 휴지통(`.refdesk/`) | 프로젝트 폴더 안 |
+| 무엇 | Linux | Windows |
+|---|---|---|
+| 설정 | `~/.config/refdesk/config.toml` | `%APPDATA%\refdesk\config.toml` |
+| 창·탭·자리(`session.json`), 문서마다 읽던 자리(`documents.json`), 메뉴에서 고른 값(`prefs.json`), 검색 기록, 책갈피·마크·하이라이트(`annotations.json`), 번역 캐시(`translations.json`) | `~/.local/state/refdesk/` | `%LOCALAPPDATA%\refdesk\` |
+| 내장 번역 엔진의 모델 파일 | `~/.local/share/refdesk/models/` | `%LOCALAPPDATA%\refdesk\models\` |
+| 저장한 캡처 | `~/Pictures/refdesk/` | `사진\refdesk\` |
+| 새 프로젝트 | `~/Documents/refdesk/<이름>/`(데스크톱의 문서 폴더) | `문서\refdesk\<이름>\` |
+| 프로젝트 자체의 자료: 이름(`refdesk-project.toml`), 백그라운드 번역과 휴지통(`.refdesk/`) | 프로젝트 폴더 안 | 프로젝트 폴더 안 |
 
-`XDG_CONFIG_HOME`, `XDG_STATE_HOME`, `XDG_DATA_HOME` 이 설정되어 있으면 그 폴더를 따른다. 파일은 임시
+`%APPDATA%` 는 보통 `C:\Users\<사용자>\AppData\Roaming`, `%LOCALAPPDATA%` 는
+`C:\Users\<사용자>\AppData\Local` 이다. 탐색기 주소 표시줄에 그대로 입력하면 열린다.
+
+Linux 에서는 `XDG_CONFIG_HOME`, `XDG_STATE_HOME`, `XDG_DATA_HOME` 이 설정되어 있으면 그 폴더를 따른다
+(Windows 는 쓰지 않는다). 파일은 임시
 파일에 쓴 뒤 바꿔 넣으므로 도중에 죽어도 깨진 파일이 남지 않는다. 읽을 수 없는 자료 파일은 `.bad` 로 남기고
 빈 자료로 시작한다.
 
-처음부터 다시 시작하려면 refdesk 를 끝내고 `~/.local/state/refdesk/` 를 지운다. refdesk 를 지워도 이
-폴더들은 지워지지 않는다.
+처음부터 다시 시작하려면 refdesk 를 끝내고 `~/.local/state/refdesk/`(Windows 는 `%LOCALAPPDATA%\refdesk\`
+에서 `models` 를 뺀 파일)를 지운다. refdesk 를 지워도 이 폴더들은 지워지지 않는다. 필요 없으면 직접 지운다.
