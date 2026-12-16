@@ -1058,9 +1058,11 @@ fn on_windows_the_hidden_attribute_hides_files_and_folders() {
     );
     attrib("+h", &dir.path().join("secret.pdf"));
     attrib("+h", &dir.path().join("Hidden"));
+    // The system attribute alone hides nothing, as in File Explorer.
     attrib("+s", &dir.path().join("System"));
-    assert_eq!(listing(&run_scan(dir.path())), ["shown.pdf"]);
-    assert_eq!(listing(&run_scan_keeping_empty(dir.path())), ["shown.pdf"]);
+    let shown = ["System/", "System/inside.pdf", "shown.pdf"];
+    assert_eq!(listing(&run_scan(dir.path())), shown);
+    assert_eq!(listing(&run_scan_keeping_empty(dir.path())), shown);
 
     let watch = Watch::start(dir.path());
     touch(&dir.path().join("Hidden/new.pdf"));

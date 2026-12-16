@@ -55,7 +55,7 @@ pub struct WorkspaceEntry {
 /// expanded. Inside one folder the sub-folders come first, then the files, each by
 /// [`natural_cmp`] of the name. A folder with no document file anywhere below it is not in the list
 /// (unless the scan was asked to keep them, [`ScanOptions`]), and neither is anything hidden
-/// (a name that starts with `.`; on Windows also the hidden or system attribute,
+/// (a name that starts with `.`; on Windows also the hidden attribute,
 /// [`platform::is_hidden_entry`]). The root itself is not an entry.
 ///
 /// The lookups ([`children`], [`find`], ...) are built when the index is made. Do not change

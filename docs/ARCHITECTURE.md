@@ -757,7 +757,7 @@ pub fn same_file_name(a: &OsStr, b: &OsStr) -> bool;              // name_key �
 // 순수 함수(양쪽에서 테스트)
 pub fn plain_windows_path(text: &str) -> Option<String>;          // \\?\C:\… → C:\…, \\?\UNC\서버\… → \\서버\…, 못 바꾸면 None
 pub fn windows_path_key(text: &str) -> String;                    // Windows 의 path_key
-pub fn attributes_are_hidden(attributes: u32) -> bool;            // FILE_ATTRIBUTE_HIDDEN·SYSTEM
+pub fn attributes_are_hidden(attributes: u32) -> bool;            // FILE_ATTRIBUTE_HIDDEN (SYSTEM 만으로는 아님)
 // 크레이트 안(ipc.rs 가 쓴다, §4.11)
 pub(crate) struct IpcServer;   // bind(&Path) -> io::Result<IpcServer>, accept(&self) -> io::Result<IpcStream>
 pub(crate) struct IpcStream;   // set_timeout(&self, Duration), Read·Write for &IpcStream
@@ -783,7 +783,7 @@ pub(crate) fn ipc_remove_endpoint(endpoint: &Path);
 | `plain_path` | 그대로 | `plain_windows_path`, 못 바꾸면 그대로 |
 | `path_key` | 경로 그대로(대소문자 구별) | `windows_path_key`: `/` → `\`, `\\?\` 형태 → 보통 형태, 글자마다 대문자로(한 글자가 한 글자로 바뀔 때만, NTFS 처럼) |
 | `same_entry` | 장치 + inode(`symlink_metadata`) | 볼륨 일련번호 + 파일 인덱스(`GetFileInformationByHandle`, 접근 권한 없이 `FILE_FLAG_BACKUP_SEMANTICS \| FILE_FLAG_OPEN_REPARSE_POINT` 로 연다) |
-| `is_hidden*` | 이름이 `.` 으로 시작 | 그것에 더해 `FILE_ATTRIBUTE_HIDDEN` 또는 `FILE_ATTRIBUTE_SYSTEM` |
+| `is_hidden*` | 이름이 `.` 으로 시작 | 그것에 더해 `FILE_ATTRIBUTE_HIDDEN`. `SYSTEM` 만 있는 것은 탐색기처럼 보인다 |
 | `move_entry` | `rename`(지금처럼. 호출자가 먼저 있는지 본다) | `MoveFileExW`(덮어쓰기 없음 — 대상이 있으면 `AlreadyExists`, 대소문자만 다른 자기 자신은 된다). 공유 위반·접근 거부·잠금 위반이면 `replace_file` 처럼 50ms 간격 20번까지. 248자가 넘으면 `\\?\` 를 붙여 부른다 |
 | 이름 규칙(`NameRules::CURRENT`) | `Linux`: `/`·제어 문자만 안 된다(지금 그대로). `.`·`..` 도 안 된다 | `Windows`: `\ / : * ? " < > \|`·제어 문자, 끝의 점·공백, 장치 이름(`CON` `PRN` `AUX` `NUL` `CONIN$` `CONOUT$` `COM0`~`9` `LPT0`~`9` `COM¹²³` `LPT¹²³`, 확장자가 붙어도), 255 UTF-16 단위 초과. `sanitize` 는 `_` 로 바꾸고 끝의 점·공백을 떼고 장치 이름 뒤에 `_`(`CON` → `CON_`, `nul.txt` → `nul_.txt`). `name_key` 는 `:` 뒤(대체 데이터 스트림)와 끝의 점·공백을 떼고 대문자로 |
 | 글꼴 목록(`engine/backend.rs` 의 대체 글꼴, Markdown CSS) | Noto CJK, Nanum, D2Coding … | 같은 목록 끝에 `Malgun Gothic`(한글), `Consolas`(코드)를 덧붙였을 뿐 (WP-103: Yu Gothic, Segoe UI Symbol/Emoji …) |

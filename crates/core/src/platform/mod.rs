@@ -269,7 +269,8 @@ pub fn same_entry(a: &Path, b: &Path) -> io::Result<bool> {
 /// Whether the file or folder at `path`, with the metadata `meta`, is hidden.
 ///
 /// * Linux: its name starts with `.`.
-/// * Windows: that, or it has the hidden or the system attribute (PORT-8).
+/// * Windows: that, or it has the hidden attribute (PORT-8). The system attribute alone does
+///   not hide anything, as in File Explorer.
 pub fn is_hidden(path: &Path, meta: &Metadata) -> bool {
     is_hidden_name(path) || os::has_hidden_attribute(meta)
 }
@@ -294,12 +295,13 @@ fn is_hidden_name(path: &Path) -> bool {
         .is_some_and(|n| n.as_encoded_bytes().first() == Some(&b'.'))
 }
 
-/// Whether the attributes of a Windows file (`FILE_ATTRIBUTE_*`) make it hidden: the hidden or
-/// the system attribute. Pure, so that both systems test it.
+/// Whether the attributes of a Windows file (`FILE_ATTRIBUTE_*`) make it hidden: the hidden
+/// attribute, with or without the system one. File Explorer shows an entry that has only the
+/// system attribute, so refdesk does too. Pure, so that both systems test it.
 pub fn attributes_are_hidden(attributes: u32) -> bool {
-    /// `FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM`.
-    const HIDDEN_OR_SYSTEM: u32 = 0x2 | 0x4;
-    attributes & HIDDEN_OR_SYSTEM != 0
+    /// `FILE_ATTRIBUTE_HIDDEN`.
+    const HIDDEN: u32 = 0x2;
+    attributes & HIDDEN != 0
 }
 
 /// Renames or moves the file or folder `from` to `to`, which must not exist.
@@ -996,7 +998,7 @@ mod tests {
         assert!(!attributes_are_hidden(0));
         assert!(!attributes_are_hidden(0x10 | 0x20 | 0x1)); // directory, archive, read-only
         assert!(attributes_are_hidden(0x2));
-        assert!(attributes_are_hidden(0x4));
+        assert!(!attributes_are_hidden(0x4)); // system only: shown, as in File Explorer
         assert!(attributes_are_hidden(0x2 | 0x4 | 0x20));
     }
 
