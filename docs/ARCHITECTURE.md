@@ -64,7 +64,8 @@ Markdown(WP-98, §4.17): `mupdf` 에 기능 `html`, `svg` 를 더한다(MuPDF �
 Windows(§4.18, §9): `windows-sys` 0.61(Win32 API — 이름 있는 파이프, `ShellExecuteExW`, `AssocIsDangerous`, `GetSystemPowerStatus`,
 `AllowSetForegroundWindow`, AppUserModelID, 사용자 언어. `[target.'cfg(windows)'.dependencies]` 에 두고 기능은 쓰는 것만 켠다.
 WP-100 이 core 에 켠 것: `Win32_Foundation`, `Win32_Security`, `Win32_Security_Authorization`, `Win32_Storage_FileSystem`,
-`Win32_System_IO`, `Win32_System_Pipes`, `Win32_System_RemoteDesktop`, `Win32_System_Threading`, `Win32_UI_WindowsAndMessaging`), app 의 빌드 의존성 `winresource`(실행 파일에 아이콘과
+`Win32_System_IO`, `Win32_System_Pipes`, `Win32_System_RemoteDesktop`, `Win32_System_Threading`, `Win32_UI_WindowsAndMessaging`;
+WP-104 가 더한 것: `Win32_System_LibraryLoader`(`vulkan-1.dll` 을 System32 에서 올린다)), app 의 빌드 의존성 `winresource`(실행 파일에 아이콘과
 매니페스트를 넣는다), `jiff` 에 `tzdb-bundle-platform`(Windows 에는 시스템 tzdb 가 없다). Linux 전용 기능은 대상별로 가른다:
 `rfd` 의 `xdg-portal`·`wayland`, `arboard` 의 `wayland-data-control`, `font-kit` 의 `source-fontconfig-dlopen`
 (`[target.'cfg(target_os = "linux")'.dependencies]`).
@@ -627,6 +628,13 @@ impl TranslationCache { pub fn get(&mut self, identity: &str, req: &TranslateReq
 - 트레이트에 `fn release(&self)`(기본은 아무것도 안 함): 앱이 번역 모드를 끌 때와 모델을 바꿀 때 부른다. 내장 백엔드는 모델을 버려 GPU 메모리를 돌려준다. 쓰지 않고 `keep_alive_minutes` 가 지나도 버린다. 오류 변형 `NotBuilt`(기능 없이 빌드됨)와 `Engine(String)`(모델을 읽지 못함)이 있다.
 - 내장 백엔드의 드롭은 엔진 스레드가 모델을 놓을 때까지 최대 3초 기다린다(기다리지 않으면 프로세스가 끝나며 GPU 드라이버를 내리는 동안 스레드가 버퍼를 풀다 죽는다). 그래서 앱은 바꾼 백엔드를 UI 스레드 밖에서 드롭한다.
 - 실측(2026-11-26, RTX 4070 Laptop 8GB, `translategemma:4b`, 100% GPU): 모델 올리기 17초, 단어 0.05 ~ 0.1초, 한 줄 0.35 ~ 0.6초, 85 토큰/초.
+- **Windows**(WP-104, PORT-1): 모델 폴더는 `%LOCALAPPDATA%\refdesk\models`(PORT-3). 모델 이름에 `:` 가 있으면(기본값 `translategemma:4b` 는 Ollama 이름) 폴더에 잇지 않는다 — NTFS 에서 `a:b` 는 파일 `a` 의 스트림 `b` 다. 그래서 바로 "폴더의 첫 `.gguf`"로 간다(Linux 는 그대로 정확한 이름 → `.gguf` 붙인 이름 → 첫 `.gguf`). 판단은 `platform::model_name_fits_file_names`(순수, 양쪽 규칙을 테스트).
+  - `embedded-vulkan` 의 refdesk.exe 는 `vulkan-1.dll` 을 **지연 로드**한다(`crates/app/build.rs` 의 `/DELAYLOAD:vulkan-1.dll` + `delayimp.lib`). llama.cpp 의 Vulkan 백엔드가 Vulkan 함수 몇 개를 직접 불러 보통 링크하면 가져오기 표에 `vulkan-1.dll` 이 들어가고, Vulkan 드라이버가 없는 PC 에서는 프로그램이 아예 시작하지 않는다. 엔진이 llama.cpp 를 처음 부르기 전에 `platform::prepare_gpu_library()` 가 `vulkan-1.dll` 을 System32 에서 올린다. 없으면 C 런타임 환경에 `GGML_DISABLE_VULKAN=1` 을 넣어(`_putenv_s` — ggml 은 `getenv` 로 읽고, `SetEnvironmentVariableW` 는 C 런타임의 사본을 바꾸지 않는다) ggml 이 Vulkan 을 건드리지 않게 한다. 실패한 지연 로드는 C++ 예외가 아니라 구조적 예외라 프로세스가 끝나기 때문이다. DLL 은 있지만 GPU·드라이버가 없으면 ggml 이 Vulkan 초기화 오류를 스스로 잡고 CPU 로 돈다.
+  - 그 밖의 방법을 고르지 않은 까닭: ggml 의 동적 백엔드(`GGML_BACKEND_DL`, llama-cpp-2 의 `dynamic-backends`)는 llama.dll·ggml*.dll 과 백엔드 DLL 여럿을 함께 배포하고 불러올 폴더를 관리해야 한다. Vulkan 없는 기본 배포 + 별도 Vulkan 배포는 사용자가 골라야 한다. 지연 로드는 실행 파일 하나로 둘 다 된다.
+  - 빌드: Vulkan SDK(`VULKAN_SDK`, `glslc`; SPIRV-Headers 는 SDK 의 `Lib\cmake` 에 있어 따로 필요 없다)와 **`CMAKE_GENERATOR=Ninja`**(Visual Studio 빌드 도구의 `Common7\IDE\CommonExtensions\Microsoft\CMake\Ninja` 를 `PATH` 에). Visual Studio 생성기로는 llama.cpp 의 `vulkan-shaders-gen` 하위 빌드(ExternalProject)의 configure·build·install 단계가 MSBuild 에서 동시에 돌아 실패한다(CMake 4.4, MSBuild 17.14 에서 두 번 재현).
+  - 배포(WP-105): Windows zip·설치 프로그램은 `embedded-vulkan` 으로 만든다(GPU 가 있으면 Vulkan, 없으면 CPU — 실행 파일 하나). 실행 파일은 MSVC 런타임을 동적으로 쓴다(`MSVCP140.dll`, `VCRUNTIME140.dll`, `VCRUNTIME140_1.dll` 를 가져온다 — llama.cpp 가 C++). 정적 런타임은 `mupdf-sys` 의 vcxproj 가 `/MD` 로 고정되어 있어 쓰지 않는다. 그래서 이 세 DLL 을 `refdesk.exe` 옆에 둔다(Visual Studio 의 `VC\Redist\MSVC\<버전>\x64\Microsoft.VC143.CRT`, 재배포 허용 파일). `api-ms-win-crt-*`(UCRT)는 Windows 10 부터 운영체제에 있다. `vulkan-1.dll` 은 넣지 않는다(GPU 드라이버가 설치한다).
+  - 기본 모델은 `scripts/install-model.ps1`(`install-model.sh` 와 같은 주소·revision·sha256, 약관 동의, `curl.exe --continue-at -` 로 이어받기, 확인 뒤 이름 바꾸기). 실행 정책 때문에 `powershell -ExecutionPolicy Bypass -File install-model.ps1` 로 돌린다. 모델이 없을 때의 안내 문구는 `platform::model_installer()` 로 운영체제에 맞는 설치 방법을 말한다.
+  - 실측(2026-12-15, 가상 머신 `refdesk-win11`: CPU 8개 중 4스레드, GPU 없음, 디버그 빌드 — llama.cpp 는 `/O2`): `refdesk --translate` 로 두 문장(`translategemma-4b-it.Q4_K_M.gguf`): 파일이 캐시에 없을 때 올리기 12초·전체 27초, 있을 때 올리기 2초·전체 7초(`embedded`)와 9초(`embedded-vulkan`, Vulkan 없이 CPU). Vulkan 의 실제 속도는 실제 PC 에서 본다.
 - 테스트는 실제 Ollama 를 쓰지 않는다. 테스트가 직접 띄운 가짜 서버(`127.0.0.1:0`)에만 붙는다.
 
 ### 4.15 project — 프로젝트 (WP-90, PROJ-1 ~ 5)
@@ -733,6 +741,12 @@ pub fn ui_language() -> Option<String>;
 pub fn power_supply_on_battery(dir: &Path) -> bool;               // /sys/class/power_supply 형식의 폴더
 pub fn is_unc_or_device_path(name: &str) -> bool;                 // \\서버\…, //서버/…, \\?\UNC\…, \\.\… (\\?\C:\… 는 아님)
 pub fn is_document_name(path: &Path) -> bool;                     // .pdf, .md, .markdown
+// 내장 번역 엔진 (WP-104)
+pub fn model_name_is_a_file_name(model: &str) -> bool;            // model_name_fits_file_names(model, 이 운영체제)
+pub fn model_name_fits_file_names(model: &str, windows: bool) -> bool;   // 순수. Windows 규칙: `:` `* ? " < > |`·제어 문자 없음
+pub enum ModelInstaller { Shell, PowerShell }
+pub fn model_installer() -> ModelInstaller;                       // 모델이 없을 때의 안내 문구를 고른다
+pub fn prepare_gpu_library() -> Option<&'static str>;             // llama.cpp 를 처음 부르기 전에. Some 은 로그에 남길 말
 // 크레이트 안(ipc.rs 가 쓴다, §4.11)
 pub(crate) struct IpcServer;   // bind(&Path) -> io::Result<IpcServer>, accept(&self) -> io::Result<IpcStream>
 pub(crate) struct IpcStream;   // set_timeout(&self, Duration), Read·Write for &IpcStream
@@ -754,6 +768,9 @@ pub(crate) fn ipc_remove_endpoint(endpoint: &Path);
 | `is_remote` | `false` | `is_unc_or_device_path` (WP-102: 예약 장치 이름, `file://서버/`) |
 | `on_battery` | `power_supply_on_battery("/sys/class/power_supply")` | `None` — 모름, 전원으로 친다 (WP-103: `GetSystemPowerStatus`) |
 | `ui_language` | `LANG` | `None` — 영어 (WP-103: 사용자 표시 언어) |
+| `model_name_is_a_file_name` (WP-104) | 늘 `true` (정확한 이름 → `.gguf` 붙인 이름 → 첫 `.gguf`, 그대로) | `:` 나 Windows 이름에 없는 글자가 있으면 `false` — 폴더에 잇지 않고 첫 `.gguf` 로 (`translategemma:4b` 가 NTFS 스트림을 가리키지 않게) |
+| `model_installer` (WP-104) | `Shell`: `refdesk-install-model`(.deb), `./install-model.sh`(tar) | `PowerShell`: refdesk 폴더의 `install-model.ps1` |
+| `prepare_gpu_library` (WP-104) | 아무것도 안 함(`None`) | `embedded-vulkan` 이면 `vulkan-1.dll` 을 System32 에서 올린다. 없으면 `_putenv_s("GGML_DISABLE_VULKAN", "1")` 하고 CPU 로 돈다는 말을 돌려준다. 엔진 스레드에서 llama.cpp 를 처음 부르기 직전에 한 번(`OnceLock`) 부른다. refdesk.exe 는 `vulkan-1.dll` 을 지연 로드한다(`crates/app/build.rs`) |
 | 글꼴 목록(`engine/backend.rs` 의 대체 글꼴, Markdown CSS) | Noto CJK, Nanum, D2Coding … | 같은 목록 끝에 `Malgun Gothic`(한글), `Consolas`(코드)를 덧붙였을 뿐 (WP-103: Yu Gothic, Segoe UI Symbol/Emoji …) |
 
 아직 없는 것(그 WP 가 더한다): `canonical`, `path_key`, `is_hidden`, `check_file_name`·`sanitize_file_name`, `same_entry` (WP-101, PORT-5·8).
@@ -1063,7 +1080,9 @@ MSBuild 의 경로 길이 제한 때문에 빌드 폴더는 짧게 둔다(`CARGO
 
 **CI**(`.github/workflows/ci.yml`): `windows-latest` 작업(WP-100) — Linux 와 같은 게이트(fmt, clippy `--features embedded -D warnings`,
 test `--features embedded`)를 `CARGO_TARGET_DIR=C:\t`, `LIBCLANG_PATH`(러너의 LLVM), `MUPDF_MSVC_PLATFORM_TOOLSET=v143`(러너는 Visual Studio 2026 이라
-mupdf-sys 가 v142 를 고른다), cargo 캐시로 돈다. `embedded-vulkan` 빌드는 WP-104(러너에 Vulkan SDK 가 없다). 릴리스 워크플로는 Windows 묶음(설치 프로그램 exe, zip)을 만들어 같은 릴리스에 붙인다.
+mupdf-sys 가 v142 를 고른다), cargo 캐시로 돈다. `build-windows-vulkan` 작업(WP-104) — 러너에 Vulkan SDK 가 없어 llama.cpp 의 릴리스 워크플로처럼 LunarG 설치 프로그램을 무인으로 돌리고(`VULKAN_SDK`),
+`CMAKE_GENERATOR=Ninja`(러너 이미지의 Ninja)로 `cargo build -p refdesk --features embedded-vulkan` 만 한다(GPU 가 없어 테스트는 게이트의 `embedded` 로 충분).
+끝에 `dumpbin /dependents` 로 `vulkan-1.dll` 이 지연 로드인지 확인한다. 게이트와 따로 돌아 90분 제한을 나눠 쓰지 않는다. 릴리스 워크플로는 Windows 묶음(설치 프로그램 exe, zip)을 만들어 같은 릴리스에 붙인다.
 서드파티 고지는 대상마다 의존성이 달라(`windows-sys`, `dwrote` …) 두 대상의 합으로 만든다.
 
 **로컬 가상 머신**: VirtualBox 의 `refdesk-win11`(Windows 11 Pro 25H2 한국어, CPU 8, 메모리 16GB, GPU 없음). 이 머신에서
