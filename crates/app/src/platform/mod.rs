@@ -254,8 +254,13 @@ mod tests {
         if FontOs::CURRENT == FontOs::Linux {
             assert_eq!(name("⏷"), None);
         } else {
-            assert_eq!(name("⏷").as_deref(), Some("refdesk:Segoe UI Symbol:0"));
-            assert_eq!(name("＋").as_deref(), Some("refdesk:Malgun Gothic:0"));
+            // The family's name as DirectWrite gives it, which may be localized (맑은 고딕).
+            let named = |family| {
+                let font = fonts::named_font(family, false, false).expect(family);
+                Some(format!("refdesk:{}:{}", font.name, font.index))
+            };
+            assert_eq!(name("⏷"), named("Segoe UI Symbol"));
+            assert_eq!(name("＋"), named("Malgun Gothic"));
         }
     }
 

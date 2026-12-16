@@ -502,8 +502,8 @@ mod sys {
             return Some(Arc::clone(data));
         }
         let data: Arc<[u8]> = Arc::from(std::fs::read(&path).ok()?);
-        lock().insert(path, Arc::clone(&data));
-        Some(data)
+        // Another thread may have read the file meanwhile: share the bytes that went in first.
+        Some(Arc::clone(lock().entry(path).or_insert(data)))
     }
 
     /// The file of a DirectWrite font.
@@ -646,10 +646,15 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn windows_has_a_font_for_the_symbols_of_the_interface() {
-        let name = |c| ui_fallback_font(c).map(|f| f.name);
-        assert_eq!(name('⏷').as_deref(), Some("Segoe UI Symbol"));
+        // The same file as the family's own lookup gives (its name may be localized: 맑은 고딕).
+        let from = |c, family| {
+            let found = ui_fallback_font(c).expect("a font");
+            let named = named_font(family, false, false).expect(family);
+            Arc::ptr_eq(&found.data, &named.data) && found.index == named.index
+        };
+        assert!(from('⏷', "Segoe UI Symbol"));
         for c in ['＋', '－', '～'] {
-            assert_eq!(name(c).as_deref(), Some("Malgun Gothic"), "{c}");
+            assert!(from(c, "Malgun Gothic"), "{c}");
         }
         // A character neither has: nothing, and no panic from DirectWrite.
         assert!(ui_fallback_font('\u{10FFFD}').is_none());
