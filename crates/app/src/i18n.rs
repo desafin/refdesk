@@ -718,8 +718,18 @@ pub const TABLE: &[Row] = &[
     ),
     (
         "translate.err.fallback",
-        "번역 서버에 연결할 수 없어 로컬 모델로 전환하려 했지만 실패했습니다.\n서버: {server}\n로컬 모델: {local}\n기본 모델은 .deb 설치 후 refdesk-install-model, tar 압축 해제 후 ./install-model.sh 로 설치할 수 있습니다. 내장 엔진도 빌드에 포함되어야 합니다.",
-        "The translation server is unavailable and the local fallback failed.\nServer: {server}\nLocal model: {local}\nInstall the default model with refdesk-install-model (.deb) or ./install-model.sh (release tarball); the executable must also include the embedded engine.",
+        "번역 서버에 연결할 수 없어 로컬 모델로 전환하려 했지만 실패했습니다.\n서버: {server}\n로컬 모델: {local}\n{install}",
+        "The translation server is unavailable and the local fallback failed.\nServer: {server}\nLocal model: {local}\n{install}",
+    ),
+    (
+        "translate.install_model.shell",
+        "기본 모델은 .deb 설치 후 refdesk-install-model, tar 압축 해제 후 ./install-model.sh 로 설치할 수 있습니다. 내장 엔진도 빌드에 포함되어야 합니다.",
+        "Install the default model with refdesk-install-model (.deb) or ./install-model.sh (release tarball); the executable must also include the embedded engine.",
+    ),
+    (
+        "translate.install_model.powershell",
+        "기본 모델은 refdesk 폴더의 install-model.ps1 로 설치할 수 있습니다(PowerShell 에서: powershell -ExecutionPolicy Bypass -File install-model.ps1). 내장 엔진도 빌드에 포함되어야 합니다.",
+        "Install the default model with install-model.ps1 in the refdesk folder (in PowerShell: powershell -ExecutionPolicy Bypass -File install-model.ps1); the executable must also include the embedded engine.",
     ),
     (
         "translate.err.http",
