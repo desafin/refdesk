@@ -144,7 +144,6 @@ mod tests {
             ("file:%5C%5Cserver%5Cshare%5Cx.pdf", r"\\server\share\x.pdf"),
             (r"\\server\share\x.pdf", r"\\server\share\x.pdf"),
             ("//server/share/x.pdf", r"\\server\share\x.pdf"),
-            ("file://d.pdf", r"\\d.pdf"),
         ] {
             let path = windows_path(uri);
             assert_eq!(path, unc, "{uri}");
@@ -153,6 +152,12 @@ mod tests {
                 "{uri}"
             );
         }
+        // A name alone is MuPDF's relative URI action: a file next to the document.
+        assert_eq!(windows_path("file://d.pdf#page=1"), "d.pdf");
+        assert!(!crate::platform::is_remote_name(
+            "d.pdf",
+            PathStyle::Windows
+        ));
         // On Linux a host-like first part stays a relative folder (MuPDF's relative URI
         // action, below) and nothing is remote.
         assert_eq!(

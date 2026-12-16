@@ -2719,14 +2719,13 @@ mod tests {
         let dir = TempDir::new("paste-uri");
         write(&dir.join("a b.pdf"), b"a");
         let a = dir.join("a b.pdf");
-        // `file:///C:/…/a%20b.pdf` on Windows, `file:///tmp/…/a%20b.pdf` on Linux.
-        let slashed = a
-            .display()
-            .to_string()
-            .replace('\\', "/")
-            .replace(' ', "%20");
+        // `file:///C:/…/a%20b.pdf` on Windows, `file:///tmp/…/a%20b.pdf` on Linux. The
+        // temporary folder may come in the long form `\\?\C:\…`, which a URI does not have.
+        let long = a.display().to_string();
+        let plain = long.strip_prefix(r"\\?\").unwrap_or(&long);
+        let slashed = plain.replace('\\', "/").replace(' ', "%20");
         let uri = format!("file:///{}", slashed.trim_start_matches('/'));
-        assert_eq!(paths_from_text(&uri), vec![a.clone()]);
+        assert_eq!(paths_from_text(&uri), vec![PathBuf::from(plain)]);
         for remote in [
             r"\\server\share\a.pdf",
             "//server/share/a.pdf",

@@ -694,7 +694,8 @@ impl TranslationCache { pub fn get(&mut self, identity: &str, req: &TranslateReq
     Windows 에서는 `C:\…`·`C:/…`·`file:///C:/…`·`file://localhost/C:/…`·PDF 식 `file:///C/…` 가 절대 경로이고(Linux 에서 `C:` 는 여전히 스킴),
     `file://서버/공유/…` 는 `\\서버\공유\…` 가 된다. 원격(`platform::is_remote`)인 그림은 읽지 않고 `[대체 글]`로 보이며, 원격인 링크는
     문서라도 열지 않고 "다른 컴퓨터에 있는 파일이라 열지 않았습니다" 안내를 띄운다(PORT-7). Linux 에서 `file://a/b` 는 전처럼 상대 경로 `a/b` 다
-    (MuPDF 가 상대 URI 동작을 그렇게 쓴다). Windows 에서는 이것도 원격으로 친다.
+    (MuPDF 가 상대 URI 동작 `a/b` 를 그렇게 쓴다). Windows 에서는 `file://이름` 처럼 뒤에 경로가 없으면 문서 폴더의 파일 `이름`
+    (같은 폴더의 다른 문서로 가는 상대 링크), `file://a/b` 처럼 뒤에 경로가 있으면 원격으로 친다(서버와 구별할 수 없다).
   - `page=` 같은 PDF 여는 인자가 아닌 조각만 `fragment` 가 된다. `.pdf`·`.md`·`.markdown` 이 아닌 로컬 파일은 기본 프로그램
     (`xdg-open`)으로 연다. 실행 권한이 있는 파일, `.desktop`, 없는 파일은 열지 않는다(문서가 프로그램을 실행시킬 수 없게).
     Windows 에서는 실행 권한 대신 형식으로 판단한다(`platform::is_dangerous_to_open`, §4.18).

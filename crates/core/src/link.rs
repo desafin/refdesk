@@ -103,7 +103,9 @@ fn continues(prev: &Rect, next: &Rect) -> bool {
 /// * `file:///C:/a/b.pdf`, `file://localhost/c|/a`, `file://C:/a`, `C:/a` and `C:\a` are
 ///   `C:\a…`; the PDF form `file:///C/a` (PDF 32000-1 §7.11.2) is `C:\a` too;
 /// * `file://server/share/x` is the UNC path `\\server\share\x`, which
-///   [`crate::platform::is_remote_name`] refuses (so is a written `\\server\share\x`);
+///   [`crate::platform::is_remote_name`] refuses (so is a written `\\server\share\x`). A name
+///   with nothing after it, `file://other.pdf`, is the relative `other.pdf`: MuPDF writes a
+///   relative URI action that way, and a file next to the document is never on a server;
 /// * every `/` becomes `\`.
 pub fn file_path_of(address: &str, style: PathStyle) -> Option<Vec<u8>> {
     let windows = style == PathStyle::Windows;
@@ -169,6 +171,10 @@ fn windows_file_uri_path(rest: &str) -> Cow<'_, str> {
         Cow::Borrowed(after)
     } else if host.eq_ignore_ascii_case("localhost") {
         Cow::Borrowed(tail)
+    } else if tail.is_empty() {
+        // `file://other.pdf`: MuPDF's form of the relative URI action `other.pdf`. A name
+        // alone stays a file in the document's folder, so it never reaches a server.
+        Cow::Borrowed(host)
     } else {
         // Windows reads `file://server/share` as `\\server\share`.
         Cow::Owned(format!("//{after}"))
