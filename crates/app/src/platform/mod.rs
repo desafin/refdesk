@@ -202,6 +202,28 @@ mod tests {
     }
 
     #[test]
+    fn the_installer_gives_its_shortcuts_the_app_user_model_id() {
+        // The Start menu shortcut and the running windows must carry the same ID, or Windows
+        // shows them as two taskbar buttons (WP-105).
+        let script = include_str!("../../../../packaging/windows/refdesk.iss");
+        let define = format!("#define AppUserModelID \"{APP_USER_MODEL_ID}\"");
+        assert!(script.lines().any(|line| line == define), "{define}");
+        let shortcuts: Vec<&str> = script
+            .lines()
+            .filter(|line| {
+                line.starts_with("Name:") && line.contains(r#"; Filename: "{app}\{#AppExe}""#)
+            })
+            .collect();
+        assert_eq!(shortcuts.len(), 2, "Start menu and desktop: {shortcuts:?}");
+        for line in shortcuts {
+            assert!(
+                line.contains(r#"AppUserModelID: "{#AppUserModelID}""#),
+                "{line}"
+            );
+        }
+    }
+
+    #[test]
     fn shell_targets_with_a_nul_are_refused() {
         assert_eq!(
             shell_target("https://example.org/a b"),
