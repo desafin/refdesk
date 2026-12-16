@@ -6,13 +6,16 @@ All notable changes to refdesk are listed here. The format follows
 
 ## [Unreleased]
 
-## [0.5.0] - 2026-12-16
+## [0.5.1] - 2026-12-17
+
+The first release for Windows. 0.5.0 was tagged but never published because a test failed on
+the build machine, so its changes, listed below, are released here. Nothing else changed.
 
 ### Windows
 
 - refdesk now runs on Windows 11 and Windows 10 22H2 (x64). Download
-  `refdesk-0.5.0-x86_64-windows-setup.exe` (installs for your user only, without administrator
-  rights) or the portable `refdesk-0.5.0-x86_64-windows.zip` (unpack it and run `refdesk.exe`).
+  `refdesk-0.5.1-x86_64-windows-setup.exe` (installs for your user only, without administrator
+  rights) or the portable `refdesk-0.5.1-x86_64-windows.zip` (unpack it and run `refdesk.exe`).
 - Every feature works as on Linux, including the built-in translation engine, which uses the
   graphics card through Vulkan when its driver provides it and the processor otherwise. Download
   its model with **Install the translation model** in the Start menu, or run `install-model.ps1`
@@ -52,6 +55,10 @@ All notable changes to refdesk are listed here. The format follows
 - Each download lists the third-party software it contains in `THIRD-PARTY-NOTICES.md`. The
   Windows list differs (Windows libraries, the Microsoft Visual C++ runtime next to `refdesk.exe`);
   in the repository it is `THIRD-PARTY-NOTICES-windows.md`.
+
+## [0.5.0] - 2026-12-16
+
+Tagged but not published. Its changes were first released in 0.5.1.
 
 ## [0.4.1] - 2026-12-15
 
@@ -237,3 +244,4 @@ once, for Linux x86_64 (GNOME on Wayland; built on Ubuntu 24.04).
 [0.4.0]: https://github.com/desafin/refdesk/releases/tag/v0.4.0
 [0.4.1]: https://github.com/desafin/refdesk/releases/tag/v0.4.1
 [0.5.0]: https://github.com/desafin/refdesk/releases/tag/v0.5.0
+[0.5.1]: https://github.com/desafin/refdesk/releases/tag/v0.5.1
