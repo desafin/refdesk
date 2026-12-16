@@ -1169,11 +1169,19 @@ mupdf-sys 가 v142 를 고른다), cargo 캐시로 돈다. `build-windows-vulkan
 **로컬 가상 머신**: VirtualBox 의 `refdesk-win11`(Windows 11 Pro 25H2 한국어, CPU 8, 메모리 16GB, GPU 없음). 이 머신에서
 `127.0.0.1:2222` 의 SSH 로 들어간다. `scripts/win-vm.sh` 가 감싼다:
 
-- `sync` — 지금 작업 트리(git 이 아는 파일 + 바뀐 것)를 가상 머신의 `C:\src\refdesk` 로 보낸다
-- `check` — 가상 머신에서 `scripts/check.ps1`(fmt, clippy, 전체 테스트)
-- `run -- <인자>` — 로그인된 데스크톱 세션에서 앱을 띄운다(SSH 세션의 프로세스는 화면에 보이지 않으므로 예약 작업으로 띄운다)
+- `sync` — 지금 작업 트리(git 이 아는 파일 + 바뀐 것)를 가상 머신의 `C:\src\refdesk` 로 보낸다. 빌드 폴더 `C:\t` 를 여러 worktree 가
+  같이 쓰므로 파일 시각은 보낸 시각이다(`tar -m`). 원래 시각이면 cargo 가 다른 worktree 의 빌드를 그대로 쓴다
+- `check` — `sync` 뒤 가상 머신에서 게이트(fmt, clippy, 전체 테스트, `--features embedded`)
+- `build [cargo 인자]` — `sync` 뒤 `cargo build -p refdesk`
+- `run <인자>` — 로그인된 데스크톱 세션에서 `C:\t\debug\refdesk.exe` 를 새 자료 폴더로 띄운다(SSH 세션의 프로세스는 화면에
+  보이지 않으므로 예약 작업으로 띄운다). `stop` 은 끝낸다
 - `shot <파일.png>` — 호스트에서 `VBoxManage controlvm … screenshotpng` 로 가상 머신 화면 전체를 찍는다(대화상자·메뉴 포함)
-- `click`, `key` — 접근성(UI Automation, AccessKit 이 제공)으로 메뉴·단추를 누르고, VirtualBox 로 키를 보낸다
+- `type <글>`, `key <조합>…` — VirtualBox 로 글자·키를 보낸다
+- `desktop '<PowerShell>'` — 데스크톱 세션에서 PowerShell 을 돌려 결과를 받는다(UI Automation 으로 메뉴·단추 누르기, 설치 확인)
+- `ssh ['<PowerShell>']` — SSH 의 PowerShell. 이 세션은 관리자 권한으로 높여진 토큰이라 설치·제거 확인은 `desktop` 으로 한다
+- `hold <명령>…` — 가상 머신 잠금을 쥔 채 명령을 돌린다. 잠금은 `win-vm.sh` 호출 하나 동안만 가고 `ssh` 는 잠그지 않으므로,
+  `sync` 뒤 `ssh` 로 빌드하는 것처럼 여러 단계를 이을 때는 `hold` 안에서 한다(그 안의 `win-vm.sh` 는 잠금을 다시 잡지 않는다).
+  다른 사용자의 `sync` 는 `C:\src\refdesk` 를 지우고 다시 만든다
 
 가상 머신의 소프트웨어 렌더러에서는 속도를 판단하지 않는다. Vulkan GPU 경로는 실제 Windows PC 에서 확인한다(SPEC §10 R10).
 
