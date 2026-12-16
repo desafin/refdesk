@@ -11,9 +11,12 @@
 #   win-vm.sh key COMBO...         press keys, e.g. ctrl+f, alt+f4, enter, esc, f1, ctrl+shift+p
 #   win-vm.sh desktop PS-COMMAND   run PowerShell on the VM's desktop (for UI Automation), print its output
 #   win-vm.sh ssh [PS-COMMAND]     PowerShell in the VM (interactive without a command)
+#   win-vm.sh hold COMMAND...      run COMMAND holding the VM's lock; win-vm.sh calls inside it go through
 #
 # Environment: REFDESK_VM (default refdesk-win11), REFDESK_VM_PORT (2222). The key and the password
 # live in ~/.cache/refdesk-vm/. Only one checker should use the VM at a time; a lock enforces it.
+# The lock lasts for one win-vm.sh call, and `ssh` does not take it: a build started with `ssh` after
+# `sync` belongs inside `hold`, e.g. win-vm.sh hold bash -c 'scripts/win-vm.sh sync && scripts/win-vm.sh ssh ...'.
 set -euo pipefail
 
 vm="${REFDESK_VM:-refdesk-win11}"
@@ -34,6 +37,8 @@ vm_ssh() { ssh "${ssh_opts[@]}" "$target" "$@"; }
 vm_ps() { vm_ssh "$prelude $1"; }
 
 lock() {
+    # Inside `hold` the lock is already ours; taking it again on a new descriptor would wait forever.
+    [ -z "${REFDESK_VM_LOCK_HELD:-}" ] || return 0
     exec 9>"$state/lock"
     flock -n 9 || { echo "win-vm.sh: waiting for another user of the VM..." >&2; flock 9; }
 }
@@ -152,5 +157,11 @@ Start-Process -FilePath C:\\t\\debug\\refdesk.exe -ArgumentList @($list)"
         vm_ps 'Get-Content -Encoding utf8 C:\src\run\desktop.out -ErrorAction SilentlyContinue'
         ;;
     ssh) if [ $# -eq 0 ]; then ssh -t "${ssh_opts[@]}" "$target"; else vm_ps "$*"; fi ;;
+    hold)
+        [ $# -ge 1 ] || die "hold needs a command"
+        # The descriptor stays open in COMMAND, so the lock lasts until it ends.
+        lock
+        REFDESK_VM_LOCK_HELD=1 exec "$@"
+        ;;
     *) die "unknown command: $cmd" ;;
 esac
