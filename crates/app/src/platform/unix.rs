@@ -41,6 +41,10 @@ pub(super) fn with_app_identity(builder: egui::ViewportBuilder) -> egui::Viewpor
 
 pub(super) fn attach_console() {}
 
+pub(super) fn screen_work_area() -> Option<egui::Rect> {
+    None
+}
+
 pub(super) fn wayland_session() -> bool {
     std::env::var_os("WAYLAND_DISPLAY").is_some_and(|v| !v.is_empty())
 }

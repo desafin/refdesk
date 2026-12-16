@@ -80,9 +80,11 @@ pub fn show_all(ui: &mut Ui, state: &mut AppState, queue: &mut Vec<Action>) {
         // A window restored from the session opens at its saved size (WP-41).
         let geom = state.memory.initial_geometry(id);
         // The app id (GNOME groups the windows under one application) or the icon (Windows).
-        let mut builder = crate::platform::with_app_identity(ViewportBuilder::default())
-            .with_title(window_title(state, index))
-            .with_inner_size(geom.map_or(NEW_WINDOW_SIZE, |g| session::sane_size(g.size)));
+        let mut builder = session::with_fitting_size(
+            crate::platform::with_app_identity(ViewportBuilder::default())
+                .with_title(window_title(state, index)),
+            geom.map_or(NEW_WINDOW_SIZE, |g| session::sane_size(g.size)),
+        );
         if geom.is_some_and(|g| g.maximized) {
             builder = builder.with_maximized(true);
         }

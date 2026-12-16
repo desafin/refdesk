@@ -66,6 +66,18 @@ pub fn with_app_identity(builder: egui::ViewportBuilder) -> egui::ViewportBuilde
     os::with_app_identity(builder)
 }
 
+/// The part of the primary screen that windows may cover (without the task bar), in points.
+/// Read once; later calls give the same answer, so a window's builder stays the same from frame
+/// to frame (egui would move a window whose builder changes).
+///
+/// * Linux: `None`; GNOME fits a window that is too big into the screen itself.
+/// * Windows: the work area of the primary monitor (`GetMonitorInfoW`) divided by its scale
+///   (`GetDpiForMonitor`). Windows opens a window as big as it is asked, past the screen's edge,
+///   so [`crate::session::fit_on_screen`] shrinks it first.
+pub fn screen_work_area() -> Option<egui::Rect> {
+    os::screen_work_area()
+}
+
 /// Lets `--help`, `--version`, `--translate` and command line errors, and the log, reach the
 /// terminal refdesk was started from.
 ///

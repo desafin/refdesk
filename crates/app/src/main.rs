@@ -253,9 +253,11 @@ fn main() -> eframe::Result {
     let startup = Startup::load(paths, config, restore);
     let main_window = session::main_geometry(&startup.session);
     platform::set_app_identity();
-    let mut viewport = platform::with_app_identity(egui::ViewportBuilder::default())
-        .with_title("refdesk")
-        .with_inner_size(session::sane_size(main_window.size));
+    // Shrunk to the screen on Windows, which opens a window past the screen's edge.
+    let mut viewport = session::with_fitting_size(
+        platform::with_app_identity(egui::ViewportBuilder::default()).with_title("refdesk"),
+        session::sane_size(main_window.size),
+    );
     if main_window.maximized {
         viewport = viewport.with_maximized(true);
     }

@@ -10,7 +10,10 @@ use std::sync::{Arc, OnceLock};
 
 use eframe::egui;
 use windows_sys::Win32::Foundation::{
-    FALSE, GENERIC_READ, GENERIC_WRITE, INVALID_HANDLE_VALUE, RPC_E_CHANGED_MODE,
+    FALSE, GENERIC_READ, GENERIC_WRITE, INVALID_HANDLE_VALUE, POINT, RPC_E_CHANGED_MODE, S_OK,
+};
+use windows_sys::Win32::Graphics::Gdi::{
+    GetMonitorInfoW, MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MonitorFromPoint,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     CreateFileW, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
@@ -22,6 +25,7 @@ use windows_sys::Win32::System::Console::{
     ATTACH_PARENT_PROCESS, AttachConsole, GetStdHandle, STD_ERROR_HANDLE, STD_OUTPUT_HANDLE,
     SetStdHandle,
 };
+use windows_sys::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows_sys::Win32::UI::Shell::{
     SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SHELLEXECUTEINFOW,
     SetCurrentProcessExplicitAppUserModelID, ShellExecuteExW,
@@ -145,6 +149,43 @@ pub(super) fn with_app_identity(builder: egui::ViewportBuilder) -> egui::Viewpor
         Some(icon) => builder.with_icon(icon),
         None => builder,
     }
+}
+
+pub(super) fn screen_work_area() -> Option<egui::Rect> {
+    static AREA: OnceLock<Option<egui::Rect>> = OnceLock::new();
+    *AREA.get_or_init(primary_work_area)
+}
+
+/// The work area of the primary monitor in points. The manifest makes the process aware of each
+/// monitor's scale (PerMonitorV2), so Windows gives it in pixels, which the monitor's scale turns
+/// into the points winit sizes a new window in.
+fn primary_work_area() -> Option<egui::Rect> {
+    // SAFETY: plain query; (0, 0) is on the primary monitor by definition.
+    let monitor = unsafe { MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY) };
+    if monitor.is_null() {
+        return None;
+    }
+    // SAFETY: MONITORINFO is plain data, for which all zeros is a value.
+    let mut info: MONITORINFO = unsafe { std::mem::zeroed() };
+    info.cbSize = size_of::<MONITORINFO>() as u32;
+    // SAFETY: `info` is a MONITORINFO with its size set, as the call requires.
+    if unsafe { GetMonitorInfoW(monitor, &mut info) } == FALSE {
+        return None;
+    }
+    let (mut dpi_x, mut dpi_y) = (0, 0);
+    // SAFETY: plain query into two local integers.
+    if unsafe { GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dpi_x, &mut dpi_y) } != S_OK
+        || dpi_x == 0
+    {
+        return None;
+    }
+    let scale = dpi_x as f32 / 96.0;
+    let r = info.rcWork;
+    let point = |x: i32, y: i32| egui::pos2(x as f32 / scale, y as f32 / scale);
+    Some(egui::Rect::from_min_max(
+        point(r.left, r.top),
+        point(r.right, r.bottom),
+    ))
 }
 
 pub(super) fn attach_console() {

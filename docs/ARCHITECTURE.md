@@ -845,6 +845,7 @@ pub const APP_USER_MODEL_ID: &str = "desafin.refdesk";             // WP-105 의
 pub fn set_app_identity();                                         // main, 첫 창 전에
 pub fn with_app_identity(builder: egui::ViewportBuilder) -> egui::ViewportBuilder;  // 모든 창
 pub fn attach_console();                                           // main 의 맨 처음
+pub fn screen_work_area() -> Option<egui::Rect>;                   // 새 창의 크기 (session::with_fitting_size)
 pub fn wl_copy_program() -> Option<PathBuf>;                       // 캡처의 이미지 복사
 // 순수 함수(양쪽에서 테스트)
 pub fn explorer_select_argument(path: &str) -> Result<String, String>;  // `/select,"C:\…"`
@@ -859,6 +860,7 @@ pub fn ico_png_entry(ico: &[u8], size: u32) -> Option<&[u8]>;          // assets
 | `set_app_identity` | 없음 | `SetCurrentProcessExplicitAppUserModelID(APP_USER_MODEL_ID)` — 작업 표시줄 묶음 (WP-103) |
 | `with_app_identity` | `with_app_id("refdesk")`(GNOME 이 `refdesk.desktop` 과 맞춘다) | `with_icon`(`assets/refdesk.ico` 의 256 항목, 한 번 디코드한 같은 `Arc`) — 제목 표시줄·Alt+Tab. 탐색기·작업 표시줄의 exe 아이콘은 리소스 (WP-103) |
 | `attach_console` | 없음 | `AttachConsole(ATTACH_PARENT_PROCESS)`, 비어 있는 표준 출력·오류만 `CONOUT$` 로(GUI 프로그램은 붙어도 표준 핸들을 받지 못한다. 부모가 파일·파이프로 돌린 것은 그대로) — 터미널에서 띄우면 `--help`·`--version`·`--translate`·인자 오류·로그(표준 오류)가 그 터미널로. 탐색기에서 띄우면 붙을 콘솔이 없어 로그는 버려진다(Linux 데스크톱 실행과 같다) (WP-103, PORT-10) |
+| `screen_work_area` | `None`(GNOME 이 화면보다 큰 창을 줄인다) | 주 모니터의 작업 영역(`GetMonitorInfoW` 의 `rcWork`, 작업 표시줄 제외)을 그 배율(`GetDpiForMonitor`)로 나눈 점 단위, 한 번 읽어 둔다(같은 빌더가 매 프레임 같아야 egui 가 창을 옮기지 않는다). Windows 는 요청한 크기대로 화면 밖까지 창을 연다. `session::fit_on_screen` 이 창과 틀(좌우 16, 위아래 39점)이 들어가게 줄이고, 줄였을 때만 가운데에 둔다(기본 1280×800 은 1920×1080 150% 노트북의 1280×688 에 안 들어간다) |
 | `wl_copy_program` | Wayland 세션이면 `PATH` 의 `wl-copy` | `None`(arboard/egui 만) |
 
 실행 파일(WP-103, PORT-9·10): `main.rs` 의 `#![cfg_attr(not(test), windows_subsystem = "windows")]` 로 GUI 서브시스템(콘솔 창이 뜨지 않는다).

@@ -107,6 +107,46 @@ pub fn sane_size(size: (f32, f32)) -> [f32; 2] {
     ]
 }
 
+/// What Windows draws around the inside of a window, in points: the resize borders on the left
+/// and right (and below) and the title bar, on Windows 10 and 11 at any scale.
+const WINDOW_FRAME: [f32; 2] = [16.0, 39.0];
+
+/// The size of a new window and, when it had to shrink, its position, so that the window fits
+/// `area`, the part of the screen windows may cover ([`platform::screen_work_area`]). A window
+/// that fits keeps its size and the place the system gives it; one that does not shrinks to the
+/// area, with its frame, and is centred in it. Without an area (Linux) the size stays.
+///
+/// [`platform::screen_work_area`]: crate::platform::screen_work_area
+pub fn fit_on_screen(size: [f32; 2], area: Option<egui::Rect>) -> ([f32; 2], Option<egui::Pos2>) {
+    let Some(area) = area else {
+        return (size, None);
+    };
+    let room = [
+        area.width() - WINDOW_FRAME[0],
+        area.height() - WINDOW_FRAME[1],
+    ];
+    if size[0] <= room[0] && size[1] <= room[1] {
+        return (size, None);
+    }
+    let fitted = [
+        size[0].min(room[0]).max(MIN_WINDOW_SIZE.0),
+        size[1].min(room[1]).max(MIN_WINDOW_SIZE.1),
+    ];
+    let outer = egui::vec2(fitted[0] + WINDOW_FRAME[0], fitted[1] + WINDOW_FRAME[1]);
+    let position = area.min + ((area.size() - outer) / 2.0).max(egui::Vec2::ZERO);
+    (fitted, Some(position))
+}
+
+/// Gives a new window `size`, fitted to the screen ([`fit_on_screen`]).
+pub fn with_fitting_size(builder: egui::ViewportBuilder, size: [f32; 2]) -> egui::ViewportBuilder {
+    let (size, position) = fit_on_screen(size, crate::platform::screen_work_area());
+    let builder = builder.with_inner_size(size);
+    match position {
+        Some(position) => builder.with_position(position),
+        None => builder,
+    }
+}
+
 /// A computed fingerprint and the file stamp it belongs to.
 #[derive(Clone, Debug, PartialEq)]
 struct Hashed {
@@ -1787,6 +1827,49 @@ mod tests {
         let default = WindowGeom::default().size;
         assert_eq!(sane_size((f32::NAN, f32::INFINITY)), [default.0, default.1]);
         assert_eq!(sane_size((1e9, 1e9)), [MAX_WINDOW_SIZE, MAX_WINDOW_SIZE]);
+    }
+
+    #[test]
+    fn a_window_too_big_for_the_screen_shrinks_and_is_centred() {
+        let area = |x: f32, y: f32, w: f32, h: f32| {
+            Some(egui::Rect::from_min_size(
+                egui::pos2(x, y),
+                egui::vec2(w, h),
+            ))
+        };
+        // Linux: no area, nothing changes.
+        assert_eq!(
+            fit_on_screen([1280.0, 800.0], None),
+            ([1280.0, 800.0], None)
+        );
+        // A big screen keeps the size and the system's place.
+        assert_eq!(
+            fit_on_screen([1280.0, 800.0], area(0.0, 0.0, 1920.0, 1032.0)),
+            ([1280.0, 800.0], None)
+        );
+        // 1920 x 1080 at 150 %, the task bar below: 1280 x 688 points.
+        assert_eq!(
+            fit_on_screen([1280.0, 800.0], area(0.0, 0.0, 1280.0, 688.0)),
+            ([1264.0, 649.0], Some(egui::pos2(0.0, 0.0)))
+        );
+        // Only the height is too big: the width stays and the window is centred across.
+        assert_eq!(
+            fit_on_screen([1100.0, 800.0], area(0.0, 0.0, 1366.0, 728.0)),
+            ([1100.0, 689.0], Some(egui::pos2(125.0, 0.0)))
+        );
+        // A task bar on the left moves the area.
+        assert_eq!(
+            fit_on_screen([1280.0, 800.0], area(48.0, 0.0, 1232.0, 720.0)),
+            ([1216.0, 681.0], Some(egui::pos2(48.0, 0.0)))
+        );
+        // A screen smaller than the smallest window: the smallest window, at the area's corner.
+        assert_eq!(
+            fit_on_screen([1280.0, 800.0], area(10.0, 20.0, 300.0, 200.0)),
+            (
+                [MIN_WINDOW_SIZE.0, MIN_WINDOW_SIZE.1],
+                Some(egui::pos2(10.0, 20.0))
+            )
+        );
     }
 
     // --- per-document memory -----------------------------------------------------------------
