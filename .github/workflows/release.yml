@@ -83,6 +83,11 @@ jobs:
       run:
         shell: pwsh
     steps:
+      # The same LF files as the VM gate (scripts/win-vm.sh copies them from Linux); Git for
+      # Windows would check them out with CRLF line ends.
+      - name: Check out with LF line ends
+        run: git config --global core.autocrlf false
+
       - uses: actions/checkout@v7
 
       - name: Point bindgen at LLVM's libclang
