@@ -2,7 +2,8 @@
 # Drives the Windows test VM from this machine (docs/ARCHITECTURE.md §9).
 #
 #   win-vm.sh sync                 copy the working tree (tracked + untracked, not ignored) to C:\src\refdesk
-#   win-vm.sh check                sync, then the gate in the VM: fmt, clippy, all tests (--features embedded)
+#   win-vm.sh check                sync, then the gate in the VM: fmt, clippy, all tests (--features embedded),
+#                                  with a temporary folder named in the 8.3 form like the CI runner's
 #   win-vm.sh build [CARGO ARGS]   sync, then cargo build -p refdesk in the VM
 #   win-vm.sh run [ARG...]         start C:\t\debug\refdesk.exe on the VM's desktop with a fresh data folder
 #   win-vm.sh stop                 end refdesk.exe in the VM
@@ -116,10 +117,15 @@ case "$cmd" in
     sync) lock; sync_tree ;;
     check)
         lock; sync_tree
-        vm_ps 'cd C:\src\refdesk
+        # The tests get a temporary folder with a short 8.3 name, as on the GitHub runner
+        # (C:\Users\RUNNER~1\...): a test that compares a temporary path with the path refdesk
+        # keeps (made long by canonical) fails here too.
+        vm_ps 'New-Item -ItemType Directory -Force C:\src\refdesk-temp | Out-Null
+            $env:TEMP = $env:TMP = (cmd /c "for %I in (C:\src\refdesk-temp) do @echo %~sI").Trim()
+            cd C:\src\refdesk
             cargo fmt --all --check; if ($LASTEXITCODE) { exit 1 }
             cargo clippy --workspace --all-targets --features embedded -- -D warnings; if ($LASTEXITCODE) { exit 1 }
-            cargo test --workspace --features embedded; if ($LASTEXITCODE) { exit 1 }'
+            cargo test --workspace --features embedded --no-fail-fast; if ($LASTEXITCODE) { exit 1 }'
         ;;
     build)
         lock; sync_tree

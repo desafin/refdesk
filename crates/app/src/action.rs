@@ -510,6 +510,16 @@ fn set_markdown_line_length(
     ctx.request_repaint();
 }
 
+/// Makes the Markdown documents opened from now on use the line length in effect (MD-8). Called
+/// when an app starts, before any document opens.
+pub fn apply_markdown_line_length(state: &AppState) {
+    // Tests start apps side by side in one process. One that checks a new line length holds
+    // this lock, so that an app starting meanwhile does not put the setting back under it.
+    #[cfg(test)]
+    let _wait = crate::views::test_support::MARKDOWN_LINE_LENGTH.read();
+    refdesk_core::set_markdown_line_length(state.markdown_line_length());
+}
+
 /// The i18n key of a line length's name.
 pub fn markdown_line_length_key(line: refdesk_core::MdLineLength) -> &'static str {
     match line {
@@ -1454,8 +1464,9 @@ fn focus_next_pane(state: &mut AppState) {
 mod markdown_tests {
     use super::scroll_tests::ScratchDir;
     use super::*;
-    use crate::views::test_support::watch_repaints;
+    use crate::views::test_support::{MARKDOWN_LINE_LENGTH, watch_repaints};
     use refdesk_core::{DocKind, MdLineLength, Prefs};
+    use std::sync::PoisonError;
 
     /// Runs empty frames until `check` holds: egui calls the repaint callback again only after
     /// a frame has taken the previous request.
@@ -1485,6 +1496,11 @@ mod markdown_tests {
 
     #[test]
     fn a_new_line_length_lays_out_the_open_markdown_documents_again() {
+        // The line length is one for the process: no app may start in another test and put it
+        // back to Normal before the document is laid out again with Wide.
+        let _hold = MARKDOWN_LINE_LENGTH
+            .write()
+            .unwrap_or_else(PoisonError::into_inner);
         let dir = ScratchDir::new("md-line");
         let md = dir.0.join("notes.md");
         std::fs::write(&md, "# Notes\n\nSome text.\n").expect("write");

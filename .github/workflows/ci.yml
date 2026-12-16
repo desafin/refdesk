@@ -89,8 +89,9 @@ jobs:
       - name: cargo clippy
         run: cargo clippy --workspace --all-targets --features embedded -- -D warnings
 
+      # Every test binary runs, so one failing binary does not hide the failures of the others.
       - name: cargo test
-        run: cargo test --workspace --features embedded
+        run: cargo test --workspace --features embedded --no-fail-fast
 
   # The embedded engine with Vulkan on Windows, built (not tested: the runner has no GPU) in its own
   # job so that the gate above keeps its time (WP-104, docs/ARCHITECTURE.md §9). The runner has no

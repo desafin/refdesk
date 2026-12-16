@@ -722,7 +722,9 @@ impl TranslationCache { pub fn get(&mut self, identity: &str, req: &TranslateReq
   가리키므로 "프로젝트에 같은 내용이 있음" 판정은 하지 않고, 대상 경로에 같은 내용이 이미 있을 때만 "이미 있음"이다.
   폴더 밖의 그림은 `ImportSnapshot::images_outside` 로 센다.
 - **설정(MD-8)**: `config.toml` 의 `markdown_line_length`(`narrow`/`normal`/`wide`), 메뉴(**보기 ▸ Markdown 한 줄 길이**)에서
-  고른 값은 `prefs.json` 에 남고 설정 파일보다 우선한다. app 은 문서를 하나라도 열기 전에(세션 복원 전) 엔진의 전역 값을 맞춘다.
+  고른 값은 `prefs.json` 에 남고 설정 파일보다 우선한다. app 은 문서를 하나라도 열기 전에(세션 복원 전) 엔진의 전역 값을 맞춘다
+  (`action::apply_markdown_line_length`). 테스트는 한 프로세스에서 앱을 여럿 시작하므로, 이 값을 바꿔 배치를 확인하는
+  테스트는 `test_support::MARKDOWN_LINE_LENGTH` 의 쓰기 잠금을 잡고 그동안 다른 테스트의 앱 시작은 기다린다.
 - 미리 번역 저장소의 키에 Markdown 문서는 한 줄 길이 설정을 더한다(쪽마다 저장하므로 배치가 바뀌면 다른 문서다).
 - 알려진 한계: MuPDF 의 SVG 는 `text-anchor` 를 따르지 않아 가운데 맞춘 글이 오른쪽으로 밀린다. `<details>` 는 펼친 채로,
   표의 칸 폭은 MuPDF 가 정한다.
@@ -814,7 +816,7 @@ pub(crate) fn ipc_remove_endpoint(endpoint: &Path);
 | `ui_language` | `LANG` | `GetUserPreferredUILanguages` 의 첫 언어(`ko-KR` 같은 BCP 47 이름). app 의 `lang_from_env_value` 가 `_ - . @` 앞의 언어 부분이 `ko` 면 한국어 (WP-103) |
 | `canonical` | `fs::canonicalize` | `fs::canonicalize` 뒤 `\\?\C:\…` → `C:\…`, `\\?\UNC\서버\…` → `\\서버\…`. 이름 하나라도 보통 형태로 쓸 수 없으면(끝의 점·공백, `NUL` 같은 장치 이름, `.`·`..`) 그대로. 260자가 넘어도 보통 형태(std 가 시스템에 넘길 때 접두사를 붙인다). 파일 감시자의 뿌리만은 시스템 형태 그대로(`notify` 가 그대로 넘긴다) |
 | `plain_path` | 그대로 | `plain_windows_path`, 못 바꾸면 그대로 |
-| `path_key` | 경로 그대로(대소문자 구별) | `windows_path_key`: `/` → `\`, `\\?\` 형태 → 보통 형태, 글자마다 대문자로(한 글자가 한 글자로 바뀔 때만, NTFS 처럼) |
+| `path_key` | 경로 그대로(대소문자 구별) | `windows_path_key`: `/` → `\`, `\\?\` 형태 → 보통 형태, 글자마다 대문자로(한 글자가 한 글자로 바뀔 때만, NTFS 처럼). 디스크를 보지 않으므로 8.3 짧은 이름(`C:\Users\RUNNER~1\…`)과 긴 이름은 다른 키다 — 비교할 경로는 먼저 `canonical`(app 은 `normalize_path`)을 거친다 |
 | `same_entry` | 장치 + inode(`symlink_metadata`) | 볼륨 일련번호 + 파일 인덱스(`GetFileInformationByHandle`, 접근 권한 없이 `FILE_FLAG_BACKUP_SEMANTICS \| FILE_FLAG_OPEN_REPARSE_POINT` 로 연다) |
 | `is_hidden*` | 이름이 `.` 으로 시작 | 그것에 더해 `FILE_ATTRIBUTE_HIDDEN`. `SYSTEM` 만 있는 것은 탐색기처럼 보인다 |
 | `move_entry` | `rename`(지금처럼. 호출자가 먼저 있는지 본다) | `MoveFileExW`(덮어쓰기 없음 — 대상이 있으면 `AlreadyExists`, 대소문자만 다른 자기 자신은 된다). 공유 위반·접근 거부·잠금 위반이면 `replace_file` 처럼 50ms 간격 20번까지. 248자가 넘으면 `\\?\` 를 붙여 부른다 |
@@ -1174,7 +1176,9 @@ mupdf-sys 가 v142 를 고른다), cargo 캐시로 돈다. `build-windows-vulkan
 
 - `sync` — 지금 작업 트리(git 이 아는 파일 + 바뀐 것)를 가상 머신의 `C:\src\refdesk` 로 보낸다. 빌드 폴더 `C:\t` 를 여러 worktree 가
   같이 쓰므로 파일 시각은 보낸 시각이다(`tar -m`). 원래 시각이면 cargo 가 다른 worktree 의 빌드를 그대로 쓴다
-- `check` — `sync` 뒤 가상 머신에서 게이트(fmt, clippy, 전체 테스트, `--features embedded`)
+- `check` — `sync` 뒤 가상 머신에서 게이트(fmt, clippy, 전체 테스트, `--features embedded`).
+  테스트의 임시 폴더는 GitHub 러너(`C:\Users\RUNNER~1\…`)처럼 8.3 짧은 이름으로 준다(`C:\src\refdesk-temp` 를 `REFDES~1` 같은 이름으로).
+  그래서 임시 경로와 refdesk 가 가진 경로(`canonical` 이 긴 이름으로 바꾼다)를 그대로 비교하는 테스트는 CI 에서처럼 여기서도 실패한다
 - `build [cargo 인자]` — `sync` 뒤 `cargo build -p refdesk`
 - `run <인자>` — 로그인된 데스크톱 세션에서 `C:\t\debug\refdesk.exe` 를 새 자료 폴더로 띄운다(SSH 세션의 프로세스는 화면에
   보이지 않으므로 예약 작업으로 띄운다). `stop` 은 끝낸다
