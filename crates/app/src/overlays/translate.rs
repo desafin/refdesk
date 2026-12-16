@@ -15,6 +15,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use egui::Ui;
+use refdesk_core::platform::{self, ModelInstaller};
 use refdesk_core::translate::embedded::file_of_identity;
 use refdesk_core::{
     Paths, Prefs, TranslateBackend, TranslateBackendKind, TranslateConfig, TranslateError,
@@ -123,6 +124,7 @@ pub fn error_text(e: &TranslateError, hint: &FailureHint) -> String {
                 models_dir: hint.models_dir.clone(),
             };
             tr("translate.err.fallback")
+                .replace("{install}", install_model_text(platform::model_installer()))
                 .replace("{server}", &error_text(server, hint))
                 .replace("{local}", &error_text(local, &local_hint))
         }
@@ -133,6 +135,14 @@ pub fn error_text(e: &TranslateError, hint: &FailureHint) -> String {
             tr("translate.err.protocol").replace("{message}", message)
         }
         (TranslateError::Cancelled, _) => tr("translate.err.cancelled").to_owned(),
+    }
+}
+
+/// How to install the default model with `installer` (the system's own, in [`error_text`]).
+pub fn install_model_text(installer: ModelInstaller) -> &'static str {
+    match installer {
+        ModelInstaller::Shell => tr("translate.install_model.shell"),
+        ModelInstaller::PowerShell => tr("translate.install_model.powershell"),
     }
 }
 
@@ -1150,6 +1160,34 @@ mod tests {
         let protocol = error_text(&TranslateError::Protocol("cut".into()), &h);
         assert!(protocol.contains("cut"), "{protocol}");
         assert!(!error_text(&TranslateError::Cancelled, &h).is_empty());
+    }
+
+    #[test]
+    fn the_fallback_failure_names_this_systems_model_installer() {
+        let shell = install_model_text(ModelInstaller::Shell);
+        let powershell = install_model_text(ModelInstaller::PowerShell);
+        assert!(
+            shell.contains("refdesk-install-model") && shell.contains("./install-model.sh"),
+            "{shell}"
+        );
+        assert!(
+            powershell.contains("install-model.ps1")
+                && powershell.contains("-ExecutionPolicy Bypass")
+                && !powershell.contains(".sh"),
+            "{powershell}"
+        );
+        let text = error_text(
+            &TranslateError::Fallback {
+                server: Box::new(TranslateError::Unreachable("refused".into())),
+                local: Box::new(TranslateError::ModelMissing("m".into())),
+            },
+            &hint(),
+        );
+        assert!(
+            text.contains(install_model_text(platform::model_installer())),
+            "{text}"
+        );
+        assert!(!text.contains("{install}"), "{text}");
     }
 
     #[test]

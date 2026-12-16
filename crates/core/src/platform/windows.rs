@@ -743,6 +743,43 @@ pub(super) fn ipc_remove_endpoint(_endpoint: &Path) {
     // A pipe goes away with its last handle.
 }
 
+// ------------------------------------------------------------------------------------------------
+// The embedded translation engine (WP-104)
+// ------------------------------------------------------------------------------------------------
+
+#[cfg(feature = "embedded-vulkan")]
+pub(super) fn prepare_gpu_library() -> Option<&'static str> {
+    use windows_sys::Win32::System::LibraryLoader::{LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW};
+
+    unsafe extern "C" {
+        /// The C runtime's `_putenv_s` (UCRT). ggml reads its switches with `getenv`, which sees
+        /// the C runtime's copy of the environment; `SetEnvironmentVariableW` (and so
+        /// `std::env::set_var`) does not change that copy, `_putenv_s` changes both.
+        fn _putenv_s(name: *const core::ffi::c_char, value: *const core::ffi::c_char) -> i32;
+    }
+
+    let name = wide(OsStr::new("vulkan-1.dll"));
+    // SAFETY: `name` is NUL-terminated; no file handle. The module stays loaded for the life of
+    // the process, which is what the delayed import of refdesk.exe then finds by name.
+    let module =
+        unsafe { LoadLibraryExW(name.as_ptr(), ptr::null_mut(), LOAD_LIBRARY_SEARCH_SYSTEM32) };
+    if !module.is_null() {
+        return None;
+    }
+    // SAFETY: both strings are NUL-terminated literals. Called once, on the engine thread,
+    // before llama.cpp starts; the C runtime locks its environment itself.
+    let set = unsafe { _putenv_s(c"GGML_DISABLE_VULKAN".as_ptr(), c"1".as_ptr()) };
+    if set != 0 {
+        log::warn!("translate: could not set GGML_DISABLE_VULKAN ({set})");
+    }
+    Some("no vulkan-1.dll in System32 (no Vulkan driver): the engine runs on the CPU")
+}
+
+#[cfg(not(feature = "embedded-vulkan"))]
+pub(super) fn prepare_gpu_library() -> Option<&'static str> {
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -230,3 +230,7 @@ pub(super) fn path_has_hidden_attribute(_path: &Path) -> bool {
 pub(super) fn move_entry(from: &Path, to: &Path) -> io::Result<()> {
     std::fs::rename(from, to)
 }
+
+pub(super) fn prepare_gpu_library() -> Option<&'static str> {
+    None
+}
