@@ -38,6 +38,9 @@ lock() {
     flock -n 9 || { echo "win-vm.sh: waiting for another user of the VM..." >&2; flock 9; }
 }
 
+# Copies the tracked and untracked files of this checkout to C:\src\refdesk. Several worktrees share
+# the build folder C:\t, so the files are extracted with the current time (tar -m): with their own
+# older times, cargo would take another worktree's newer build of the workspace crates as up to date.
 sync_tree() {
     local tar
     tar="$(mktemp --suffix=.tar)"
@@ -47,7 +50,7 @@ sync_tree() {
     rm -f "$tar"
     vm_ps 'if (Test-Path C:\src\refdesk) { Remove-Item -Recurse -Force C:\src\refdesk }
         New-Item -ItemType Directory C:\src\refdesk | Out-Null
-        tar -xf C:\src\refdesk.tar -C C:\src\refdesk; if ($LASTEXITCODE) { exit 1 }
+        tar -xmf C:\src\refdesk.tar -C C:\src\refdesk; if ($LASTEXITCODE) { exit 1 }
         Remove-Item C:\src\refdesk.tar'
 }
 
