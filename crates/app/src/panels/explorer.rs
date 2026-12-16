@@ -441,6 +441,9 @@ pub enum MenuEffect {
     Copy(String),
     /// Show a folder in the file manager.
     Reveal(PathBuf),
+    /// Show the folder of a file in the file manager, the file selected where the file manager
+    /// can (Windows).
+    RevealFile(PathBuf),
     /// Start typing a name in the explorer (new folder, rename).
     Edit(InlineEdit),
 }
@@ -556,7 +559,7 @@ pub static EXPLORER_MENU: &[ExplorerMenuEntry] = &[
         separator_before: false,
         name: |_| "explorer.menu.reveal",
         enabled: yes,
-        effect: |m| Some(MenuEffect::Reveal(m.path.parent()?.to_path_buf())),
+        effect: |m| Some(MenuEffect::RevealFile(m.path.clone())),
     },
     // A folder.
     ExplorerMenuEntry {
@@ -831,6 +834,15 @@ pub trait FolderOpener: Send + Sync {
     fn open_url(&self, url: &str, done: OpenDone) {
         self.open_folder(Path::new(url), done);
     }
+
+    /// Shows the folder of `file` without blocking the caller, the file selected where the file
+    /// manager can; `done` gets the outcome. By default the folder is opened.
+    fn show_file(&self, file: &Path, done: OpenDone) {
+        match file.parent() {
+            Some(dir) => self.open_folder(dir, done),
+            None => done(Err(format!("{} has no folder", file.display()))),
+        }
+    }
 }
 
 /// The clipboard of the windowing system, through egui.
@@ -842,12 +854,14 @@ impl TextClipboard for EguiClipboard {
     }
 }
 
-/// [`crate::platform::open_with_default`] (`xdg-open DIR` on Linux) on a thread of its own: it
-/// may take a moment to start the file manager.
+/// [`crate::platform::open_with_default`] (`xdg-open DIR` on Linux) and
+/// [`crate::platform::show_in_file_manager`] on a thread of their own: they may take a moment to
+/// start the file manager.
 pub(crate) struct SystemOpener;
 
-impl FolderOpener for SystemOpener {
-    fn open_folder(&self, dir: &Path, done: OpenDone) {
+impl SystemOpener {
+    /// Runs `open` with `path` on a new thread and hands its outcome to `done`.
+    fn run(path: &Path, open: fn(&Path) -> Result<(), String>, done: OpenDone) {
         // Shared so that `done` is still there to report a thread that could not start.
         let done = Arc::new(Mutex::new(Some(done)));
         let finish = |slot: &Mutex<Option<OpenDone>>, result| {
@@ -855,16 +869,27 @@ impl FolderOpener for SystemOpener {
                 done(result);
             }
         };
-        let (dir, slot) = (dir.to_path_buf(), Arc::clone(&done));
+        let (path, slot) = (path.to_path_buf(), Arc::clone(&done));
         let spawned = std::thread::Builder::new()
             .name("refdesk-open".into())
-            .spawn(move || {
-                let result = crate::platform::open_with_default(dir.as_os_str());
-                finish(&slot, result);
-            });
+            .spawn(move || finish(&slot, open(&path)));
         if let Err(err) = spawned {
             finish(&done, Err(err.to_string()));
         }
+    }
+}
+
+impl FolderOpener for SystemOpener {
+    fn open_folder(&self, dir: &Path, done: OpenDone) {
+        Self::run(
+            dir,
+            |dir| crate::platform::open_with_default(dir.as_os_str()),
+            done,
+        );
+    }
+
+    fn show_file(&self, file: &Path, done: OpenDone) {
+        Self::run(file, crate::platform::show_in_file_manager, done);
     }
 }
 
@@ -1064,22 +1089,29 @@ impl ExplorerState {
             }
             MenuEffect::Edit(edit) => self.edit = Some(edit),
             MenuEffect::Reveal(dir) => {
-                let (errors, ctx) = (Arc::clone(&self.reveal_errors), ctx.clone());
-                self.services.opener.open_folder(
-                    &dir,
-                    Box::new(move |result| {
-                        if let Err(err) = result {
-                            log::warn!("cannot show the folder in the file manager: {err}");
-                            errors
-                                .lock()
-                                .unwrap_or_else(PoisonError::into_inner)
-                                .push(err);
-                            ctx.request_repaint();
-                        }
-                    }),
-                );
+                let done = self.reveal_done(ctx);
+                self.services.opener.open_folder(&dir, done);
+            }
+            MenuEffect::RevealFile(file) => {
+                let done = self.reveal_done(ctx);
+                self.services.opener.show_file(&file, done);
             }
         }
+    }
+
+    /// What the file manager reports to: a failure becomes a status bar notice next frame.
+    fn reveal_done(&self, ctx: &egui::Context) -> OpenDone {
+        let (errors, ctx) = (Arc::clone(&self.reveal_errors), ctx.clone());
+        Box::new(move |result| {
+            if let Err(err) = result {
+                log::warn!("cannot show the folder in the file manager: {err}");
+                errors
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .push(err);
+                ctx.request_repaint();
+            }
+        })
     }
 
     /// Turns the file manager's errors reported since the last frame into status bar notices.
@@ -3395,9 +3427,9 @@ mod tests {
         );
         assert_eq!(
             effect_of(&m, "explorer.menu.reveal"),
-            Some(MenuEffect::Reveal(PathBuf::from(test_abs!(
-                "/ws/specs/net"
-            ))))
+            Some(MenuEffect::RevealFile(
+                Path::new(test_abs!("/ws")).join("specs/net/tcp.pdf")
+            ))
         );
         let folder = menu_context(&index, MenuOn::Folder, Some("specs"), None, None);
         assert_eq!(
@@ -3489,6 +3521,16 @@ mod tests {
         assert_eq!(
             *opener.opened.lock().expect("lock"),
             [PathBuf::from(test_abs!("/ws/specs"))]
+        );
+        // A file: its folder, unless the opener can do better (Windows selects the file).
+        explorer.apply(
+            MenuEffect::RevealFile(PathBuf::from(test_abs!("/ws/specs/a.pdf"))),
+            &ctx,
+            &mut queue,
+        );
+        assert_eq!(
+            opener.opened.lock().expect("lock").last(),
+            Some(&PathBuf::from(test_abs!("/ws/specs")))
         );
         explorer.report_reveal_errors(&mut queue);
         assert!(queue.is_empty(), "no failure, no notice");

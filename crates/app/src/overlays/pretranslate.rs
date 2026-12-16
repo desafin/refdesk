@@ -16,8 +16,8 @@
 //!   popup starts a job and while the model loads; the job does not send a segment while it is up.
 //! * Popups read the stores of the open project documents ([`Lookup`]); a store is read on a
 //!   thread when its document opens, and the job fills the same copy.
-//! * It pauses on battery power ([`refdesk_core::platform::on_battery`], read every 30 seconds on a
-//!   thread) unless
+//! * It pauses on battery power ([`refdesk_core::platform::on_battery`]: the power supplies on
+//!   Linux, `GetSystemPowerStatus` on Windows; read every 30 seconds on a thread) unless
 //!   `[translate] pretranslate_on_battery` says otherwise.
 //!
 //! Only `dispatch` changes this state through [`toggle`], [`toggle_pause`] and [`clear`] (R-6);
@@ -650,7 +650,7 @@ impl PowerWatch {
             .name("refdesk-power".into())
             .spawn(move || {
                 while !s.load(Ordering::Relaxed) {
-                    // Unknown (Windows until WP-103) counts as mains.
+                    // Unknown (Windows cannot tell) counts as mains.
                     let battery = refdesk_core::platform::on_battery().unwrap_or(false);
                     if flag.swap(battery, Ordering::Relaxed) != battery {
                         ctx.request_repaint();

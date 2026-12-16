@@ -1,8 +1,8 @@
 //! A small translation table (Korean and English). Everything the user reads goes through [`tr`].
 //!
 //! The language comes from the `language` setting ([`force_lang`]) or else from the system's
-//! interface language (`LANG` on Linux): a value starting with `ko` selects Korean, anything
-//! else English.
+//! interface language (`LANG` on Linux, the display language on Windows): Korean (`ko_KR.UTF-8`,
+//! `ko-KR`, `ko`) selects Korean, anything else English.
 
 use std::sync::OnceLock;
 
@@ -1738,10 +1738,12 @@ If refdesk is already running, the files open as tabs in its window instead of a
     ),
 ];
 
-/// Picks the language from the value of `LANG`.
+/// Picks the language from a locale name: `LANG` on Linux (`ko_KR.UTF-8`), a BCP 47 name on
+/// Windows (`ko-KR`). Korean when the language part (before `_`, `-`, `.` or `@`) is `ko`.
 pub fn lang_from_env_value(value: Option<&str>) -> Lang {
-    match value {
-        Some(v) if v.starts_with("ko") => Lang::Ko,
+    let language = value.and_then(|v| v.split(['_', '-', '.', '@']).next());
+    match language {
+        Some(l) if l.eq_ignore_ascii_case("ko") => Lang::Ko,
         _ => Lang::En,
     }
 }
@@ -1756,9 +1758,19 @@ pub fn force_lang(lang: Lang) -> bool {
 }
 
 /// The language of this process, decided once from [`force_lang`] or the system's interface
-/// language ([`refdesk_core::platform::ui_language`]: `LANG` on Linux).
+/// language ([`refdesk_core::platform::ui_language`]: `LANG` on Linux, the display language on
+/// Windows).
+///
+/// Tests do not follow the system: they run in English unless they force a language, so that
+/// they pass on a Korean Windows or Linux too (headless egui has no Korean font).
 pub fn current_lang() -> Lang {
-    *LANG.get_or_init(|| lang_from_env_value(refdesk_core::platform::ui_language().as_deref()))
+    *LANG.get_or_init(|| {
+        if cfg!(test) {
+            Lang::En
+        } else {
+            lang_from_env_value(refdesk_core::platform::ui_language().as_deref())
+        }
+    })
 }
 
 /// Looks `key` up for `lang`. `None` when the key is not in the table.
@@ -1794,6 +1806,14 @@ mod tests {
         assert_eq!(lang_from_env_value(Some("en_US.UTF-8")), Lang::En);
         assert_eq!(lang_from_env_value(Some("C")), Lang::En);
         assert_eq!(lang_from_env_value(None), Lang::En);
+        // Windows display languages.
+        assert_eq!(lang_from_env_value(Some("ko-KR")), Lang::Ko);
+        assert_eq!(lang_from_env_value(Some("en-US")), Lang::En);
+        assert_eq!(lang_from_env_value(Some("ja-JP")), Lang::En);
+        // Konkani is not Korean.
+        assert_eq!(lang_from_env_value(Some("kok-IN")), Lang::En);
+        assert_eq!(lang_from_env_value(Some("kok_IN.UTF-8")), Lang::En);
+        assert_eq!(lang_from_env_value(Some("ko_KR@euro")), Lang::Ko);
     }
 
     #[test]

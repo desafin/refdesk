@@ -13,13 +13,14 @@ pub mod dock;
 pub mod transfer;
 
 use std::collections::HashMap;
+use std::path::PathBuf;
 
 use egui::{
     CentralPanel, Id, Panel, Ui, ViewportBuilder, ViewportClass, ViewportCommand, ViewportId,
 };
 use refdesk_core::{DocStatus, DocumentHandle};
 
-use crate::action::Action;
+use crate::action::{Action, OpenTarget};
 use crate::commands::{self, MenuGroup, TAB_MENU};
 use crate::i18n::tr;
 use crate::panels::breadcrumb;
@@ -37,7 +38,7 @@ use crate::views::start_page::{self, StartPage};
 use crate::views::textures::TextureCache;
 use dock::DockHost;
 
-/// The app id every window carries, so GNOME groups them under one application.
+/// The application's name: the title of a window that shows no document.
 const APP_ID: &str = "refdesk";
 
 /// The size a new window opens with. Its position is up to the compositor (Wayland).
@@ -78,9 +79,9 @@ pub fn show_all(ui: &mut Ui, state: &mut AppState, queue: &mut Vec<Action>) {
         let id = state.windows[index].id;
         // A window restored from the session opens at its saved size (WP-41).
         let geom = state.memory.initial_geometry(id);
-        let mut builder = ViewportBuilder::default()
+        // The app id (GNOME groups the windows under one application) or the icon (Windows).
+        let mut builder = crate::platform::with_app_identity(ViewportBuilder::default())
             .with_title(window_title(state, index))
-            .with_app_id(APP_ID)
             .with_inner_size(geom.map_or(NEW_WINDOW_SIZE, |g| session::sane_size(g.size)));
         if geom.is_some_and(|g| g.maximized) {
             builder = builder.with_maximized(true);
@@ -125,8 +126,38 @@ fn draw_window(
             queue.extend(crate::panels::project::take_paste(&ctx, state));
         }
     }
+    if own_window {
+        let dropped = dropped_actions(&ctx.input(|i| i.raw.dropped_files.clone()));
+        if !dropped.is_empty() {
+            // What is dropped on a window opens in that window.
+            state.follow_window_focus(index);
+            queue.extend(dropped);
+        }
+    }
     Panel::top(Id::unique(("menu_bar", id))).show(ui, |ui| menu_bar(ui, state, index, queue));
     show_window(ui, state, index, queue);
+}
+
+/// What files dropped on a window from the file manager ask for (OPEN-8, PORT-11): folders
+/// open as the workspace, then the files open, as when they are named on the command line.
+/// A drop without a path is ignored. Telling a folder from a file is one look at the disk per
+/// item.
+pub fn dropped_actions(dropped: &[egui::DroppedFileHandle]) -> Vec<Action> {
+    let (folders, files): (Vec<PathBuf>, Vec<PathBuf>) = dropped
+        .iter()
+        .map(|f| f.path().to_path_buf())
+        .filter(|p| !p.as_os_str().is_empty())
+        .partition(|p| p.is_dir());
+    let mut actions: Vec<Action> = folders.into_iter().map(Action::OpenFolder).collect();
+    if !files.is_empty() {
+        actions.push(Action::OpenFiles(
+            files
+                .into_iter()
+                .map(|path| OpenTarget { path, page: None })
+                .collect(),
+        ));
+    }
+    actions
 }
 
 /// Sets the title of the root viewport, only when it changed (child viewports get theirs from
@@ -836,6 +867,64 @@ mod tests {
     use crate::i18n::{current_lang, lookup};
     use crate::windows::dock::SplitDir;
     use egui::{Pos2, Rect, vec2};
+
+    /// Files dropped on the window from the file manager (OPEN-8, PORT-11), through a real frame.
+    #[test]
+    fn dropped_files_open_and_dropped_folders_become_the_workspace() {
+        let dir = std::env::temp_dir().join(format!("refdesk-test-drop-{}", std::process::id()));
+        let folder = dir.join("specs");
+        std::fs::create_dir_all(&folder).expect("create folder");
+        let (pdf, md) = (dir.join("a.pdf"), dir.join("notes.md"));
+        #[derive(Debug)]
+        struct Dropped(PathBuf);
+        impl egui::DroppedFile for Dropped {
+            fn path(&self) -> &std::path::Path {
+                &self.0
+            }
+            fn bytes(&self) -> Result<Vec<u8>, String> {
+                std::fs::read(&self.0).map_err(|e| e.to_string())
+            }
+        }
+        let dropped = |path: Option<PathBuf>| -> egui::DroppedFileHandle {
+            std::sync::Arc::new(Dropped(path.unwrap_or_default()))
+        };
+        let mut harness = egui_kittest::Harness::new_ui_state(
+            |ui, (state, queue): &mut (AppState, Vec<Action>)| show_all(ui, state, queue),
+            (AppState::new(), Vec::new()),
+        );
+        harness.run_steps(1);
+        harness.state_mut().1.clear();
+        harness.input_mut().dropped_files = vec![
+            dropped(Some(pdf.clone())),
+            dropped(Some(folder.clone())),
+            dropped(None),
+            dropped(Some(md.clone())),
+        ];
+        harness.step();
+        let queue = &harness.state().1;
+        assert_eq!(
+            queue,
+            &vec![
+                Action::OpenFolder(folder.clone()),
+                Action::OpenFiles(vec![
+                    OpenTarget {
+                        path: pdf,
+                        page: None
+                    },
+                    OpenTarget {
+                        path: md,
+                        page: None
+                    },
+                ]),
+            ]
+        );
+        // The next frame has nothing dropped.
+        harness.state_mut().1.clear();
+        harness.step();
+        assert!(harness.state().1.is_empty(), "{:?}", harness.state().1);
+        assert!(dropped_actions(&[]).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     /// How a test path shows once the app has normalized it (`C:\\…` on Windows).
     fn shown(path: &str) -> String {

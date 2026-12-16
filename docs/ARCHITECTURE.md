@@ -23,7 +23,7 @@
 | R-8 | 사용자 데이터 파일은 임시 파일에 쓴 뒤 rename 한다. 읽기에 실패하면 기본값으로 뜨고 원본은 `.bad` 로 남긴다 |
 | R-9 | 깨진 PDF, 없는 파일, 깨진 설정으로 panic 하지 않는다. `Result` 로 올려 화면에 표시한다. `unwrap`/`expect` 는 테스트 코드와, 불가능함을 주석으로 설명한 곳에만 쓴다 |
 | R-10 | 판단 로직(히스토리 규칙, 목적지 해석, 배치 계산, 검색 정규화, diff)은 core 에 두고 단위 테스트한다. app 은 그리기와 입력 연결만 한다 |
-| R-11 | 운영체제마다 다른 코드(`#[cfg(unix)]`·`#[cfg(windows)]`·`#[cfg(target_os = …)]`, `std::os::unix`·`std::os::windows`, `windows-sys`)는 `crates/core/src/platform/` 과 `crates/app/src/platform/` 안에만 둔다. 다른 모듈은 그 함수를 부른다(§4.18). 예외: 테스트 코드, `Cargo.toml` 의 대상별 의존성 |
+| R-11 | 운영체제마다 다른 코드(`#[cfg(unix)]`·`#[cfg(windows)]`·`#[cfg(target_os = …)]`, `std::os::unix`·`std::os::windows`, `windows-sys`)는 `crates/core/src/platform/` 과 `crates/app/src/platform/` 안에만 둔다. 다른 모듈은 그 함수를 부른다(§4.18). 예외: 테스트 코드, `Cargo.toml` 의 대상별 의존성, 크레이트 속성이라 `main.rs` 에만 둘 수 있는 `#![cfg_attr(not(test), windows_subsystem = "windows")]`(PORT-10), 실행 파일 리소스를 넣는 `crates/app/build.rs`(WP-103) |
 
 ## 2. 작업 공간
 
@@ -64,10 +64,14 @@ Markdown(WP-98, §4.17): `mupdf` 에 기능 `html`, `svg` 를 더한다(MuPDF �
 Windows(§4.18, §9): `windows-sys` 0.61(Win32 API — 이름 있는 파이프, `ShellExecuteExW`, `AssocIsDangerous`, `GetSystemPowerStatus`,
 `AllowSetForegroundWindow`, AppUserModelID, 사용자 언어. `[target.'cfg(windows)'.dependencies]` 에 두고 기능은 쓰는 것만 켠다.
 WP-100 이 core 에 켠 것: `Win32_Foundation`, `Win32_Security`, `Win32_Security_Authorization`, `Win32_Storage_FileSystem`,
-`Win32_System_IO`, `Win32_System_Pipes`, `Win32_System_RemoteDesktop`, `Win32_System_Threading`, `Win32_UI_WindowsAndMessaging`), app 의 빌드 의존성 `winresource`(실행 파일에 아이콘과
-매니페스트를 넣는다), `jiff` 에 `tzdb-bundle-platform`(Windows 에는 시스템 tzdb 가 없다). Linux 전용 기능은 대상별로 가른다:
-`rfd` 의 `xdg-portal`·`wayland`, `arboard` 의 `wayland-data-control`, `font-kit` 의 `source-fontconfig-dlopen`
-(`[target.'cfg(target_os = "linux")'.dependencies]`).
+`Win32_System_IO`, `Win32_System_Pipes`, `Win32_System_RemoteDesktop`, `Win32_System_Threading`, `Win32_UI_WindowsAndMessaging`.
+WP-103 이 더한 것: core 에 `Win32_Globalization`(표시 언어), `Win32_System_Power`(배터리), app 에 `Win32_Foundation`, `Win32_System_Com`,
+`Win32_System_Console`, `Win32_System_Registry`(`SHELLEXECUTEINFOW` 가 요구), `Win32_UI_Shell`, `Win32_UI_WindowsAndMessaging`),
+core 의 `dwrote` 0.11(Windows 만, DirectWrite 로 시스템 글꼴 찾기 — font-kit 의 Windows 소스가 쓰던 같은 크레이트, `default-features = false`),
+app 의 빌드 의존성 `winresource` 0.1(Windows 만, `default-features = false`. 실행 파일에 아이콘·버전 정보·매니페스트를 넣는다,
+`crates/app/build.rs`, `crates/app/refdesk.exe.manifest`), `jiff` 에 `tzdb-bundle-platform`(Windows 에는 시스템 tzdb 가 없다). Linux 전용 기능은 대상별로 가른다:
+`rfd` 의 `xdg-portal`·`wayland`, `arboard` 의 `wayland-data-control`, `font-kit` 의 `source-fontconfig-dlopen`, `mupdf` 의 `system-fonts`
+(`[target.'cfg(target_os = "linux")'.dependencies]`). core 의 `font-kit` 은 `cfg(unix)` 에만 있다(Windows 는 `dwrote` 를 바로 쓴다).
 
 **mupdf 는 패치한 사본을 쓴다(WP-100)**: mupdf 0.8.0 은 Windows(MSVC)에서 컴파일되지 않는다
 (`error[E0425]: cannot find type max_align_t`, `src/device/native.rs`). 최신 LLVM(22)의 bindgen 이 `mupdf-sys` 바인딩에
@@ -752,9 +756,11 @@ pub(crate) fn ipc_remove_endpoint(endpoint: &Path);
 | `is_executable` | 실행 비트 | `false` (WP-102) |
 | `is_dangerous_to_open` | 실행 비트 또는 `.desktop` | 문서(`.pdf`, `.md`, `.markdown`)가 아니면 `true` (WP-102: 실행 형식 목록 + `PATHEXT` + `AssocIsDangerous`) |
 | `is_remote` | `false` | `is_unc_or_device_path` (WP-102: 예약 장치 이름, `file://서버/`) |
-| `on_battery` | `power_supply_on_battery("/sys/class/power_supply")` | `None` — 모름, 전원으로 친다 (WP-103: `GetSystemPowerStatus`) |
-| `ui_language` | `LANG` | `None` — 영어 (WP-103: 사용자 표시 언어) |
-| 글꼴 목록(`engine/backend.rs` 의 대체 글꼴, Markdown CSS) | Noto CJK, Nanum, D2Coding … | 같은 목록 끝에 `Malgun Gothic`(한글), `Consolas`(코드)를 덧붙였을 뿐 (WP-103: Yu Gothic, Segoe UI Symbol/Emoji …) |
+| `on_battery` | `power_supply_on_battery("/sys/class/power_supply")` | `GetSystemPowerStatus` → `power_status_on_battery`: 배터리 없음 `Some(false)`, AC 아님 `Some(true)`, AC `Some(false)`, 모름 `None`(전원으로 친다) (WP-103) |
+| `ui_language` | `LANG` | `GetUserPreferredUILanguages` 의 첫 언어(`ko-KR` 같은 BCP 47 이름). app 의 `lang_from_env_value` 가 `_ - . @` 앞의 언어 부분이 `ko` 면 한국어 (WP-103) |
+| `fonts::named_font` / `fonts::cjk_font` — MuPDF 가 이름으로 찾는 글꼴(CSS `font-family`, 내장되지 않은 PDF 글꼴) | `None` — mupdf 의 `system-fonts`(font-kit + fontconfig)가 답한다 | mupdf 의 `system-fonts` 는 끈다(없는 이름마다 설치된 글꼴 파일을 전부 읽었다 — Markdown 하나에 2분 반). DirectWrite(`dwrote`)의 가족 이름 조회 → PostScript 이름 표(처음 필요할 때 한 번, 글꼴의 정보 문자열로) → `name_guesses`(`ArialMT`, `Arial,Bold`, 부분 집합 접두사). 찾은 것·못 찾은 것 모두 (이름, 굵기, 기울임)별로 프로세스 동안 캐시. CJK 는 `cjk_names` 표(Batang, Gulim, MS-Mincho … 뒤에 Malgun Gothic, Yu Gothic 등) (WP-103) |
+| `fonts::fallback_font` — 글리프가 없을 때(MuPDF 의 fallback 요청) | font-kit `select_best_match`: Noto CJK KR, Noto Sans KR, NanumGothic, UnDotum, Malgun Gothic / Noto Sans CJK JP … / Noto Sans Symbols2 … | DirectWrite: 한글·한자 Malgun Gothic, 가나 Yu Gothic·Meiryo·MS Gothic, 기호 Segoe UI Symbol·Segoe UI Emoji. 양쪽 모두 (문자 체계, 굵기)별 캐시 (WP-103) |
+| `fonts::css_fonts` — Markdown CSS 의 `font-family` | 본문 Noto Sans CJK KR, Noto Sans KR, NanumGothic, Malgun Gothic / 코드 Noto Sans Mono CJK KR, D2Coding, NanumGothicCoding, Consolas (그대로) | 본문 Malgun Gothic / 코드 Consolas, Cascadia Mono — Windows 에 없는 Linux 이름을 앞에 두지 않는다 (WP-103) |
 
 아직 없는 것(그 WP 가 더한다): `canonical`, `path_key`, `is_hidden`, `check_file_name`·`sanitize_file_name`, `same_entry` (WP-101, PORT-5·8).
 
@@ -762,19 +768,39 @@ pub(crate) fn ipc_remove_endpoint(endpoint: &Path);
 
 ```rust
 pub fn open_with_default(target: &OsStr) -> Result<(), String>;   // 블록한다. 스레드에서 부른다(explorer::SystemOpener)
+pub fn show_in_file_manager(file: &Path) -> Result<(), String>;    // 블록한다. "파일 관리자에서 보기"(파일)
+pub const APP_USER_MODEL_ID: &str = "desafin.refdesk";             // WP-105 의 시작 메뉴 바로 가기도 같은 값
+pub fn set_app_identity();                                         // main, 첫 창 전에
+pub fn with_app_identity(builder: egui::ViewportBuilder) -> egui::ViewportBuilder;  // 모든 창
+pub fn attach_console();                                           // main 의 맨 처음
 pub fn wl_copy_program() -> Option<PathBuf>;                       // 캡처의 이미지 복사
+// 순수 함수(양쪽에서 테스트)
+pub fn explorer_select_argument(path: &str) -> Result<String, String>;  // `/select,"C:\…"`
+pub fn shell_target(target: &str) -> Result<&str, String>;              // NUL 이 든 대상은 거절
+pub fn ico_png_entry(ico: &[u8], size: u32) -> Option<&[u8]>;          // assets/refdesk.ico 의 PNG 항목
 ```
 
 | 함수 | Linux | Windows |
 |---|---|---|
-| `open_with_default` | `xdg-open` | 오류를 돌려준다 (WP-103: `ShellExecuteExW("open")`, `explorer.exe /select,` — `cmd /c start` 는 쓰지 않는다) |
+| `open_with_default` | `xdg-open` | `ShellExecuteExW("open")`, `SEE_MASK_NOASYNC \| SEE_MASK_FLAG_NO_UI`(Windows 의 오류 상자 대신 시스템 오류 글을 돌려주어 상태 표시줄에 보인다), 그 스레드에 COM(STA). `cmd /c start` 는 쓰지 않는다 (WP-103) |
+| `show_in_file_manager` | 부모 폴더를 `open_with_default`(전과 같다) | `%SystemRoot%\explorer.exe /select,"경로"`(파일이 선택된 채 폴더가 열린다). 인자는 `raw_arg` 로 그대로, `\\?\` 접두사를 떼고 `/` 를 `\` 로 (WP-103) |
+| `set_app_identity` | 없음 | `SetCurrentProcessExplicitAppUserModelID(APP_USER_MODEL_ID)` — 작업 표시줄 묶음 (WP-103) |
+| `with_app_identity` | `with_app_id("refdesk")`(GNOME 이 `refdesk.desktop` 과 맞춘다) | `with_icon`(`assets/refdesk.ico` 의 256 항목, 한 번 디코드한 같은 `Arc`) — 제목 표시줄·Alt+Tab. 탐색기·작업 표시줄의 exe 아이콘은 리소스 (WP-103) |
+| `attach_console` | 없음 | `AttachConsole(ATTACH_PARENT_PROCESS)`, 비어 있는 표준 출력·오류만 `CONOUT$` 로(GUI 프로그램은 붙어도 표준 핸들을 받지 못한다. 부모가 파일·파이프로 돌린 것은 그대로) — 터미널에서 띄우면 `--help`·`--version`·`--translate`·인자 오류·로그(표준 오류)가 그 터미널로. 탐색기에서 띄우면 붙을 콘솔이 없어 로그는 버려진다(Linux 데스크톱 실행과 같다) (WP-103, PORT-10) |
 | `wl_copy_program` | Wayland 세션이면 `PATH` 의 `wl-copy` | `None`(arboard/egui 만) |
 
-WP-103 이 더할 것: `set_app_identity()`·창 아이콘(Linux `with_app_id("refdesk")`, Windows AppUserModelID + 실행 파일 아이콘 리소스),
-`attach_console()`(GUI 서브시스템으로 빌드하고 `--help`·`--version` 때 부모 콘솔에 붙는다, PORT-10).
+실행 파일(WP-103, PORT-9·10): `main.rs` 의 `#![cfg_attr(not(test), windows_subsystem = "windows")]` 로 GUI 서브시스템(콘솔 창이 뜨지 않는다).
+디버그 빌드도 같다 — 가상 머신에서 확인하는 것이 배포되는 것과 같아야 하고, 디버그 로그도 터미널에서 띄우면 `attach_console` 로 그 터미널에 나온다.
+테스트 실행 파일은 빼서 cargo 가 출력을 읽는다. `crates/app/build.rs` 가 Windows 에서만 `winresource` 로 아이콘(`assets/refdesk.ico`:
+16, 20, 24, 32, 40, 48, 64, 256 — `scripts/make-ico.py` 가 `assets/refdesk.svg` 에서 크기마다 그린 PNG), 버전 정보, 매니페스트
+(`crates/app/refdesk.exe.manifest`: Windows 10/11 `supportedOS`, Common Controls 6, `asInvoker`, `PerMonitorV2, PerMonitor` DPI 인식,
+`longPathAware`)를 넣는다. DPI 인식은 winit 이 시작할 때 부르는 `SetProcessDpiAwarenessContext(PER_MONITOR_AWARE_V2)` 와 같은 값이라
+winit 의 호출은 이미 정해진 값을 만나 아무것도 바꾸지 않는다.
 `AllowSetForegroundWindow(ASFW_ANY)` 는 앱이 아니라 core 의 `ipc_connect`(Windows)가 보내기 직전에 부른다(PORT-4).
 
-끌어다 놓기(PORT-11)는 egui 의 `dropped_files` 를 받아 `Action` 으로 바꾸는 것이라 운영체제와 무관하다(Wayland 에서는 그 이벤트가 오지 않을 뿐).
+끌어다 놓기(PORT-11, OPEN-8)는 `windows::draw_window` 가 그 창의 `raw.dropped_files` 를 `windows::dropped_actions` 로 바꾼다:
+폴더는 `OpenFolder`(작업 폴더), 파일은 한 번의 `OpenFiles` — 명령줄로 받은 것과 같다. 놓은 창이 초점을 받아 그 창에 열린다.
+운영체제와 무관한 코드다(Wayland 에서는 그 이벤트가 오지 않을 뿐).
 
 ### 4.12 testutil — 테스트용 PDF
 
