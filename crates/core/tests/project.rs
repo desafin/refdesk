@@ -1031,3 +1031,163 @@ fn folders_are_made_and_entries_renamed_only_inside_the_project() {
     assert!(root.join("b.pdf").is_file());
     assert!(!dir.path().join("b.pdf").exists());
 }
+
+// ---------------------------------------------------------------------------------------------
+// Names and the data folder on each system (WP-101, PORT-8)
+
+#[test]
+fn a_rename_that_only_changes_the_case_renames() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = new_project(dir.path());
+    write(&root.join("a.pdf"), b"a");
+    write(&root.join("Docs/x.pdf"), b"x");
+    write(&root.join("b.pdf"), b"b");
+
+    assert_eq!(
+        project::rename(&root, Path::new("a.pdf"), Path::new("A.pdf")).unwrap(),
+        root.join("A.pdf")
+    );
+    assert_eq!(
+        project::rename(&root, Path::new("Docs"), Path::new("docs")).unwrap(),
+        root.join("docs")
+    );
+    let listed = files_below(&root);
+    for name in ["A.pdf", "docs/x.pdf", "b.pdf"] {
+        assert!(listed.iter().any(|f| f == name), "{name} in {listed:?}");
+    }
+    assert!(
+        !listed
+            .iter()
+            .any(|f| f == "a.pdf" || f.starts_with("Docs/"))
+    );
+    // Onto another file it is still a clash, in any case.
+    assert!(matches!(
+        project::rename(&root, Path::new("A.pdf"), Path::new("b.pdf")),
+        Err(ProjectError::Exists(_))
+    ));
+    assert_eq!(fs::read(root.join("b.pdf")).unwrap(), b"b");
+}
+
+#[test]
+fn a_project_can_be_renamed_to_its_name_in_another_case() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = new_project(dir.path());
+    let mut project = Project::open(&root).unwrap();
+    project.rename("PROJ").unwrap();
+    assert_eq!(Project::open(&root).unwrap().name(), "PROJ");
+    project.rename("proj").unwrap();
+    assert_eq!(Project::open(&root).unwrap().name(), "proj");
+}
+
+#[test]
+fn the_data_folder_cannot_be_touched_by_any_name_that_names_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = new_project(dir.path());
+    write(&root.join("b.pdf"), b"b");
+    trash_at(&root, Path::new("b.pdf"), 5).unwrap();
+    write(&root.join("b.pdf"), b"b");
+    let windows =
+        refdesk_core::platform::NameRules::CURRENT == refdesk_core::platform::NameRules::Windows;
+    for name in [
+        ".refdesk",
+        ".REFDESK",
+        ".refdesk.",
+        ".refdesk ",
+        ".ReFdEsK. ",
+    ] {
+        let names_it = name == ".refdesk" || windows;
+        assert_eq!(
+            project::is_data_dir_name(std::ffi::OsStr::new(name)),
+            names_it,
+            "{name}"
+        );
+        if !names_it {
+            continue;
+        }
+        let protected =
+            |r: Result<PathBuf, ProjectError>| matches!(r, Err(ProjectError::Protected(_)));
+        assert!(
+            protected(project::rename(&root, Path::new(name), Path::new("data"))),
+            "{name}"
+        );
+        assert!(
+            protected(project::rename(
+                &root,
+                Path::new("b.pdf"),
+                &Path::new(name).join("b.pdf")
+            )),
+            "{name}"
+        );
+        assert!(
+            protected(project::rename(&root, Path::new("b.pdf"), Path::new(name))),
+            "{name}"
+        );
+        assert!(
+            protected(create_folder(&root, &Path::new(name).join("x"))),
+            "{name}"
+        );
+        assert!(
+            matches!(
+                trash_at(&root, Path::new(name), 6),
+                Err(ProjectError::Protected(_))
+            ),
+            "{name}"
+        );
+        assert!(
+            matches!(
+                trash_at(&root, &Path::new(name).join("trash"), 6),
+                Err(ProjectError::Protected(_))
+            ),
+            "{name}"
+        );
+        // Importing into it is refused too.
+        let source = dir.path().join("in/c.pdf");
+        write(&source, b"c");
+        let snap = run_import(&root, vec![source], name, ASK);
+        assert!(
+            matches!(snap.results[0].outcome, ImportOutcome::Failed(_)),
+            "{name}: {:?}",
+            snap.results
+        );
+    }
+    assert!(root.join("b.pdf").is_file());
+    assert_eq!(list_trash(&root).unwrap().len(), 1);
+    assert!(!files_below(&root).iter().any(|f| f.ends_with("c.pdf")));
+}
+
+#[cfg(windows)]
+#[test]
+fn on_windows_files_with_the_hidden_attribute_are_not_imported() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = new_project(dir.path());
+    let src = dir.path().join("src");
+    write(&src.join("shown.pdf"), b"1");
+    write(&src.join("secret.pdf"), b"2");
+    write(&src.join("Hidden dir/inside.pdf"), b"3");
+    set_hidden(&src.join("secret.pdf"));
+    set_hidden(&src.join("Hidden dir"));
+    let snap = run_import(&root, vec![src.clone()], "", ASK);
+    assert_eq!(
+        outcomes(&snap),
+        vec![("src/shown.pdf".to_owned(), ImportOutcome::Imported)]
+    );
+    let snap = run_import(&root, vec![src.join("secret.pdf")], "", ASK);
+    assert_eq!(
+        outcomes(&snap),
+        vec![(
+            "secret.pdf".to_owned(),
+            ImportOutcome::Skipped(SkipReason::Hidden)
+        )]
+    );
+}
+
+/// Gives `path` the hidden attribute.
+#[cfg(windows)]
+fn set_hidden(path: &Path) {
+    let status = std::process::Command::new("attrib")
+        .arg("+h")
+        .arg(path)
+        .status()
+        .unwrap();
+    assert!(status.success());
+}

@@ -738,10 +738,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg_attr(
-        windows,
-        ignore = "WP-101: canonicalize gives \\\\?\\C:\\… (PORT-5 normal paths)"
-    )]
     fn copy_location_gives_the_file_and_the_page_being_read_and_tells_so() {
         let pdf = spec_doc("wp58-loc");
         let mut rig = Rig::new();
@@ -760,10 +756,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg_attr(
-        windows,
-        ignore = "WP-101: canonicalize gives \\\\?\\C:\\… (PORT-5 normal paths)"
-    )]
     fn copy_location_takes_the_page_where_the_selection_starts() {
         let pdf = spec_doc("wp58-loc-sel");
         let mut rig = Rig::new();

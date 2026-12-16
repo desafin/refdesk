@@ -221,8 +221,10 @@ impl Stamp {
 }
 
 /// `name` with the characters a file name cannot hold replaced by `_`: the path separator, the
-/// characters Windows and some file systems reject, and control characters. A name that is empty
-/// or only dots becomes `capture`; a long one is cut.
+/// characters Windows and some file systems reject, and control characters. Then the rules of
+/// this system ([`refdesk_core::platform::sanitize_file_name`]: on Windows no dot or space at the
+/// end and no device name such as `CON`, PORT-8). A name that is empty or only dots becomes
+/// `capture`; a long one is cut.
 pub fn sanitize_file_name(name: &str) -> String {
     let bad = |c: char| {
         c.is_control() || matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|')
@@ -232,7 +234,7 @@ pub fn sanitize_file_name(name: &str) -> String {
         .map(|c| if bad(c) { '_' } else { c })
         .take(MAX_NAME_CHARS)
         .collect();
-    let clean = clean.trim().to_string();
+    let clean = refdesk_core::platform::sanitize_file_name(clean.trim());
     if clean.chars().all(|c| c == '.') {
         "capture".to_string()
     } else {
@@ -1726,6 +1728,23 @@ mod tests {
         assert_eq!(capture_file_stem("a/b", 0, STAMP), "a_b-p1-20260102-030405");
         let long = "x".repeat(500);
         assert_eq!(sanitize_file_name(&long).chars().count(), MAX_NAME_CHARS);
+    }
+
+    #[test]
+    fn capture_names_follow_the_rules_of_this_system() {
+        let windows = refdesk_core::platform::NameRules::CURRENT
+            == refdesk_core::platform::NameRules::Windows;
+        let expect = |linux: &str, win: &str| {
+            if windows {
+                win.to_owned()
+            } else {
+                linux.to_owned()
+            }
+        };
+        assert_eq!(sanitize_file_name("CON"), expect("CON", "CON_"));
+        assert_eq!(sanitize_file_name("nul.txt"), expect("nul.txt", "nul_.txt"));
+        assert_eq!(sanitize_file_name("report."), expect("report.", "report"));
+        assert_eq!(sanitize_file_name(". ."), expect(". .", "capture"));
     }
 
     #[test]

@@ -21,6 +21,7 @@ use notify::event::{CreateKind, ModifyKind, RemoveKind, RenameMode};
 use notify::{Config, EventKind, EventKindMask, RecommendedWatcher, RecursiveMode, Watcher};
 
 use crate::engine::Notifier;
+use crate::platform::{self, PathKey};
 
 /// What an entry of the index is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -53,8 +54,9 @@ pub struct WorkspaceEntry {
 /// `entries` is in pre-order: the order of the tree drawn from top to bottom with every folder
 /// expanded. Inside one folder the sub-folders come first, then the files, each by
 /// [`natural_cmp`] of the name. A folder with no document file anywhere below it is not in the list
-/// (unless the scan was asked to keep them, [`ScanOptions`]), and neither is anything whose name
-/// starts with `.`. The root itself is not an entry.
+/// (unless the scan was asked to keep them, [`ScanOptions`]), and neither is anything hidden
+/// (a name that starts with `.`; on Windows also the hidden or system attribute,
+/// [`platform::is_hidden_entry`]). The root itself is not an entry.
 ///
 /// The lookups ([`children`], [`find`], ...) are built when the index is made. Do not change
 /// `entries` afterwards.
@@ -69,13 +71,15 @@ pub struct WorkspaceIndex {
     pub entries: Vec<WorkspaceEntry>,
     /// Whether the scan stopped at a limit and the list is therefore incomplete.
     pub truncated: bool,
-    /// `root` with `.` and `..` resolved by name.
-    norm_root: PathBuf,
-    /// The real path of `root`, when it differs from `norm_root`.
-    real_root: Option<PathBuf>,
+    /// The key of `root` with `.` and `..` resolved by name.
+    norm_root: PathKey,
+    /// The key of the real path of `root`, when it differs from `norm_root`.
+    real_root: Option<PathKey>,
     top: Vec<u32>,
     children: Vec<Vec<u32>>,
-    by_path: HashMap<PathBuf, u32>,
+    /// Entries by the key of their path below the root ([`platform::path_key`]: on Windows a
+    /// path in another case finds the entry too).
+    by_path: HashMap<PathKey, u32>,
     files: usize,
     dirs: usize,
 }
@@ -109,16 +113,18 @@ impl WorkspaceIndex {
                     }
                 }
             }
-            if let Some(key) = normalize(&entry.rel_path) {
-                by_path.insert(key, idx);
+            if let Some(rel) = normalize(&entry.rel_path) {
+                by_path.insert(platform::path_key(&rel), idx);
             }
             match entry.kind {
                 EntryKind::Dir => dirs += 1,
                 EntryKind::Pdf => files += 1,
             }
         }
-        let norm_root = normalize(&root).unwrap_or_else(|| root.clone());
-        let real_root = real_root.filter(|r| *r != norm_root);
+        let norm_root = platform::path_key(&normalize(&root).unwrap_or_else(|| root.clone()));
+        let real_root = real_root
+            .map(|r| platform::path_key(&r))
+            .filter(|r| *r != norm_root);
         WorkspaceIndex {
             root,
             entries,
@@ -186,19 +192,21 @@ impl WorkspaceIndex {
 
     /// The entry for a path, given absolute (below the root) or relative to the root. `.` and
     /// `..` are resolved by name; the disk is not read, so a symbolic link is not resolved and
-    /// the path need not exist. `None` for the root itself, a path outside the root and a path
-    /// that is not in the index.
+    /// the path need not exist. Paths are compared by [`platform::path_key`] (on Windows case
+    /// and `/` or `\` do not matter). `None` for the root itself, a path outside the root and a
+    /// path that is not in the index.
     pub fn find(&self, path: &Path) -> Option<u32> {
-        let normal = normalize(path)?;
-        let rel = if normal.is_absolute() {
-            match normal.strip_prefix(&self.norm_root) {
+        let key = platform::path_key(&normalize(path)?);
+        let key = key.as_path();
+        let rel = if key.is_absolute() {
+            match key.strip_prefix(self.norm_root.as_path()) {
                 Ok(rel) => rel,
-                Err(_) => normal.strip_prefix(self.real_root.as_ref()?).ok()?,
+                Err(_) => key.strip_prefix(self.real_root.as_ref()?.as_path()).ok()?,
             }
         } else {
-            normal.as_path()
+            key
         };
-        self.by_path.get(rel).copied()
+        self.by_path.get(&platform::path_key(rel)).copied()
     }
 
     /// The document entries in display order.
@@ -315,7 +323,7 @@ impl Default for ScanLimits {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ScanOptions {
     /// Folders without any PDF below them are listed too (a project's explorer shows the folders
-    /// the user made before anything is imported into them). Names starting with `.` are still
+    /// the user made before anything is imported into them). Hidden names are still
     /// left out.
     pub keep_empty_dirs: bool,
 }
@@ -341,7 +349,7 @@ fn list_dir(dir: &Path) -> io::Result<Vec<Child>> {
     for item in fs::read_dir(dir)? {
         let Ok(item) = item else { continue };
         let name = item.file_name();
-        if name.as_encoded_bytes().first() == Some(&b'.') {
+        if platform::is_hidden_entry(&item) {
             continue;
         }
         let Ok(file_type) = item.file_type() else {
@@ -361,14 +369,14 @@ fn list_dir(dir: &Path) -> io::Result<Vec<Child>> {
                 continue;
             };
             if meta.is_dir() {
-                match fs::canonicalize(&path) {
+                match platform::canonical(&path) {
                     Ok(real) => (true, Some(real)),
                     Err(_) => continue,
                 }
             } else if meta.is_file() {
                 // The link's own name counts, and so does the name of what it points to.
                 let pdf = is_doc_name(&name)
-                    || fs::canonicalize(&path).is_ok_and(|real| is_doc_name(real.as_os_str()));
+                    || platform::canonical(&path).is_ok_and(|real| is_doc_name(real.as_os_str()));
                 if !pdf {
                     continue;
                 }
@@ -535,7 +543,7 @@ pub fn scan_with(
     if cancel.load(AtomicOrdering::Relaxed) {
         return Err(interrupted());
     }
-    let real = fs::canonicalize(root)?;
+    let real = platform::canonical(root)?;
     let listing = list_dir(root)?;
     let mut scanner = Scanner {
         limits,
@@ -729,7 +737,7 @@ enum WatchMsg {
 
 /// Watches a workspace folder (and everything below it) for changes that matter to the tree:
 /// folders and `.pdf` files created, deleted or renamed. Other files, changes to the content of
-/// a file, and anything below a name that starts with `.` are ignored. Dropping the watcher ends
+/// a file, and anything hidden or below something hidden are ignored. Dropping the watcher ends
 /// the watch.
 pub struct WorkspaceWatcher {
     tx: mpsc::Sender<WatchMsg>,
@@ -779,23 +787,37 @@ impl WorkspaceWatcher {
         window: Duration,
         on_change: impl Fn() + Send + 'static,
     ) -> io::Result<WorkspaceWatcher> {
+        // The system's own form (`\\?\` on Windows) on purpose: the watcher hands it to the
+        // system as it is, and the paths of the changes are only compared with it.
         let root = fs::canonicalize(root)?;
         let (tx, rx) = mpsc::channel();
         let stopped = Arc::new(AtomicBool::new(false));
-        let sender = tx.clone();
-        let config = Config::default().with_event_kinds(
-            EventKindMask::CREATE | EventKindMask::REMOVE | EventKindMask::MODIFY_NAME,
-        );
-        let mut watcher = RecommendedWatcher::new(
-            move |event| {
-                let _ = sender.send(WatchMsg::Event(event));
-            },
-            config,
-        )
-        .map_err(watch_error)?;
-        watcher
-            .watch(&root, RecursiveMode::Recursive)
-            .map_err(watch_error)?;
+        let make = |extended: bool| -> notify::Result<RecommendedWatcher> {
+            let sender = tx.clone();
+            let config = Config::default()
+                .with_event_kinds(
+                    EventKindMask::CREATE | EventKindMask::REMOVE | EventKindMask::MODIFY_NAME,
+                )
+                // Windows only (other systems ignore it): removals say whether a file or a
+                // folder went, so a removed text file is not a change. Not every file system
+                // has it (NTFS does); without it every removal counts.
+                .with_windows_extended_information(extended);
+            let mut watcher = RecommendedWatcher::new(
+                move |event| {
+                    let _ = sender.send(WatchMsg::Event(event));
+                },
+                config,
+            )?;
+            watcher.watch(&root, RecursiveMode::Recursive)?;
+            Ok(watcher)
+        };
+        let watcher = match make(true) {
+            Ok(watcher) => watcher,
+            Err(e) => {
+                log::debug!("workspace watch without extended information: {e}");
+                make(false).map_err(watch_error)?
+            }
+        };
         let flag = Arc::clone(&stopped);
         std::thread::Builder::new()
             .name("refdesk-workspace-watch".to_string())
@@ -815,6 +837,16 @@ struct Batch {
     /// Renames away from a path whose partner (the rename to) has not been seen: the thing may
     /// have been moved out of the folder, which only shows once the window ends.
     moved_away: HashSet<usize>,
+    /// The same for renames that come without a tracker to pair them by (Windows sends the
+    /// old and the new name as two events, one right after the other; a move out of the folder
+    /// comes as a removal there): the number of them not yet followed by a rename to.
+    untracked_away: usize,
+}
+
+impl Batch {
+    fn pending(&self) -> bool {
+        self.changed || !self.moved_away.is_empty() || self.untracked_away > 0
+    }
 }
 
 fn watch_loop(
@@ -839,7 +871,7 @@ fn watch_loop(
             }
             Ok(WatchMsg::Event(Ok(event))) => classify(root, &event, &mut batch),
             Err(RecvTimeoutError::Timeout) => {
-                let report = batch.changed || !batch.moved_away.is_empty();
+                let report = batch.pending();
                 batch = Batch::default();
                 deadline = None;
                 if report && !stopped.load(AtomicOrdering::Relaxed) {
@@ -848,19 +880,24 @@ fn watch_loop(
                 continue;
             }
         }
-        if deadline.is_none() && (batch.changed || !batch.moved_away.is_empty()) {
+        if deadline.is_none() && batch.pending() {
             deadline = Some(Instant::now() + window);
         }
     }
 }
 
-/// Whether the path (below `root`) is, or is inside, something hidden. A path that is not below
-/// `root` counts as hidden: it is not ours.
+/// Whether the path (below `root`) is, or is inside, something hidden
+/// ([`platform::is_hidden_path`] of it and of each folder above it up to the root). A path that
+/// is not below `root` counts as hidden: it is not ours.
 fn is_hidden(root: &Path, path: &Path) -> bool {
     match path.strip_prefix(root) {
-        Ok(rel) => rel.components().any(
-            |c| matches!(c, Component::Normal(n) if n.as_encoded_bytes().first() == Some(&b'.')),
-        ),
+        Ok(rel) => {
+            let mut below = root.to_path_buf();
+            rel.components().any(|c| {
+                below.push(c);
+                matches!(c, Component::Normal(_)) && platform::is_hidden_path(&below)
+            })
+        }
         Err(_) => true,
     }
 }
@@ -904,13 +941,20 @@ fn classify(root: &Path, event: &notify::Event, batch: &mut Batch) {
                         } else if let Some(t) = tracker {
                             batch.moved_away.insert(t);
                         } else {
-                            batch.changed = true;
+                            // What it was is gone; the rename to tells (a folder or not).
+                            batch.untracked_away += 1;
                         }
                     }
                 }
                 RenameMode::To | RenameMode::Both => {
-                    if let Some(t) = tracker {
-                        batch.moved_away.remove(&t);
+                    match tracker {
+                        Some(t) => {
+                            batch.moved_away.remove(&t);
+                        }
+                        None if mode == RenameMode::To => {
+                            batch.untracked_away = batch.untracked_away.saturating_sub(1);
+                        }
+                        None => {}
                     }
                     let any_visible = event.paths.iter().any(visible);
                     // For `Both` the last path is the new one; for `To` the only one.

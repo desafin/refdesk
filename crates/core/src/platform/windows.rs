@@ -173,6 +173,117 @@ pub(super) fn ui_language() -> Option<String> {
 }
 
 // ------------------------------------------------------------------------------------------------
+// Paths and names (WP-101)
+// ------------------------------------------------------------------------------------------------
+
+pub(super) const NAME_RULES: super::NameRules = super::NameRules::Windows;
+
+pub(super) fn canonical(path: &Path) -> io::Result<PathBuf> {
+    std::fs::canonicalize(path).map(|real| plain_path(&real))
+}
+
+pub(super) fn plain_path(path: &Path) -> PathBuf {
+    match path.to_str().and_then(super::plain_windows_path) {
+        Some(plain) => PathBuf::from(plain),
+        None => path.to_path_buf(),
+    }
+}
+
+pub(super) fn path_key(path: &Path) -> PathBuf {
+    PathBuf::from(super::windows_path_key(&path.to_string_lossy()))
+}
+
+pub(super) fn same_entry(a: &Path, b: &Path) -> io::Result<bool> {
+    Ok(file_id(a)? == file_id(b)?)
+}
+
+/// The volume serial number and the file index of the entry at `path` (a link is not followed).
+fn file_id(path: &Path) -> io::Result<(u32, u64)> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Storage::FileSystem::{
+        BY_HANDLE_FILE_INFORMATION, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
+        GetFileInformationByHandle,
+    };
+    // No access is asked for: the identity needs none, so a file another program holds opens.
+    // Backup semantics open folders too.
+    let file = std::fs::OpenOptions::new()
+        .access_mode(0)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)?;
+    // SAFETY: a plain C struct; all zeros is a valid value of it.
+    let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
+    // SAFETY: `file` stays open during the call and `info` is writable.
+    if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } == FALSE {
+        return Err(io::Error::last_os_error());
+    }
+    let index = (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow);
+    Ok((info.dwVolumeSerialNumber, index))
+}
+
+pub(super) fn has_hidden_attribute(meta: &Metadata) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    super::attributes_are_hidden(meta.file_attributes())
+}
+
+pub(super) fn entry_has_hidden_attribute(entry: &std::fs::DirEntry) -> bool {
+    // The listing brought the attributes along: no system call.
+    entry.metadata().is_ok_and(|m| has_hidden_attribute(&m))
+}
+
+pub(super) fn path_has_hidden_attribute(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok_and(|m| has_hidden_attribute(&m))
+}
+
+pub(super) fn move_entry(from: &Path, to: &Path) -> io::Result<()> {
+    use windows_sys::Win32::Storage::FileSystem::MoveFileExW;
+    let (from, to) = (long_wide(from)?, long_wide(to)?);
+    let mut tries = 1;
+    loop {
+        // No MOVEFILE_REPLACE_EXISTING: an entry at `to` makes the move fail.
+        // SAFETY: both are NUL-terminated UTF-16 strings that outlive the call.
+        let result = if unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), 0) } == FALSE {
+            Err(io::Error::last_os_error())
+        } else {
+            Ok(())
+        };
+        match result {
+            Err(err) if tries < REPLACE_TRIES && held_open(&err) => {
+                tries += 1;
+                std::thread::sleep(REPLACE_PAUSE);
+            }
+            result => return result,
+        }
+    }
+}
+
+/// `path` as a NUL-terminated UTF-16 string that Win32 functions take even when it is longer
+/// than 260 characters: absolute, and in the `\\?\` form when it is long (as `std` does for
+/// its own calls).
+fn long_wide(path: &Path) -> io::Result<Vec<u16>> {
+    /// Below this length the ordinary form works (MAX_PATH less room for a short 8.3 name).
+    const SHORT: usize = 248;
+    let full = std::path::absolute(path)?;
+    let units: Vec<u16> = full.as_os_str().encode_wide().collect();
+    let unit = |c: u8| u16::from(c);
+    let (sep, dot, question) = (unit(b'\\'), unit(b'.'), unit(b'?'));
+    let prefixed =
+        units.starts_with(&[sep, sep, question, sep]) || units.starts_with(&[sep, sep, dot, sep]);
+    let mut out: Vec<u16> = if units.len() < SHORT || prefixed {
+        units
+    } else if units.starts_with(&[sep, sep]) {
+        // `\\server\share\…` → `\\?\UNC\server\share\…`
+        OsStr::new(r"\\?\UNC")
+            .encode_wide()
+            .chain(units[1..].iter().copied())
+            .collect()
+    } else {
+        OsStr::new(r"\\?\").encode_wide().chain(units).collect()
+    };
+    out.push(0);
+    Ok(out)
+}
+
+// ------------------------------------------------------------------------------------------------
 // Win32 helpers
 // ------------------------------------------------------------------------------------------------
 

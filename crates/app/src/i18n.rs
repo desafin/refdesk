@@ -1304,6 +1304,26 @@ pub const TABLE: &[Row] = &[
         "This name cannot be used (/ or a leading .)",
     ),
     (
+        "project.name.bad_char",
+        "이름에 쓸 수 없는 글자가 있습니다: {} (\\ / : * ? \" < > | 는 쓸 수 없습니다)",
+        "The name has a character that cannot be used: {} (not \\ / : * ? \" < > |)",
+    ),
+    (
+        "project.name.trailing",
+        "이름은 점(.)이나 공백으로 끝날 수 없습니다",
+        "A name cannot end with a dot or a space",
+    ),
+    (
+        "project.name.reserved",
+        "Windows 가 장치 이름으로 쓰는 이름이라 쓸 수 없습니다: {} (CON, PRN, AUX, NUL, COM1, LPT1 …)",
+        "Windows keeps this name for a device: {} (CON, PRN, AUX, NUL, COM1, LPT1 …)",
+    ),
+    (
+        "project.name.too_long",
+        "이름이 너무 깁니다(255자까지)",
+        "The name is too long (255 characters at most)",
+    ),
+    (
         "project.error.already",
         "이미 프로젝트입니다: {}",
         "Already a project: {}",

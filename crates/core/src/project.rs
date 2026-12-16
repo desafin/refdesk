@@ -34,6 +34,7 @@ use serde::{Deserialize, Serialize};
 use crate::engine::{self, Notifier};
 use crate::fingerprint::fingerprint_file;
 use crate::markdown;
+use crate::platform;
 use crate::store::atomic_write;
 use crate::workspace::{ScanLimits, scan};
 
@@ -141,14 +142,14 @@ pub fn clean_name(name: &str) -> Result<String, ProjectError> {
     }
 }
 
-/// A folder name made from a project name: `/` and control characters taken out, the spaces
-/// around it and leading dots (a hidden name) taken off, and cut to [`MAX_FOLDER_NAME_CHARS`]
-/// characters (and 200 bytes). Empty when nothing usable is left (`"..."`, `"//"`).
+/// A folder name made from a project name: the characters a name cannot hold taken out (`/` and
+/// control characters; on Windows also `\ : * ? " < > |`), the spaces around it and leading dots
+/// (a hidden name) taken off, and cut to [`MAX_FOLDER_NAME_CHARS`] characters (and 200 bytes).
+/// On Windows also no dot or space at the end and no device name (`CON` → `CON_`,
+/// [`platform::sanitize_file_name`]). Empty when nothing usable is left (`"..."`, `"//"`).
 pub fn folder_name(name: &str) -> String {
-    let kept: String = name
-        .chars()
-        .filter(|c| *c != '/' && !c.is_control())
-        .collect();
+    let rules = platform::NameRules::CURRENT;
+    let kept: String = name.chars().filter(|c| rules.allows_char(*c)).collect();
     let trimmed = kept.trim().trim_start_matches('.').trim_start();
     let mut out = String::new();
     for (count, c) in trimmed.chars().enumerate() {
@@ -157,7 +158,7 @@ pub fn folder_name(name: &str) -> String {
         }
         out.push(c);
     }
-    out.trim_end().to_owned()
+    platform::sanitize_file_name(out.trim_end())
 }
 
 /// Whether a file name is one of a document that is imported: `.pdf`, `.md` or `.markdown`
@@ -169,8 +170,10 @@ pub fn is_document_name(name: &OsStr) -> bool {
 /// Largest Markdown file whose images are looked for while importing it.
 const MAX_MARKDOWN_SCAN_BYTES: u64 = 64 * 1024 * 1024;
 
-fn is_hidden(name: &OsStr) -> bool {
-    name.as_encoded_bytes().first() == Some(&b'.')
+/// Whether `name` is the name of the project's data folder under the rules of this system: on
+/// Windows `.REFDESK`, `.refdesk.` and `.refdesk ` name the same folder as `.refdesk`.
+pub fn is_data_dir_name(name: &OsStr) -> bool {
+    platform::same_file_name(name, OsStr::new(PROJECT_DATA_DIR))
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -181,7 +184,8 @@ fn is_hidden(name: &OsStr) -> bool {
 /// # Errors
 ///
 /// [`ProjectError::Outside`] for an absolute path or one with `..`;
-/// [`ProjectError::Protected`] for a path into refdesk's data folder.
+/// [`ProjectError::Protected`] for a path into refdesk's data folder (by any name that names it,
+/// [`is_data_dir_name`]).
 pub fn clean_relative(rel: &Path) -> Result<PathBuf, ProjectError> {
     let mut out = PathBuf::new();
     for component in rel.components() {
@@ -193,7 +197,8 @@ pub fn clean_relative(rel: &Path) -> Result<PathBuf, ProjectError> {
             }
         }
     }
-    if out.components().next() == Some(Component::Normal(OsStr::new(PROJECT_DATA_DIR))) {
+    if matches!(out.components().next(), Some(Component::Normal(first)) if is_data_dir_name(first))
+    {
         return Err(ProjectError::Protected(rel.to_path_buf()));
     }
     Ok(out)
@@ -230,6 +235,10 @@ pub fn create_folder(root: &Path, rel: &Path) -> Result<PathBuf, ProjectError> {
 
 /// Renames (or moves) `from` to `to`, both below the project at `root`. Returns the new path.
 ///
+/// Where names differ only in case for the system (Windows), a rename that only changes the
+/// case (`a.pdf` → `A.pdf`) is a rename, not a clash with itself. Nothing is ever overwritten
+/// on Windows ([`platform::move_entry`]).
+///
 /// # Errors
 ///
 /// Either path is not inside the project, `from` is missing, `to` already exists, a folder
@@ -244,16 +253,18 @@ pub fn rename(root: &Path, from: &Path, to: &Path) -> Result<PathBuf, ProjectErr
     if from == to {
         return Ok(dst);
     }
-    if to.starts_with(&from) {
+    // The same path for the system, spelled in another case: `to` is `from` itself.
+    let case_only = platform::same_path(&from, &to);
+    if !case_only && platform::path_key(&to).starts_with(&platform::path_key(&from)) {
         return Err(ProjectError::Protected(to));
     }
-    if exists_no_follow(&dst) {
+    if exists_no_follow(&dst) && !(case_only && platform::same_entry(&src, &dst).unwrap_or(false)) {
         return Err(ProjectError::Exists(to));
     }
     if let Some(parent) = dst.parent() {
         fs::create_dir_all(parent).map_err(io_error(parent))?;
     }
-    fs::rename(&src, &dst).map_err(io_error(&src))?;
+    platform::move_entry(&src, &dst).map_err(io_error(&src))?;
     Ok(dst)
 }
 
@@ -589,7 +600,7 @@ pub fn trash_at(root: &Path, rel: &Path, now: i64) -> Result<TrashEntry, Project
     let moved = dest
         .parent()
         .map_or(Ok(()), fs::create_dir_all)
-        .and_then(|()| fs::rename(&src, &dest));
+        .and_then(|()| platform::move_entry(&src, &dest));
     if let Err(e) = moved {
         let _ = fs::remove_dir_all(&slot);
         return Err(io_error(&src)(e));
@@ -665,7 +676,12 @@ fn trash_seq(id: &str) -> u32 {
 /// There is no such item, or the disk refused.
 pub fn restore(root: &Path, id: &str) -> Result<PathBuf, ProjectError> {
     let trash = trash_dir(root);
-    if id.contains('/') || id.starts_with('.') || id.is_empty() {
+    let mut parts = Path::new(id).components();
+    let one_name = matches!(
+        (parts.next(), parts.next()),
+        (Some(Component::Normal(_)), None)
+    );
+    if id.contains('/') || id.starts_with('.') || !one_name {
         return Err(ProjectError::Missing(PathBuf::from(id)));
     }
     let entry =
@@ -680,7 +696,7 @@ pub fn restore(root: &Path, id: &str) -> Result<PathBuf, ProjectError> {
         fs::create_dir_all(parent).map_err(io_error(parent))?;
     }
     let src = slot.join(&entry.rel_path);
-    fs::rename(&src, &dest).map_err(io_error(&src))?;
+    platform::move_entry(&src, &dest).map_err(io_error(&src))?;
     if let Err(e) = fs::remove_dir_all(&slot) {
         log::warn!("cannot clean up {}: {e}", slot.display());
     }
@@ -1106,7 +1122,7 @@ impl<'a> ImportRun<'a> {
         policy: ConflictPolicy,
         notifier: Notifier,
     ) -> ImportRun<'a> {
-        let real_root = fs::canonicalize(&root).unwrap_or_else(|_| root.clone());
+        let real_root = platform::canonical(&root).unwrap_or_else(|_| root.clone());
         ImportRun {
             shared,
             root,
@@ -1143,7 +1159,7 @@ impl<'a> ImportRun<'a> {
     }
 
     fn inside_project(&self, path: &Path) -> bool {
-        fs::canonicalize(path).is_ok_and(|real| real.starts_with(&self.real_root))
+        platform::canonical(path).is_ok_and(|real| real.starts_with(&self.real_root))
     }
 
     fn run(&mut self, plan: Plan) {
@@ -1209,7 +1225,7 @@ impl<'a> ImportRun<'a> {
                 continue;
             };
             let dest = into.join(&name);
-            if is_hidden(&name) {
+            if platform::is_hidden_path(&source) {
                 self.result(&source, &dest, ImportOutcome::Skipped(SkipReason::Hidden));
                 continue;
             }
@@ -1230,12 +1246,12 @@ impl<'a> ImportRun<'a> {
             }
             if meta.is_dir() {
                 let mut visited = HashSet::new();
-                if let Ok(real) = fs::canonicalize(&source) {
+                if let Ok(real) = platform::canonical(&source) {
                     visited.insert(real);
                 }
                 self.walk(&source, &dest, &mut visited, &mut items);
             } else if is_document_name(&name)
-                || fs::canonicalize(&source).is_ok_and(|r| is_document_name(r.as_os_str()))
+                || platform::canonical(&source).is_ok_and(|r| is_document_name(r.as_os_str()))
             {
                 items.push(ImportItem { source, dest });
             } else {
@@ -1259,8 +1275,8 @@ impl<'a> ImportRun<'a> {
         };
         let mut names: Vec<_> = listing
             .filter_map(Result::ok)
+            .filter(|e| !platform::is_hidden_entry(e))
             .map(|e| e.file_name())
-            .filter(|n| !is_hidden(n))
             .collect();
         names.sort_by(|a, b| {
             crate::workspace::natural_cmp(&a.to_string_lossy(), &b.to_string_lossy())
@@ -1279,7 +1295,7 @@ impl<'a> ImportRun<'a> {
                 continue;
             }
             if meta.is_dir() {
-                let Ok(real) = fs::canonicalize(&path) else {
+                let Ok(real) = platform::canonical(&path) else {
                     continue;
                 };
                 if visited.insert(real) {
@@ -1287,7 +1303,7 @@ impl<'a> ImportRun<'a> {
                 }
             } else if meta.is_file() {
                 if is_document_name(&name)
-                    || fs::canonicalize(&path).is_ok_and(|r| is_document_name(r.as_os_str()))
+                    || platform::canonical(&path).is_ok_and(|r| is_document_name(r.as_os_str()))
                 {
                     items.push(ImportItem {
                         source: path,
@@ -1316,7 +1332,7 @@ impl<'a> ImportRun<'a> {
                 }
             };
             let name = item.source.file_name().unwrap_or_default();
-            if is_hidden(name) {
+            if platform::is_hidden_path(&item.source) {
                 self.result(
                     &item.source,
                     &dest,
@@ -1332,7 +1348,7 @@ impl<'a> ImportRun<'a> {
                     ImportOutcome::Skipped(SkipReason::InsideProject),
                 );
             } else if !is_document_name(name)
-                && !fs::canonicalize(&item.source).is_ok_and(|r| is_document_name(r.as_os_str()))
+                && !platform::canonical(&item.source).is_ok_and(|r| is_document_name(r.as_os_str()))
             {
                 self.result(
                     &item.source,
@@ -1370,7 +1386,7 @@ impl<'a> ImportRun<'a> {
 
     /// The images of one item to copy along with it, when it is a Markdown document.
     fn images_of(&mut self, item: &ImportItem, taken: &mut HashSet<PathBuf>) -> Vec<ImportItem> {
-        let real = fs::canonicalize(&item.source).unwrap_or_else(|_| item.source.clone());
+        let real = platform::canonical(&item.source).unwrap_or_else(|_| item.source.clone());
         let is_markdown = item
             .source
             .file_name()
@@ -1392,16 +1408,18 @@ impl<'a> ImportRun<'a> {
         let dest_dir = item.dest.parent().unwrap_or(Path::new(""));
         let mut out = Vec::new();
         for image in markdown::local_images(&text, dir) {
-            let Ok(real_image) = fs::canonicalize(&image) else {
+            let Ok(real_image) = platform::canonical(&image) else {
                 continue;
             };
             let Ok(rel) = real_image.strip_prefix(dir) else {
                 self.snap.images_outside += 1;
                 continue;
             };
-            let hidden = rel
-                .components()
-                .any(|c| matches!(c, Component::Normal(n) if is_hidden(n)));
+            let mut below = dir.to_path_buf();
+            let hidden = rel.components().any(|c| {
+                below.push(c);
+                matches!(c, Component::Normal(_)) && platform::is_hidden_path(&below)
+            });
             if hidden || self.inside_project(&real_image) {
                 continue;
             }
@@ -1559,7 +1577,7 @@ impl<'a> ImportRun<'a> {
         fs::create_dir_all(dir).map_err(CopyError::Io)?;
         let tmp = dir.join(format!(".{}{IMPORTING_SUFFIX}", name.to_string_lossy()));
         let result = self.copy_to(source, &tmp, meta);
-        let result = result.and_then(|()| fs::rename(&tmp, dest).map_err(CopyError::Io));
+        let result = result.and_then(|()| platform::move_entry(&tmp, dest).map_err(CopyError::Io));
         if result.is_err() {
             let _ = fs::remove_file(&tmp);
         }

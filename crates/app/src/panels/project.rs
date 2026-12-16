@@ -21,6 +21,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use egui::{Align, Layout, RichText, Ui, UiBuilder, WidgetInfo};
+use refdesk_core::platform::{self, NameProblem};
 use refdesk_core::project::{self as core_project, TrashEntry, folder_name, is_document_name};
 use refdesk_core::workspace::scan;
 use refdesk_core::{
@@ -453,6 +454,17 @@ pub fn new_project_view(
     {
         return view(
             Some(tr("project.new.unusable_name").to_owned()),
+            None,
+            CreateButton::Disabled,
+        );
+    }
+    // A folder typed by hand must have a name the system takes (on Windows no `CON`, no dot at
+    // the end …; PORT-8).
+    if let Some(name) = path.file_name().map(|n| n.to_string_lossy())
+        && let Err(problem) = platform::check_file_name(&name)
+    {
+        return view(
+            Some(name_problem_text(problem, &name)),
             None,
             CreateButton::Disabled,
         );
@@ -1055,6 +1067,7 @@ pub fn rename_target(rel: &Path, text: &str, is_dir: bool) -> Result<PathBuf, St
             .is_some_and(|e| e.eq_ignore_ascii_case(&*ext));
         if !typed {
             name = format!("{name}.{ext}");
+            platform::check_file_name(&name).map_err(|p| name_problem_text(p, &name))?;
         }
     }
     Ok(rel.parent().unwrap_or(Path::new("")).join(name))
@@ -1069,15 +1082,38 @@ pub fn new_folder_target(parent: &Path, text: &str) -> Result<PathBuf, String> {
     Ok(parent.join(check_entry_name(text)?))
 }
 
+/// The name typed for a file or folder, trimmed, when it can be one: not empty, not hidden (a
+/// leading `.`), and taken by the system ([`platform::check_file_name`]: `/` and control
+/// characters; on Windows also `\ : * ? " < > |`, a dot or space at the end, device names,
+/// more than 255 characters).
+///
+/// # Errors
+///
+/// Why not, as an i18n'd message.
 fn check_entry_name(text: &str) -> Result<String, String> {
     let name = text.trim();
     if name.is_empty() {
         return Err(tr("project.name.empty").to_owned());
     }
-    if name.contains('/') || name.starts_with('.') || name.chars().any(char::is_control) {
+    if name.starts_with('.') {
         return Err(tr("project.name.invalid").to_owned());
     }
+    platform::check_file_name(name).map_err(|p| name_problem_text(p, name))?;
     Ok(name.to_owned())
+}
+
+/// Why `name` cannot be a file name, for the user.
+pub fn name_problem_text(problem: NameProblem, name: &str) -> String {
+    match problem {
+        NameProblem::Empty => tr("project.name.empty").to_owned(),
+        NameProblem::BadChar(c) if c == '/' || c.is_control() => {
+            tr("project.name.invalid").to_owned()
+        }
+        NameProblem::BadChar(c) => tr("project.name.bad_char").replace("{}", &c.to_string()),
+        NameProblem::TrailingDotOrSpace => tr("project.name.trailing").to_owned(),
+        NameProblem::Reserved => tr("project.name.reserved").replace("{}", name),
+        NameProblem::TooLong => tr("project.name.too_long").to_owned(),
+    }
 }
 
 /// The text the rename field starts with: a file's name without its extension.
@@ -1529,7 +1565,8 @@ fn pasted(state: &mut AppState, files: Vec<PathBuf>, into: PathBuf, ctx: &egui::
     }
 }
 
-/// The open tabs (PDF tabs) whose document lies at or below `path`.
+/// The open tabs (PDF tabs) whose document lies at or below `path` (compared by
+/// [`platform::path_key`]).
 fn tabs_below(state: &AppState, path: &Path) -> Vec<(TabId, PathBuf)> {
     state
         .tabs
@@ -1537,13 +1574,19 @@ fn tabs_below(state: &AppState, path: &Path) -> Vec<(TabId, PathBuf)> {
         .filter_map(|(id, tab)| match tab {
             Tab::Pdf(pdf) => {
                 let doc = state.docs.get(pdf.doc)?;
-                doc.path()
-                    .starts_with(path)
-                    .then(|| (id, doc.path().to_path_buf()))
+                rest_below(doc.path(), path).map(|_| (id, doc.path().to_path_buf()))
             }
             _ => None,
         })
         .collect()
+}
+
+/// `path` relative to `base` when it is `base` or below it, compared by
+/// [`platform::path_key`] (on Windows in any case); the rest keeps the names of `path`.
+fn rest_below(path: &Path, base: &Path) -> Option<PathBuf> {
+    platform::path_key(path)
+        .starts_with(&platform::path_key(base))
+        .then(|| path.components().skip(base.components().count()).collect())
 }
 
 /// Renames inside the project; the PDF tabs of documents that moved follow them: they keep their
@@ -1560,10 +1603,16 @@ fn rename(state: &mut AppState, from: &Path, to: &Path, ctx: &egui::Context) {
     }
     let new = crate::state::normalize_path(&root.join(to));
     let moved = tabs_below(state, &old);
+    // The documents being moved. When only the case changed (Windows), the new path finds them
+    // too; they are opened again under the new name so that it shows.
+    let moving: HashSet<crate::state::DocId> = moved
+        .iter()
+        .filter_map(|(tab, _)| state.tabs.pdf(*tab).map(|pdf| pdf.doc))
+        .collect();
     let mut opened: HashMap<PathBuf, crate::state::DocId> = HashMap::new();
     let mut old_docs = HashSet::new();
     for (tab, path) in moved {
-        let Ok(rest) = path.strip_prefix(&old) else {
+        let Some(rest) = rest_below(&path, &old) else {
             continue;
         };
         let target = if rest.as_os_str().is_empty() {
@@ -1572,7 +1621,11 @@ fn rename(state: &mut AppState, from: &Path, to: &Path, ctx: &egui::Context) {
             new.join(rest)
         };
         let doc = *opened.entry(target.clone()).or_insert_with(|| {
-            state.docs.find(&target).unwrap_or_else(|| {
+            let found = state
+                .docs
+                .find(&target)
+                .filter(|d| old == new || !moving.contains(d));
+            found.unwrap_or_else(|| {
                 state.docs.insert(refdesk_core::DocumentHandle::open(
                     &target,
                     action::notifier(ctx),
@@ -2749,6 +2802,62 @@ mod tests {
             new_folder_target(Path::new("specs"), "drafts"),
             Ok(PathBuf::from("specs/drafts"))
         );
+    }
+
+    #[test]
+    fn names_follow_the_rules_of_this_system_with_a_reason() {
+        let windows = platform::NameRules::CURRENT == platform::NameRules::Windows;
+        let file = Path::new("specs/tcp.pdf");
+        // The same names as before on Linux: anything but `/`, control characters and a
+        // leading dot.
+        for name in ["a:b", "CON", "nul", "x?", "end."] {
+            assert_eq!(
+                new_folder_target(Path::new(""), name).is_ok(),
+                !windows,
+                "{name}"
+            );
+            assert_eq!(rename_target(file, name, false).is_ok(), !windows, "{name}");
+        }
+        assert_eq!(
+            new_folder_target(Path::new(""), "a/b"),
+            Err(tr("project.name.invalid").to_owned())
+        );
+        assert_eq!(
+            new_folder_target(Path::new(""), "a\u{7}b"),
+            Err(tr("project.name.invalid").to_owned())
+        );
+        // Each problem has its own message.
+        assert_eq!(
+            name_problem_text(NameProblem::BadChar(':'), "a:b"),
+            tr("project.name.bad_char").replace("{}", ":")
+        );
+        assert_eq!(
+            name_problem_text(NameProblem::Reserved, "NUL"),
+            tr("project.name.reserved").replace("{}", "NUL")
+        );
+        assert_eq!(
+            name_problem_text(NameProblem::TrailingDotOrSpace, "a."),
+            tr("project.name.trailing")
+        );
+        assert_eq!(
+            name_problem_text(NameProblem::TooLong, "x"),
+            tr("project.name.too_long")
+        );
+        if windows {
+            assert_eq!(
+                rename_target(file, "nul", false),
+                Err(tr("project.name.reserved").replace("{}", "nul"))
+            );
+            assert_eq!(
+                new_folder_target(Path::new(""), "a|b"),
+                Err(tr("project.name.bad_char").replace("{}", "|"))
+            );
+            // A case-only rename is a rename.
+            assert_eq!(
+                rename_target(file, "TCP", false),
+                Ok(PathBuf::from("specs/TCP.pdf"))
+            );
+        }
     }
 
     #[test]

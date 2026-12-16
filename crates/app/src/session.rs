@@ -32,6 +32,7 @@ use crate::state::{AppState, DocId, PdfTab, Tab, TabId, WindowId, WindowState, n
 use crate::views::pdf_view::PdfViewUiState;
 use crate::views::start_page::{RecentEntry, RecentProject, StartPage};
 use crate::windows::dock::DockLayout;
+use refdesk_core::platform::same_path;
 
 /// How long the state must stay unchanged before it is saved (SES-5).
 pub const SAVE_DELAY: Duration = Duration::from_secs(2);
@@ -536,7 +537,7 @@ fn restore_pdf_tab(
     let doc = ensure_doc(state, &path, ctx);
     let mut toc = Box::<TocState>::default();
     if let Some(rec) = state.doc_db.lookup(&path, None)
-        && rec.path == path
+        && same_path(&rec.path, &path)
         && !rec.toc_collapsed.is_empty()
     {
         toc.set_collapsed_paths(rec.toc_collapsed.clone());
@@ -632,7 +633,7 @@ fn start_hashing(state: &mut AppState, path: &Path, ctx: &egui::Context) {
     let known = state
         .doc_db
         .lookup(path, None)
-        .filter(|rec| rec.path == path)
+        .filter(|rec| same_path(&rec.path, path))
         .and_then(|rec| {
             rec.fingerprint.clone().map(|fingerprint| Hashed {
                 stamp: FileStamp {
@@ -814,7 +815,7 @@ pub fn record_tab(state: &mut AppState, tab: TabId) {
     let previous = state
         .doc_db
         .lookup(&path, None)
-        .filter(|r| r.path == path)
+        .filter(|r| same_path(&r.path, &path))
         .cloned();
     let toc_collapsed = match doc.info() {
         Some(info) => pdf.toc.collapsed_paths(&info.outline),
@@ -1835,6 +1836,68 @@ mod tests {
             !state.memory.is_waiting(again),
             "found by path, nothing to wait for"
         );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn on_windows_one_file_by_any_spelling_or_a_long_path_is_one_document_saved_plainly() {
+        let dir = TempDir::new("win-paths");
+        let ctx = egui::Context::default();
+        let repaints = watch_repaints(&ctx);
+        // A path longer than 260 characters (PORT-5).
+        let mut deep = dir.0.clone();
+        for i in 0..5 {
+            deep.push(format!("{i}-{}", "d".repeat(50)));
+        }
+        std::fs::create_dir_all(&deep).expect("folders");
+        let file = deep.join("Long.pdf");
+        assert!(file.as_os_str().len() > 260);
+        write_pdf(&file, 3, "long");
+        let mut state = new_state();
+        // Opened in the `\\?\` form ...
+        let verbatim = std::fs::canonicalize(&file).expect("canonical");
+        assert!(verbatim.to_string_lossy().starts_with(r"\\?\"));
+        let tab = open(&mut state, &ctx, &verbatim);
+        let doc = doc_of(&state, tab);
+        wait(&ctx, &repaints, "the document", || {
+            doc.status() == DocStatus::Ready
+        });
+        // ... it is known by its ordinary path.
+        let plain = doc.path().to_path_buf();
+        assert!(
+            !plain.to_string_lossy().starts_with(r"\\?\"),
+            "{}",
+            plain.display()
+        );
+        assert_eq!(plain, normalize_path(&file));
+        // Another case and `/` open the same document.
+        let other = PathBuf::from(file.to_string_lossy().replace('\\', "/").to_lowercase());
+        let again = open(&mut state, &ctx, &other);
+        assert_eq!(pdf(&state, again).doc, pdf(&state, tab).doc);
+        assert_eq!(state.docs.len(), 1);
+        // The record, the recent list and the session keep the ordinary path.
+        record_open_documents(&mut state);
+        assert_eq!(state.doc_db.len(), 1);
+        assert_eq!(recent_document_paths(&state), vec![plain.clone()]);
+        let session = to_session(&state);
+        let saved: Vec<PathBuf> = session
+            .tabs
+            .values()
+            .filter_map(|t| match t {
+                SessionTab::Pdf { path, .. } => Some(path.clone()),
+                _ => None,
+            })
+            .collect();
+        assert!(!saved.is_empty());
+        assert!(saved.iter().all(|p| *p == plain), "{saved:?}");
+        // Restored from it, the document opens again.
+        let mut restored = new_state();
+        restore(&mut restored, &session, &ctx);
+        let tab = restored.focus.expect("the restored tab");
+        let doc = doc_of(&restored, tab);
+        wait(&ctx, &repaints, "the restored document", || {
+            doc.status() == DocStatus::Ready
+        });
     }
 
     #[test]

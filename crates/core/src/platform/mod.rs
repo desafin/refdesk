@@ -10,10 +10,10 @@
 //! `windows.rs` the Windows one. Parts of the Windows side are safe placeholders until a later
 //! work package fills them in; those are marked `WP-10x` where they are.
 
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::fs::Metadata;
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use crate::store::Paths;
@@ -190,6 +190,391 @@ pub fn is_document_name(path: &Path) -> bool {
             .iter()
             .any(|d| e.eq_ignore_ascii_case(d))
     })
+}
+
+// ------------------------------------------------------------------------------------------------
+// Paths and names (WP-101, PORT-5, PORT-8)
+// ------------------------------------------------------------------------------------------------
+
+/// The real path of `path`: absolute, with links, `.` and `..` resolved, so that two spellings
+/// of one existing file give the same path.
+///
+/// * Linux: [`std::fs::canonicalize`].
+/// * Windows: the same, written back in the ordinary form (`C:\…`, `\\server\share\…`) instead
+///   of the `\\?\` form the system gives (PORT-5), unless a name in it cannot be written the
+///   ordinary way (see [`plain_windows_path`]). A path longer than 260 characters stays
+///   ordinary too: `std` adds the prefix itself whenever it hands a path to the system.
+///
+/// # Errors
+///
+/// As [`std::fs::canonicalize`]: the path does not exist or cannot be read.
+pub fn canonical(path: &Path) -> io::Result<PathBuf> {
+    os::canonical(path)
+}
+
+/// `path` in the form shown and stored.
+///
+/// * Linux: unchanged.
+/// * Windows: a `\\?\` path in the ordinary form when it can be written that way
+///   ([`plain_windows_path`]); anything else unchanged.
+pub fn plain_path(path: &Path) -> PathBuf {
+    os::plain_path(path)
+}
+
+/// What identifies a path when paths are compared or used as keys of a map (never stored or
+/// shown: files keep the path as it is, [`path_key`] is computed again when needed).
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct PathKey(PathBuf);
+
+impl PathKey {
+    /// Whether this path is `base` or below it, compared by keys.
+    pub fn starts_with(&self, base: &PathKey) -> bool {
+        self.0.starts_with(&base.0)
+    }
+
+    /// The key as a path (for `strip_prefix` and the like; not for showing).
+    pub fn as_path(&self) -> &Path {
+        &self.0
+    }
+}
+
+/// The key of `path` for comparisons and map lookups.
+///
+/// * Linux: the path as it is (file names are case sensitive).
+/// * Windows: [`windows_path_key`]: `/` as `\`, the `\\?\` form as the ordinary one, letters
+///   in one case, because the system takes all of those as the same file.
+pub fn path_key(path: &Path) -> PathKey {
+    PathKey(os::path_key(path))
+}
+
+/// Whether `a` and `b` are the same path by [`path_key`].
+pub fn same_path(a: &Path, b: &Path) -> bool {
+    path_key(a) == path_key(b)
+}
+
+/// Whether the paths `a` and `b` name the same entry on disk. Links are not followed: a link
+/// and its target are two entries. Used to tell a rename that only changes the case of a name
+/// (`a.pdf` → `A.pdf`) from a rename onto another file.
+///
+/// * Linux: the same device and inode.
+/// * Windows: the same volume serial number and file index (`GetFileInformationByHandle`).
+///
+/// # Errors
+///
+/// Either path cannot be read (for example, it does not exist).
+pub fn same_entry(a: &Path, b: &Path) -> io::Result<bool> {
+    os::same_entry(a, b)
+}
+
+/// Whether the file or folder at `path`, with the metadata `meta`, is hidden.
+///
+/// * Linux: its name starts with `.`.
+/// * Windows: that, or it has the hidden or the system attribute (PORT-8).
+pub fn is_hidden(path: &Path, meta: &Metadata) -> bool {
+    is_hidden_name(path) || os::has_hidden_attribute(meta)
+}
+
+/// [`is_hidden`] for an entry of a folder listing. Costs nothing more than the listing on
+/// either system (Linux looks at the name only; Windows has the attributes from the listing).
+pub fn is_hidden_entry(entry: &std::fs::DirEntry) -> bool {
+    is_hidden_name(&entry.path()) || os::entry_has_hidden_attribute(entry)
+}
+
+/// [`is_hidden`] for a path whose metadata is not at hand, or which may be gone (a change the
+/// folder watcher reports). Links are not followed.
+///
+/// * Linux: the name only (no system call).
+/// * Windows: the name, and the attributes when the entry can still be read.
+pub fn is_hidden_path(path: &Path) -> bool {
+    is_hidden_name(path) || os::path_has_hidden_attribute(path)
+}
+
+fn is_hidden_name(path: &Path) -> bool {
+    path.file_name()
+        .is_some_and(|n| n.as_encoded_bytes().first() == Some(&b'.'))
+}
+
+/// Whether the attributes of a Windows file (`FILE_ATTRIBUTE_*`) make it hidden: the hidden or
+/// the system attribute. Pure, so that both systems test it.
+pub fn attributes_are_hidden(attributes: u32) -> bool {
+    /// `FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM`.
+    const HIDDEN_OR_SYSTEM: u32 = 0x2 | 0x4;
+    attributes & HIDDEN_OR_SYSTEM != 0
+}
+
+/// Renames or moves the file or folder `from` to `to`, which must not exist.
+///
+/// * Linux: `rename`, as before (callers look whether `to` exists first).
+/// * Windows: `MoveFileExW` without replacing: a file at `to` is never overwritten (the move
+///   fails with [`io::ErrorKind::AlreadyExists`]), except `from` itself in another case
+///   (`a.pdf` → `A.pdf`). Tried again for a short while, like [`replace_file`], when another
+///   program (a virus scanner, the search indexer) holds the file or something in the folder.
+///   Paths longer than 260 characters work.
+pub fn move_entry(from: &Path, to: &Path) -> io::Result<()> {
+    os::move_entry(from, to)
+}
+
+/// Whose rules a file name must follow.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NameRules {
+    /// Anything but `/` and control characters.
+    Linux,
+    /// Not `\ / : * ? " < > |` or control characters, no dot or space at the end, not a device
+    /// name (`CON`, `PRN`, `AUX`, `NUL`, `COM0`–`COM9`, `LPT0`–`LPT9`, `COM¹` …, `CONIN$`,
+    /// `CONOUT$`, also with an extension: `nul.txt`), at most 255 UTF-16 units. Names that
+    /// differ only in case, or in dots and spaces at the end, are the same name.
+    Windows,
+}
+
+/// Why a name cannot be a file name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NameProblem {
+    /// Nothing at all.
+    Empty,
+    /// A character the system does not take in a name: the separator, a control character,
+    /// on Windows also `\ : * ? " < > |`.
+    BadChar(char),
+    /// A dot or a space at the end (Windows drops them).
+    TrailingDotOrSpace,
+    /// `.`, `..`, or a Windows device name.
+    Reserved,
+    /// Longer than the system allows (Windows: 255 UTF-16 units).
+    TooLong,
+}
+
+/// The longest file name Windows takes, in UTF-16 units.
+const WINDOWS_MAX_NAME_UNITS: usize = 255;
+
+/// Device names of Windows, which no file can have even with an extension.
+const WINDOWS_DEVICE_NAMES: [&str; 32] = [
+    "CON",
+    "PRN",
+    "AUX",
+    "NUL",
+    "CONIN$",
+    "CONOUT$",
+    "COM0",
+    "COM1",
+    "COM2",
+    "COM3",
+    "COM4",
+    "COM5",
+    "COM6",
+    "COM7",
+    "COM8",
+    "COM9",
+    "COM\u{b9}",
+    "COM\u{b2}",
+    "COM\u{b3}",
+    "LPT0",
+    "LPT1",
+    "LPT2",
+    "LPT3",
+    "LPT4",
+    "LPT5",
+    "LPT6",
+    "LPT7",
+    "LPT8",
+    "LPT9",
+    "LPT\u{b9}",
+    "LPT\u{b2}",
+    "LPT\u{b3}",
+];
+
+impl NameRules {
+    /// The rules of the system this runs on.
+    pub const CURRENT: NameRules = os::NAME_RULES;
+
+    /// Whether `c` may be in a name.
+    pub fn allows_char(self, c: char) -> bool {
+        match self {
+            NameRules::Linux => c != '/' && !c.is_control(),
+            NameRules::Windows => {
+                !c.is_control()
+                    && !matches!(c, '\\' | '/' | ':' | '*' | '?' | '"' | '<' | '>' | '|')
+            }
+        }
+    }
+
+    /// Whether `name` can be the name of a file or folder.
+    ///
+    /// # Errors
+    ///
+    /// The first problem found, in the order of [`NameProblem`].
+    pub fn check(self, name: &str) -> Result<(), NameProblem> {
+        if name.is_empty() {
+            return Err(NameProblem::Empty);
+        }
+        if let Some(c) = name.chars().find(|c| !self.allows_char(*c)) {
+            return Err(NameProblem::BadChar(c));
+        }
+        if name == "." || name == ".." {
+            return Err(NameProblem::Reserved);
+        }
+        if self == NameRules::Windows {
+            if name.ends_with(['.', ' ']) {
+                return Err(NameProblem::TrailingDotOrSpace);
+            }
+            if is_windows_device_name(name) {
+                return Err(NameProblem::Reserved);
+            }
+            if name.encode_utf16().count() > WINDOWS_MAX_NAME_UNITS {
+                return Err(NameProblem::TooLong);
+            }
+        }
+        Ok(())
+    }
+
+    /// `name` made into one that [`NameRules::check`] takes, or empty when nothing usable is
+    /// left: characters it does not allow become `_`; a name of dots only becomes empty. On
+    /// Windows also: dots and spaces at the end are taken off, a device name gets `_` after its
+    /// base (`CON` → `CON_`, `nul.txt` → `nul_.txt`), and a long name is cut.
+    pub fn sanitize(self, name: &str) -> String {
+        let mut out: String = name
+            .chars()
+            .map(|c| if self.allows_char(c) { c } else { '_' })
+            .collect();
+        if self == NameRules::Windows {
+            out = cut_utf16(&out, WINDOWS_MAX_NAME_UNITS);
+            out.truncate(out.trim_end_matches(['.', ' ']).len());
+            if is_windows_device_name(&out) {
+                let base = out.find('.').unwrap_or(out.len());
+                out.insert(base, '_');
+                out = cut_utf16(&out, WINDOWS_MAX_NAME_UNITS);
+                out.truncate(out.trim_end_matches(['.', ' ']).len());
+            }
+        }
+        if out.chars().all(|c| c == '.') {
+            out.clear();
+        }
+        out
+    }
+
+    /// What a name is compared by: two names with the same key name the same entry of a
+    /// folder.
+    ///
+    /// * Linux: the name.
+    /// * Windows: without an alternate data stream (`name:stream`), without dots and spaces at
+    ///   the end, in one case.
+    pub fn name_key(self, name: &str) -> String {
+        match self {
+            NameRules::Linux => name.to_owned(),
+            NameRules::Windows => {
+                let name = name.split(':').next().unwrap_or(name);
+                fold_case(name.trim_end_matches(['.', ' ']))
+            }
+        }
+    }
+}
+
+/// [`NameRules::check`] with the rules of this system.
+///
+/// # Errors
+///
+/// As [`NameRules::check`].
+pub fn check_file_name(name: &str) -> Result<(), NameProblem> {
+    NameRules::CURRENT.check(name)
+}
+
+/// [`NameRules::sanitize`] with the rules of this system.
+pub fn sanitize_file_name(name: &str) -> String {
+    NameRules::CURRENT.sanitize(name)
+}
+
+/// Whether `a` and `b` name the same entry of a folder under the rules of this system
+/// ([`NameRules::name_key`]).
+pub fn same_file_name(a: &OsStr, b: &OsStr) -> bool {
+    let rules = NameRules::CURRENT;
+    match rules {
+        NameRules::Linux => a == b,
+        NameRules::Windows => {
+            rules.name_key(&a.to_string_lossy()) == rules.name_key(&b.to_string_lossy())
+        }
+    }
+}
+
+/// Whether `name` is a Windows device name, with or without an extension (`NUL`, `com1.txt`,
+/// `LPT¹`). Spaces before the extension do not count (`CON .txt`).
+fn is_windows_device_name(name: &str) -> bool {
+    let base = name.split('.').next().unwrap_or(name).trim_end_matches(' ');
+    WINDOWS_DEVICE_NAMES
+        .iter()
+        .any(|d| d.eq_ignore_ascii_case(base))
+}
+
+/// `text` cut to at most `units` UTF-16 units, at a character boundary.
+fn cut_utf16(text: &str, units: usize) -> String {
+    let mut used = 0;
+    text.chars()
+        .take_while(|c| {
+            used += c.len_utf16();
+            used <= units
+        })
+        .collect()
+}
+
+/// Letters in one case, one character for one (as NTFS compares names): a letter whose upper
+/// case is more than one character stays as it is.
+fn fold_case(text: &str) -> String {
+    text.chars()
+        .map(|c| {
+            let mut upper = c.to_uppercase();
+            match (upper.next(), upper.next()) {
+                (Some(u), None) => u,
+                _ => c,
+            }
+        })
+        .collect()
+}
+
+/// A Windows path in the `\\?\` form written the ordinary way: `\\?\C:\a` → `C:\a`,
+/// `\\?\UNC\server\share\a` → `\\server\share\a`. `None` when `text` is not in that form, or a
+/// name in it would mean something else written the ordinary way (a dot or a space at the end,
+/// a device name, `.`, `..`, `/`), or it is another kind of `\\?\` path (a volume GUID). Pure,
+/// so that both systems test it.
+pub fn plain_windows_path(text: &str) -> Option<String> {
+    let rest = text.strip_prefix(r"\\?\")?;
+    let (head, names) = match rest.get(..4) {
+        Some(unc) if unc.eq_ignore_ascii_case(r"UNC\") => (r"\\".to_owned(), &rest[4..]),
+        _ => {
+            let mut chars = rest.chars();
+            let (drive, colon) = (chars.next()?, chars.next()?);
+            if !drive.is_ascii_alphabetic() || colon != ':' {
+                return None;
+            }
+            match rest.get(2..3) {
+                // `C:` alone means the current folder of that drive.
+                None => return None,
+                Some("\\") => (format!("{drive}:\\"), &rest[3..]),
+                Some(_) => return None,
+            }
+        }
+    };
+    let parts: Vec<&str> = names.split('\\').collect();
+    let last = parts.len().saturating_sub(1);
+    for (i, name) in parts.iter().enumerate() {
+        if name.is_empty() {
+            if i == last {
+                continue;
+            }
+            return None;
+        }
+        match NameRules::Windows.check(name) {
+            // A long name is fine: the length limit is for making names, not for reading them.
+            Ok(()) | Err(NameProblem::TooLong) => {}
+            Err(_) => return None,
+        }
+    }
+    Some(format!("{head}{names}"))
+}
+
+/// The key of a Windows path for comparisons ([`path_key`] on Windows): `/` as `\`, the `\\?\`
+/// form as the ordinary one where it can be ([`plain_windows_path`]), letters in one case.
+/// Pure, so that both systems test it.
+pub fn windows_path_key(text: &str) -> String {
+    let text = text.replace('/', "\\");
+    let plain = plain_windows_path(&text).unwrap_or(text);
+    fold_case(&plain)
 }
 
 /// Connects to the single-instance endpoint (`docs/ARCHITECTURE.md` §4.11).
@@ -391,5 +776,385 @@ mod tests {
         std::fs::rename(&file, &renamed).unwrap();
         std::fs::remove_file(&renamed).unwrap();
         drop(source);
+    }
+
+    // --- Paths and names (WP-101) ---
+
+    #[test]
+    fn linux_names_refuse_only_the_separator_and_control_characters() {
+        let rules = NameRules::Linux;
+        for ok in [
+            "a.pdf", "a:b", "a\\b", "CON", "nul.txt", "a.", "a ", "?*<>|\"", "한글", ".hidden",
+        ] {
+            assert_eq!(rules.check(ok), Ok(()), "{ok}");
+        }
+        assert_eq!(rules.check(""), Err(NameProblem::Empty));
+        assert_eq!(rules.check("a/b"), Err(NameProblem::BadChar('/')));
+        assert_eq!(rules.check("a\tb"), Err(NameProblem::BadChar('\t')));
+        assert_eq!(rules.check("."), Err(NameProblem::Reserved));
+        assert_eq!(rules.check(".."), Err(NameProblem::Reserved));
+        assert_eq!(rules.check(&"x".repeat(300)), Ok(()));
+    }
+
+    #[test]
+    fn windows_names_refuse_its_characters_ends_device_names_and_length() {
+        let rules = NameRules::Windows;
+        for ok in [
+            "a.pdf",
+            "한글 문서 (v2).pdf",
+            ".hidden",
+            "CONSOLE",
+            "COM10",
+            "LPT",
+            "a.con",
+            "nul_.txt",
+            "x.NUL",
+            "a . b",
+        ] {
+            assert_eq!(rules.check(ok), Ok(()), "{ok}");
+        }
+        for c in ['\\', '/', ':', '*', '?', '"', '<', '>', '|', '\n', '\u{1}'] {
+            assert_eq!(
+                rules.check(&format!("a{c}b")),
+                Err(NameProblem::BadChar(c)),
+                "{c:?}"
+            );
+        }
+        for end in ["a.", "a ", "a. ", "a.pdf."] {
+            assert_eq!(
+                rules.check(end),
+                Err(NameProblem::TrailingDotOrSpace),
+                "{end}"
+            );
+        }
+        for device in [
+            "CON",
+            "con",
+            "Prn",
+            "AUX",
+            "NUL",
+            "nul.txt",
+            "NUL.tar.gz",
+            "COM1",
+            "com9.pdf",
+            "COM0",
+            "LPT1",
+            "lpt9",
+            "COM\u{b9}",
+            "com\u{b2}.txt",
+            "LPT\u{b3}",
+            "CONIN$",
+            "conout$",
+            "CON .txt",
+        ] {
+            assert_eq!(rules.check(device), Err(NameProblem::Reserved), "{device}");
+        }
+        assert_eq!(rules.check(".."), Err(NameProblem::Reserved));
+        assert_eq!(rules.check(&"x".repeat(255)), Ok(()));
+        assert_eq!(rules.check(&"x".repeat(256)), Err(NameProblem::TooLong));
+        // UTF-16 units count: 127 characters outside the BMP are 254 units, one more is 256.
+        assert_eq!(rules.check(&"😀".repeat(127)), Ok(()));
+        assert_eq!(rules.check(&"😀".repeat(128)), Err(NameProblem::TooLong));
+    }
+
+    #[test]
+    fn sanitized_names_pass_the_check_of_their_rules() {
+        let linux = NameRules::Linux;
+        assert_eq!(linux.sanitize("a/b\tc"), "a_b_c");
+        assert_eq!(linux.sanitize("a:b*?.  "), "a:b*?.  ");
+        assert_eq!(linux.sanitize("CON"), "CON");
+        assert_eq!(linux.sanitize(".."), "");
+        assert_eq!(linux.sanitize(""), "");
+
+        let windows = NameRules::Windows;
+        assert_eq!(
+            windows.sanitize("a/b\\c:d*e?f\"g<h>i|j"),
+            "a_b_c_d_e_f_g_h_i_j"
+        );
+        assert_eq!(windows.sanitize("report. . "), "report");
+        assert_eq!(windows.sanitize("CON"), "CON_");
+        assert_eq!(windows.sanitize("nul.txt"), "nul_.txt");
+        assert_eq!(windows.sanitize("com\u{b9}"), "com\u{b9}_");
+        assert_eq!(windows.sanitize("..."), "");
+        assert_eq!(windows.sanitize(" . "), "");
+        let long = windows.sanitize(&"x".repeat(300));
+        assert_eq!(long.encode_utf16().count(), 255);
+        let device_long = format!("CON.{}", "x".repeat(251));
+        assert_eq!(windows.check(&windows.sanitize(&device_long)), Ok(()));
+        for name in [
+            "a/b",
+            "CON",
+            "a.",
+            "x".repeat(400).as_str(),
+            "LPT1. ",
+            "한글?",
+            "😀".repeat(200).as_str(),
+        ] {
+            for rules in [linux, windows] {
+                let clean = rules.sanitize(name);
+                assert!(
+                    clean.is_empty() || rules.check(&clean).is_ok(),
+                    "{rules:?} {name}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn windows_name_keys_ignore_case_trailing_dots_spaces_and_streams() {
+        let windows = NameRules::Windows;
+        let key = windows.name_key(".refdesk");
+        for same in [
+            ".REFDESK",
+            ".refdesk.",
+            ".refdesk ",
+            ".ReFdEsK. .",
+            ".refdesk:x",
+            ".refdesk::$DATA",
+        ] {
+            assert_eq!(windows.name_key(same), key, "{same}");
+        }
+        assert_ne!(windows.name_key(".refdesk2"), key);
+        assert_ne!(windows.name_key("refdesk"), key);
+        assert_eq!(windows.name_key("Ä.pdf"), windows.name_key("ä.PDF"));
+
+        let linux = NameRules::Linux;
+        assert_ne!(linux.name_key(".REFDESK"), linux.name_key(".refdesk"));
+        assert_ne!(linux.name_key(".refdesk."), linux.name_key(".refdesk"));
+    }
+
+    #[test]
+    fn same_file_name_follows_the_rules_of_this_system() {
+        let (a, b) = (OsStr::new(".refdesk"), OsStr::new(".REFDESK"));
+        assert!(same_file_name(a, a));
+        assert_eq!(
+            same_file_name(a, b),
+            NameRules::CURRENT == NameRules::Windows
+        );
+    }
+
+    #[test]
+    fn verbatim_windows_paths_are_written_the_ordinary_way_when_they_can_be() {
+        let plain = |t: &str| plain_windows_path(t);
+        assert_eq!(
+            plain(r"\\?\C:\docs\a.pdf").as_deref(),
+            Some(r"C:\docs\a.pdf")
+        );
+        assert_eq!(plain(r"\\?\c:\").as_deref(), Some(r"c:\"));
+        assert_eq!(
+            plain(r"\\?\UNC\server\share\a.pdf").as_deref(),
+            Some(r"\\server\share\a.pdf")
+        );
+        assert_eq!(
+            plain(r"\\?\unc\server\share").as_deref(),
+            Some(r"\\server\share")
+        );
+        let long = format!(r"\\?\C:\{}\a.pdf", "d".repeat(300));
+        assert_eq!(plain(&long), Some(long[4..].to_owned()));
+        for kept in [
+            r"\\?\C:\docs\a.",
+            r"\\?\C:\docs \a.pdf",
+            r"\\?\C:\NUL",
+            r"\\?\C:\x\com1.txt",
+            r"\\?\C:\a\..\b",
+            r"\\?\C:\a\.\b",
+            r"\\?\C:\a/b",
+            r"\\?\C:\a\\b",
+            r"\\?\C:",
+            r"\\?\C:a",
+            r"\\?\Volume{0b1c2d3e-0000-0000-0000-100000000000}\a.pdf",
+            r"\\?\UNC\server\share\x.",
+        ] {
+            assert_eq!(plain(kept), None, "{kept}");
+        }
+        for not_verbatim in [r"C:\a.pdf", r"\\server\share", "/home/u/a.pdf", r"\\.\C:\a"] {
+            assert_eq!(plain(not_verbatim), None, "{not_verbatim}");
+        }
+    }
+
+    #[test]
+    fn windows_path_keys_ignore_case_separators_and_the_verbatim_prefix() {
+        let key = windows_path_key(r"C:\X\A.pdf");
+        for same in [
+            r"c:/x/a.PDF",
+            r"\\?\C:\X\A.pdf",
+            r"\\?\c:\x\a.pdf",
+            "C:/X\\a.pdf",
+        ] {
+            assert_eq!(windows_path_key(same), key, "{same}");
+        }
+        assert_ne!(windows_path_key(r"C:\X\B.pdf"), key);
+        assert_eq!(
+            windows_path_key(r"\\?\UNC\Server\Share\a.pdf"),
+            windows_path_key(r"\\server\share\A.PDF")
+        );
+        assert_eq!(windows_path_key("한글/문서.pdf"), r"한글\문서.PDF");
+    }
+
+    #[test]
+    fn the_hidden_and_system_attributes_hide() {
+        assert!(!attributes_are_hidden(0));
+        assert!(!attributes_are_hidden(0x10 | 0x20 | 0x1)); // directory, archive, read-only
+        assert!(attributes_are_hidden(0x2));
+        assert!(attributes_are_hidden(0x4));
+        assert!(attributes_are_hidden(0x2 | 0x4 | 0x20));
+    }
+
+    #[test]
+    fn canonical_paths_are_plain_and_keys_match_two_spellings() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("Doc.pdf");
+        std::fs::write(&file, b"%PDF").unwrap();
+        let real = canonical(&file).unwrap();
+        assert!(real.is_absolute());
+        assert!(
+            !real.to_string_lossy().starts_with(r"\\?\"),
+            "{}",
+            real.display()
+        );
+        assert_eq!(
+            canonical(&dir.path().join(".").join("Doc.pdf")).unwrap(),
+            real
+        );
+        assert_eq!(plain_path(&real), real);
+        assert!(same_path(&real, &real));
+        assert!(path_key(&real).starts_with(&path_key(real.parent().unwrap())));
+        assert!(canonical(&dir.path().join("missing.pdf")).is_err());
+    }
+
+    #[test]
+    fn same_entry_tells_one_entry_from_two() {
+        let dir = tempfile::tempdir().unwrap();
+        let (a, b) = (dir.path().join("a.pdf"), dir.path().join("b.pdf"));
+        std::fs::write(&a, b"1").unwrap();
+        std::fs::write(&b, b"1").unwrap();
+        assert!(same_entry(&a, &a).unwrap());
+        assert!(same_entry(&a, &dir.path().join(".").join("a.pdf")).unwrap());
+        assert!(!same_entry(&a, &b).unwrap());
+        assert!(same_entry(dir.path(), dir.path()).unwrap());
+        assert!(!same_entry(dir.path(), &a).unwrap());
+        assert!(same_entry(&a, &dir.path().join("missing")).is_err());
+    }
+
+    #[test]
+    fn dot_names_are_hidden_on_both_systems() {
+        let dir = tempfile::tempdir().unwrap();
+        let (shown, hidden) = (dir.path().join("a.pdf"), dir.path().join(".a.pdf"));
+        std::fs::write(&shown, b"").unwrap();
+        std::fs::write(&hidden, b"").unwrap();
+        let meta = |p: &Path| std::fs::symlink_metadata(p).unwrap();
+        assert!(!is_hidden(&shown, &meta(&shown)));
+        assert!(is_hidden(&hidden, &meta(&hidden)));
+        assert!(!is_hidden_path(&shown));
+        assert!(is_hidden_path(&hidden));
+        assert!(is_hidden_path(&dir.path().join(".gone")));
+        let listed: Vec<(String, bool)> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|e| {
+                let e = e.unwrap();
+                (
+                    e.file_name().to_string_lossy().into_owned(),
+                    is_hidden_entry(&e),
+                )
+            })
+            .collect();
+        assert!(listed.contains(&("a.pdf".to_owned(), false)));
+        assert!(listed.contains(&(".a.pdf".to_owned(), true)));
+    }
+
+    #[test]
+    fn move_entry_moves_files_and_folders() {
+        let dir = tempfile::tempdir().unwrap();
+        let (a, b) = (dir.path().join("a.pdf"), dir.path().join("b.pdf"));
+        std::fs::write(&a, b"a").unwrap();
+        move_entry(&a, &b).unwrap();
+        assert!(!a.exists());
+        assert_eq!(std::fs::read(&b).unwrap(), b"a");
+        let (d, e) = (dir.path().join("d"), dir.path().join("e"));
+        std::fs::create_dir(&d).unwrap();
+        std::fs::write(d.join("x.pdf"), b"x").unwrap();
+        move_entry(&d, &e).unwrap();
+        assert!(e.join("x.pdf").is_file());
+        assert!(move_entry(&dir.path().join("missing"), &dir.path().join("m2")).is_err());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn on_windows_paths_and_names_follow_its_rules() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("Doc.pdf");
+        std::fs::write(&file, b"%PDF").unwrap();
+        let real = canonical(&file).unwrap();
+        // Another case and the `\\?\` form give the same real path, in the ordinary form.
+        let upper = PathBuf::from(file.to_string_lossy().to_uppercase());
+        assert_eq!(canonical(&upper).unwrap(), real);
+        let verbatim = std::fs::canonicalize(&file).unwrap();
+        assert!(verbatim.to_string_lossy().starts_with(r"\\?\"));
+        assert_eq!(canonical(&verbatim).unwrap(), real);
+        assert_eq!(plain_path(&verbatim), real);
+        assert!(same_path(&upper, &real));
+        assert!(same_path(&verbatim, &real));
+        assert!(same_entry(&upper, &file).unwrap());
+        assert_eq!(NameRules::CURRENT, NameRules::Windows);
+
+        // A case-only rename works and does not count as "already there".
+        let renamed = dir.path().join("DOC.PDF");
+        move_entry(&file, &renamed).unwrap();
+        let names: Vec<String> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(names, ["DOC.PDF"]);
+
+        // A move never replaces another file.
+        let other = dir.path().join("other.pdf");
+        std::fs::write(&other, b"other").unwrap();
+        let err = move_entry(&renamed, &other).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(std::fs::read(&other).unwrap(), b"other");
+
+        // Long paths.
+        let mut deep = dir.path().to_path_buf();
+        for i in 0..6 {
+            deep.push(format!("{i}-{}", "d".repeat(50)));
+        }
+        std::fs::create_dir_all(&deep).unwrap();
+        let long = deep.join("a.pdf");
+        assert!(long.as_os_str().len() > 300);
+        std::fs::write(&long, b"%PDF").unwrap();
+        let real_long = canonical(&long).unwrap();
+        assert!(!real_long.to_string_lossy().starts_with(r"\\?\"));
+        assert_eq!(std::fs::read(&real_long).unwrap(), b"%PDF");
+        let moved_long = deep.join("b.pdf");
+        move_entry(&real_long, &moved_long).unwrap();
+        assert!(moved_long.is_file());
+
+        // The hidden attribute hides.
+        let secret = dir.path().join("secret.pdf");
+        std::fs::write(&secret, b"").unwrap();
+        assert!(!is_hidden_path(&secret));
+        set_hidden(&secret);
+        assert!(is_hidden_path(&secret));
+        assert!(is_hidden(
+            &secret,
+            &std::fs::symlink_metadata(&secret).unwrap()
+        ));
+    }
+
+    /// Sets the hidden attribute (test only; the app never sets attributes).
+    #[cfg(windows)]
+    fn set_hidden(path: &Path) {
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::Storage::FileSystem::{
+            FILE_ATTRIBUTE_HIDDEN, GetFileAttributesW, SetFileAttributesW,
+        };
+        let wide: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+        // SAFETY: a NUL-terminated path.
+        let attrs = unsafe { GetFileAttributesW(wide.as_ptr()) };
+        // SAFETY: as above.
+        assert_ne!(
+            unsafe { SetFileAttributesW(wide.as_ptr(), attrs | FILE_ATTRIBUTE_HIDDEN) },
+            0
+        );
     }
 }

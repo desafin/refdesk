@@ -1376,7 +1376,8 @@ pub fn open_folder(state: &mut AppState, path: &Path, ctx: &egui::Context) {
     // A folder that became a project (or stopped being one) is scanned anew, with the
     // project's options (WP-91).
     let same = state.workspace.as_ref().is_some_and(|ws| {
-        ws.root == root && ws.project.is_some() == crate::panels::project::is_project_folder(&root)
+        refdesk_core::platform::same_path(&ws.root, &root)
+            && ws.project.is_some() == crate::panels::project::is_project_folder(&root)
     });
     match &mut state.workspace {
         Some(ws) if same => {
@@ -1898,8 +1899,8 @@ fn show_tree(
     let pick_idx = explorer
         .compare_pick
         .as_deref()
-        .and_then(|p| p.strip_prefix(&index.root).ok())
-        .and_then(|rel| index.find(rel));
+        .filter(|p| p.is_absolute())
+        .and_then(|p| index.find(p));
     let env = RowEnv {
         index,
         prepared: &prepared,

@@ -513,6 +513,9 @@ impl DocStateDb {
 ```
 
 저장 함수들은 경로를 인자로 받는다(전역 경로를 몰래 쓰지 않는다 — 테스트가 홈 디렉터리를 건드리지 않게). 시각도 호출자가 넘긴다.
+경로(PORT-5): 파일에는 보이는 경로를 그대로 쓴다. app 은 `normalize_path`(§4.18 `platform::canonical`)를 거친 보통 형태(`C:\…`, `\\?\` 없음)를 넘긴다.
+`DocStateDb` 는 경로를 `platform::path_key` 로 비교한다(`lookup`, `record`, 최근 폴더, 읽을 때의 중복 제거) — Windows 에서 대소문자·구분자만 다른
+두 경로는 한 기록이고, 마지막에 넘긴 철자가 남는다. Linux 에서는 지금처럼 글자 그대로 비교한다.
 최근 문서 목록은 따로 저장하지 않고 `DocStateDb::recent` 로 얻는다.
 
 `fingerprint` 는 파일 전체의 XXH3-128. 백그라운드에서 계산하고 (size, mtime) 이 같으면 다시 계산하지 않는다.
@@ -733,6 +736,28 @@ pub fn ui_language() -> Option<String>;
 pub fn power_supply_on_battery(dir: &Path) -> bool;               // /sys/class/power_supply 형식의 폴더
 pub fn is_unc_or_device_path(name: &str) -> bool;                 // \\서버\…, //서버/…, \\?\UNC\…, \\.\… (\\?\C:\… 는 아님)
 pub fn is_document_name(path: &Path) -> bool;                     // .pdf, .md, .markdown
+// 경로와 이름 (WP-101, PORT-5·8)
+pub fn canonical(path: &Path) -> io::Result<PathBuf>;             // 실제 경로. 화면·세션·기록에 쓰는 보통 형태
+pub fn plain_path(path: &Path) -> PathBuf;                        // \\?\ 형태를 보통 형태로(Windows)
+pub struct PathKey;                                               // 비교·사전 키(Hash, Eq, Ord). starts_with(&PathKey), as_path()
+pub fn path_key(path: &Path) -> PathKey;                          // 저장하지 않는다. 저장은 보이는 경로
+pub fn same_path(a: &Path, b: &Path) -> bool;                     // path_key 가 같다
+pub fn same_entry(a: &Path, b: &Path) -> io::Result<bool>;        // 디스크의 같은 항목(링크는 따라가지 않는다)
+pub fn is_hidden(path: &Path, meta: &Metadata) -> bool;
+pub fn is_hidden_entry(entry: &DirEntry) -> bool;                 // 폴더 목록용: 양쪽 다 시스템 호출을 더하지 않는다
+pub fn is_hidden_path(path: &Path) -> bool;                       // 메타데이터가 없을 때(감시자): Linux 는 이름만
+pub fn move_entry(from: &Path, to: &Path) -> io::Result<()>;      // 이름 바꾸기·이동. Windows 는 덮어쓰지 않는다
+pub enum NameRules { Linux, Windows }                             // NameRules::CURRENT = 이 운영체제
+impl NameRules { fn allows_char(c) -> bool; fn check(name) -> Result<(), NameProblem>;
+                 fn sanitize(name) -> String; fn name_key(name) -> String }
+pub enum NameProblem { Empty, BadChar(char), TrailingDotOrSpace, Reserved, TooLong }
+pub fn check_file_name(name: &str) -> Result<(), NameProblem>;    // = NameRules::CURRENT.check
+pub fn sanitize_file_name(name: &str) -> String;                  // = NameRules::CURRENT.sanitize (빈 문자열이면 호출자가 정한다)
+pub fn same_file_name(a: &OsStr, b: &OsStr) -> bool;              // name_key 가 같다(.refdesk 보호)
+// 순수 함수(양쪽에서 테스트)
+pub fn plain_windows_path(text: &str) -> Option<String>;          // \\?\C:\… → C:\…, \\?\UNC\서버\… → \\서버\…, 못 바꾸면 None
+pub fn windows_path_key(text: &str) -> String;                    // Windows 의 path_key
+pub fn attributes_are_hidden(attributes: u32) -> bool;            // FILE_ATTRIBUTE_HIDDEN·SYSTEM
 // 크레이트 안(ipc.rs 가 쓴다, §4.11)
 pub(crate) struct IpcServer;   // bind(&Path) -> io::Result<IpcServer>, accept(&self) -> io::Result<IpcStream>
 pub(crate) struct IpcStream;   // set_timeout(&self, Duration), Read·Write for &IpcStream
@@ -754,9 +779,24 @@ pub(crate) fn ipc_remove_endpoint(endpoint: &Path);
 | `is_remote` | `false` | `is_unc_or_device_path` (WP-102: 예약 장치 이름, `file://서버/`) |
 | `on_battery` | `power_supply_on_battery("/sys/class/power_supply")` | `None` — 모름, 전원으로 친다 (WP-103: `GetSystemPowerStatus`) |
 | `ui_language` | `LANG` | `None` — 영어 (WP-103: 사용자 표시 언어) |
+| `canonical` | `fs::canonicalize` | `fs::canonicalize` 뒤 `\\?\C:\…` → `C:\…`, `\\?\UNC\서버\…` → `\\서버\…`. 이름 하나라도 보통 형태로 쓸 수 없으면(끝의 점·공백, `NUL` 같은 장치 이름, `.`·`..`) 그대로. 260자가 넘어도 보통 형태(std 가 시스템에 넘길 때 접두사를 붙인다). 파일 감시자의 뿌리만은 시스템 형태 그대로(`notify` 가 그대로 넘긴다) |
+| `plain_path` | 그대로 | `plain_windows_path`, 못 바꾸면 그대로 |
+| `path_key` | 경로 그대로(대소문자 구별) | `windows_path_key`: `/` → `\`, `\\?\` 형태 → 보통 형태, 글자마다 대문자로(한 글자가 한 글자로 바뀔 때만, NTFS 처럼) |
+| `same_entry` | 장치 + inode(`symlink_metadata`) | 볼륨 일련번호 + 파일 인덱스(`GetFileInformationByHandle`, 접근 권한 없이 `FILE_FLAG_BACKUP_SEMANTICS \| FILE_FLAG_OPEN_REPARSE_POINT` 로 연다) |
+| `is_hidden*` | 이름이 `.` 으로 시작 | 그것에 더해 `FILE_ATTRIBUTE_HIDDEN` 또는 `FILE_ATTRIBUTE_SYSTEM` |
+| `move_entry` | `rename`(지금처럼. 호출자가 먼저 있는지 본다) | `MoveFileExW`(덮어쓰기 없음 — 대상이 있으면 `AlreadyExists`, 대소문자만 다른 자기 자신은 된다). 공유 위반·접근 거부·잠금 위반이면 `replace_file` 처럼 50ms 간격 20번까지. 248자가 넘으면 `\\?\` 를 붙여 부른다 |
+| 이름 규칙(`NameRules::CURRENT`) | `Linux`: `/`·제어 문자만 안 된다(지금 그대로). `.`·`..` 도 안 된다 | `Windows`: `\ / : * ? " < > \|`·제어 문자, 끝의 점·공백, 장치 이름(`CON` `PRN` `AUX` `NUL` `CONIN$` `CONOUT$` `COM0`~`9` `LPT0`~`9` `COM¹²³` `LPT¹²³`, 확장자가 붙어도), 255 UTF-16 단위 초과. `sanitize` 는 `_` 로 바꾸고 끝의 점·공백을 떼고 장치 이름 뒤에 `_`(`CON` → `CON_`, `nul.txt` → `nul_.txt`). `name_key` 는 `:` 뒤(대체 데이터 스트림)와 끝의 점·공백을 떼고 대문자로 |
 | 글꼴 목록(`engine/backend.rs` 의 대체 글꼴, Markdown CSS) | Noto CJK, Nanum, D2Coding … | 같은 목록 끝에 `Malgun Gothic`(한글), `Consolas`(코드)를 덧붙였을 뿐 (WP-103: Yu Gothic, Segoe UI Symbol/Emoji …) |
 
-아직 없는 것(그 WP 가 더한다): `canonical`, `path_key`, `is_hidden`, `check_file_name`·`sanitize_file_name`, `same_entry` (WP-101, PORT-5·8).
+부르는 곳(WP-101): app `state::normalize_path`(= `canonical`, 없는 파일은 글자로 정리한 뒤 `plain_path`)와 `DocStore`(키 `path_key`),
+세션 복원·"이미 열린 문서"·기록 조회(`same_path`), core `workspace`(스캔의 실제 경로, `find` 의 키, 숨김, 감시자),
+`project`(가져오기의 실제 경로·숨김, `move_entry`, 대소문자만 바꾸는 `rename` 은 `same_path` + `same_entry` 로 허용,
+`.refdesk` 는 `same_file_name` 으로 — Windows 에서 `.REFDESK`·`.refdesk.`·`.refdesk `·`.refdesk:x` 도 보호),
+`project::folder_name`·app 의 이름 입력 확인(`check_file_name`, 문제마다 i18n 안내)·캡처 파일 이름(`sanitize_file_name`), `DocStateDb`.
+감시자: Windows 는 이름 바꾸기를 추적 번호 없는 from·to 두 이벤트로 보낸다. 짝 없는 from 의 수를 세어 두었다가 to 가 오면 줄이고,
+창이 끝날 때 남아 있으면(밖으로 옮겨짐) 알린다 — 추적 번호가 있는 Linux 와 같은 판단. 지운 것이 파일인지 폴더인지 알려고
+`notify` 의 `with_windows_extended_information(true)`(`ReadDirectoryChangesExW`, NTFS)로 감시하고, 그것이 안 되는 파일 시스템이면
+기본 설정으로 다시 감시한다(그때는 지운 것은 이름과 상관없이 모두 바뀜으로 친다). 다른 운영체제는 이 설정을 무시한다.
 
 **app::platform**
 

@@ -191,3 +191,42 @@ pub(super) fn ipc_remove_endpoint(endpoint: &Path) {
         log::warn!("could not remove {}: {err}", endpoint.display());
     }
 }
+
+// ------------------------------------------------------------------------------------------------
+// Paths and names (WP-101)
+// ------------------------------------------------------------------------------------------------
+
+pub(super) const NAME_RULES: super::NameRules = super::NameRules::Linux;
+
+pub(super) fn canonical(path: &Path) -> io::Result<PathBuf> {
+    std::fs::canonicalize(path)
+}
+
+pub(super) fn plain_path(path: &Path) -> PathBuf {
+    path.to_path_buf()
+}
+
+pub(super) fn path_key(path: &Path) -> PathBuf {
+    path.to_path_buf()
+}
+
+pub(super) fn same_entry(a: &Path, b: &Path) -> io::Result<bool> {
+    let (a, b) = (std::fs::symlink_metadata(a)?, std::fs::symlink_metadata(b)?);
+    Ok(a.dev() == b.dev() && a.ino() == b.ino())
+}
+
+pub(super) fn has_hidden_attribute(_meta: &Metadata) -> bool {
+    false
+}
+
+pub(super) fn entry_has_hidden_attribute(_entry: &std::fs::DirEntry) -> bool {
+    false
+}
+
+pub(super) fn path_has_hidden_attribute(_path: &Path) -> bool {
+    false
+}
+
+pub(super) fn move_entry(from: &Path, to: &Path) -> io::Result<()> {
+    std::fs::rename(from, to)
+}

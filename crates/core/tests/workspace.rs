@@ -8,7 +8,7 @@
 use std::cmp::Ordering;
 use std::fs;
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering as AtomicOrdering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::sync::{Arc, Mutex};
@@ -934,10 +934,6 @@ fn watcher_reports_a_folder_moved_out_of_the_workspace() {
 }
 
 #[test]
-#[cfg_attr(
-    windows,
-    ignore = "WP-101: on Windows a renamed text file comes as separate from/to events and is reported"
-)]
 fn watcher_ignores_other_files_content_changes_and_hidden_things() {
     let dir = tempfile::tempdir().unwrap();
     touch(&dir.path().join("exists.pdf"));
@@ -1021,4 +1017,64 @@ fn the_default_window_is_half_a_second() {
         refdesk_core::workspace::WATCH_WINDOW,
         Duration::from_millis(500)
     );
+}
+
+// ---------------------------------------------------------------------------------------------
+// Windows (WP-101)
+
+#[test]
+fn find_compares_paths_by_the_rules_of_this_system() {
+    let dir = tempfile::tempdir().unwrap();
+    touch_all(dir.path(), &["Specs/Guide.pdf"]);
+    let index = run_scan(dir.path());
+    let exact = index.find(Path::new("Specs/Guide.pdf"));
+    assert!(exact.is_some());
+    let windows =
+        refdesk_core::platform::NameRules::CURRENT == refdesk_core::platform::NameRules::Windows;
+    let other_case = index.find(Path::new("specs/GUIDE.pdf"));
+    assert_eq!(other_case.is_some(), windows);
+    let absolute =
+        PathBuf::from(dir.path().to_string_lossy().to_uppercase()).join("specs/guide.PDF");
+    assert_eq!(index.find(&absolute).is_some(), windows);
+    if windows {
+        assert_eq!(other_case, exact);
+        let backslashes = index.find(Path::new("specs\\guide.pdf"));
+        assert_eq!(backslashes, exact);
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn on_windows_the_hidden_attribute_hides_files_and_folders() {
+    let dir = tempfile::tempdir().unwrap();
+    touch_all(
+        dir.path(),
+        &[
+            "shown.pdf",
+            "secret.pdf",
+            "Hidden/inside.pdf",
+            "System/inside.pdf",
+        ],
+    );
+    attrib("+h", &dir.path().join("secret.pdf"));
+    attrib("+h", &dir.path().join("Hidden"));
+    attrib("+s", &dir.path().join("System"));
+    assert_eq!(listing(&run_scan(dir.path())), ["shown.pdf"]);
+    assert_eq!(listing(&run_scan_keeping_empty(dir.path())), ["shown.pdf"]);
+
+    let watch = Watch::start(dir.path());
+    touch(&dir.path().join("Hidden/new.pdf"));
+    watch.expect_quiet("a PDF in a folder with the hidden attribute");
+    touch(&dir.path().join("visible.pdf"));
+    watch.expect_call("a PDF after that");
+}
+
+#[cfg(windows)]
+fn attrib(flag: &str, path: &Path) {
+    let status = std::process::Command::new("attrib")
+        .arg(flag)
+        .arg(path)
+        .status()
+        .unwrap();
+    assert!(status.success());
 }
