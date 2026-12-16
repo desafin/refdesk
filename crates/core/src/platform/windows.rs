@@ -44,6 +44,7 @@ use windows_sys::Win32::System::Threading::{
     CreateEventW, GetCurrentProcess, GetCurrentProcessId, INFINITE, OpenProcessToken,
     WaitForSingleObject,
 };
+use windows_sys::Win32::UI::Shell::AssocIsDangerous;
 use windows_sys::Win32::UI::WindowsAndMessaging::{ASFW_ANY, AllowSetForegroundWindow};
 
 use super::DocumentSource;
@@ -148,19 +149,44 @@ pub(super) fn read_document(path: &Path) -> io::Result<DocumentSource> {
 }
 
 pub(super) fn is_executable(_meta: &Metadata) -> bool {
-    // WP-102: executable types (PATHEXT and friends).
+    // No execute permission here: the type decides (`is_dangerous_to_open`).
     false
 }
 
 pub(super) fn is_dangerous_to_open(path: &Path, _meta: &Metadata) -> bool {
-    // WP-102: the list of dangerous types and AssocIsDangerous. Until then only documents pass.
-    !super::is_document_name(path)
+    if is_remote(path) {
+        return true;
+    }
+    let pathext = std::env::var("PATHEXT").ok();
+    // The name as written, and the one the file system holds: a short 8.3 name such as
+    // `EVIL~1.APP` stands for `evil.appref-ms`, and the shell may go by either.
+    let real = std::fs::canonicalize(path).ok();
+    [path.file_name(), real.as_deref().and_then(Path::file_name)]
+        .into_iter()
+        .flatten()
+        .any(|name| match name.to_str() {
+            Some(name) => {
+                super::is_dangerous_windows_name(name, pathext.as_deref())
+                    || super::windows_type(name).is_some_and(|ty| assoc_is_dangerous(&ty))
+            }
+            // Not valid Unicode (a lone surrogate): nothing to judge it by.
+            None => true,
+        })
+}
+
+/// What the shell says of a file type (`exe`, without the dot): `AssocIsDangerous`, which
+/// knows the system's own list and the types marked "always unsafe" in the registry.
+fn assoc_is_dangerous(ty: &str) -> bool {
+    let assoc = wide(OsStr::new(&format!(".{ty}")));
+    // SAFETY: `assoc` is a NUL-terminated UTF-16 string that lives across the call.
+    unsafe { AssocIsDangerous(assoc.as_ptr()) != 0 }
 }
 
 pub(super) fn is_remote(path: &Path) -> bool {
-    // WP-102: refines this (reserved device names, `file://server/` URIs).
-    super::is_unc_or_device_path(&path.to_string_lossy())
+    super::is_remote_name(&path.to_string_lossy(), PATH_STYLE)
 }
+
+pub(super) const PATH_STYLE: super::PathStyle = super::PathStyle::Windows;
 
 pub(super) fn on_battery() -> Option<bool> {
     // WP-103: GetSystemPowerStatus.
@@ -783,6 +809,8 @@ pub(super) fn prepare_gpu_library() -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::os::windows::ffi::OsStringExt;
+    use windows_sys::Win32::Storage::FileSystem::GetShortPathNameW;
 
     #[test]
     fn the_pipe_name_carries_the_user_and_the_session() {
@@ -849,5 +877,83 @@ mod tests {
         if let Some(roaming) = std::env::var_os("APPDATA") {
             assert_eq!(paths.config_dir, PathBuf::from(roaming).join("refdesk"));
         }
+    }
+
+    #[test]
+    fn the_shell_and_pathext_mark_programs_as_dangerous() {
+        // What Windows itself says, before refdesk's own list.
+        assert!(assoc_is_dangerous("exe"));
+        assert!(assoc_is_dangerous("lnk"));
+        assert!(!assoc_is_dangerous("pdf"));
+        assert!(!assoc_is_dangerous("txt"));
+        let pathext = std::env::var("PATHEXT").unwrap();
+        assert!(super::super::is_dangerous_windows_name(
+            "a.exe",
+            Some(&pathext)
+        ));
+        assert!(!super::super::is_dangerous_windows_name(
+            "a.txt",
+            Some(&pathext)
+        ));
+    }
+
+    /// The short 8.3 name of `path`, when the volume makes them.
+    fn short_name(path: &Path) -> Option<PathBuf> {
+        let long = wide(path.as_os_str());
+        let mut buf = vec![0u16; 1024];
+        // SAFETY: both buffers live across the call; the length is that of `buf`.
+        let n = unsafe { GetShortPathNameW(long.as_ptr(), buf.as_mut_ptr(), buf.len() as u32) };
+        let n = usize::try_from(n)
+            .ok()
+            .filter(|&n| n > 0 && n < buf.len())?;
+        let short = PathBuf::from(OsString::from_wide(&buf[..n]));
+        (short != path).then_some(short)
+    }
+
+    #[test]
+    fn real_files_are_judged_by_type_and_by_the_name_on_disk() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = |name: &str| {
+            let path = dir.path().join(name);
+            std::fs::write(&path, b"x").unwrap();
+            let meta = std::fs::metadata(&path).unwrap();
+            (path, meta)
+        };
+        for name in ["tool.exe", "link.lnk", "Setup.MSI", "run.appref-ms"] {
+            let (path, meta) = file(name);
+            assert!(is_dangerous_to_open(&path, &meta), "{name}");
+        }
+        for name in ["a.pdf", "notes.txt", "README"] {
+            let (path, meta) = file(name);
+            assert!(!is_dangerous_to_open(&path, &meta), "{name}");
+        }
+        // A trailing dot names the same file; it is still a program.
+        let (exe, meta) = file("tool2.exe");
+        let dotted = PathBuf::from(format!("{}.", exe.display()));
+        assert!(is_dangerous_to_open(&dotted, &meta));
+        // An alternate data stream of a document.
+        let (pdf, meta) = file("doc.pdf");
+        let stream = PathBuf::from(format!("{}:evil.exe", pdf.display()));
+        assert!(is_dangerous_to_open(&stream, &meta));
+        // A short name hides the real type (`.appref-ms` shows as `.APP`).
+        let (long, meta) = file("averylongname.appref-ms");
+        if let Some(short) = short_name(&long) {
+            assert!(is_dangerous_to_open(&short, &meta), "{}", short.display());
+        }
+        // Folders are not judged by type (the link code refuses them anyway).
+        let folder = dir.path().join("folder");
+        std::fs::create_dir(&folder).unwrap();
+        assert!(!is_dangerous_to_open(
+            &folder,
+            &std::fs::metadata(&folder).unwrap()
+        ));
+        // A path on another computer is refused without being touched.
+        assert!(is_dangerous_to_open(
+            Path::new(r"\\server\share\a.pdf"),
+            &meta
+        ));
+        assert!(is_remote(Path::new(r"\\server\share\a.pdf")));
+        assert!(is_remote(Path::new(r"C:\docs\NUL")));
+        assert!(!is_remote(&pdf));
     }
 }

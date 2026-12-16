@@ -71,6 +71,8 @@ pub(super) fn is_remote(_path: &Path) -> bool {
     false
 }
 
+pub(super) const PATH_STYLE: super::PathStyle = super::PathStyle::Unix;
+
 pub(super) fn on_battery() -> Option<bool> {
     Some(super::power_supply_on_battery(Path::new(POWER_SUPPLY_DIR)))
 }

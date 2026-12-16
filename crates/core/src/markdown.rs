@@ -14,6 +14,9 @@ use base64::Engine as _;
 use pulldown_cmark::{CowStr, Event, Options, Parser, Tag, TagEnd, html};
 use serde::{Deserialize, Serialize};
 
+use crate::link;
+use crate::platform::{self, PathStyle};
+
 /// Largest image file that is put into a document, in bytes (§4.17).
 pub const MAX_IMAGE_BYTES: u64 = 32 * 1024 * 1024;
 
@@ -497,61 +500,26 @@ enum ImageHtml {
 }
 
 /// The local file an image address names, relative ones taken from `base`. `None` for internet
-/// addresses, `data:` URIs and empty addresses.
+/// addresses, `data:` URIs, empty addresses, and files on another computer.
 fn local_path(url: &str, base: &Path) -> Option<PathBuf> {
-    let url = url.trim();
-    let path = match url.get(..5) {
-        Some(head) if head.eq_ignore_ascii_case("file:") => {
-            let rest = &url[5..];
-            let rest = rest.strip_prefix("//").unwrap_or(rest);
-            rest.strip_prefix("localhost").unwrap_or(rest)
-        }
-        _ if has_scheme(url) => return None,
-        _ => url,
-    };
-    let path = path.split(['?', '#']).next().unwrap_or("");
-    if path.is_empty() {
+    local_path_in(url, base, PathStyle::CURRENT)
+}
+
+/// [`local_path`] under `style`'s path rules ([`link::file_path_of`]): on Windows `C:\a.png`,
+/// `C:/a.png` and `file:///C:/a.png` are absolute paths, and a file on another computer
+/// (`\\server\share\a.png`, `file://server/share/a.png`) is never read — opening it could send
+/// the user's credentials there (PORT-7).
+fn local_path_in(url: &str, base: &Path, style: PathStyle) -> Option<PathBuf> {
+    let address = url.trim().split(['?', '#']).next().unwrap_or("");
+    let bytes = link::file_path_of(address, style)?;
+    if bytes.is_empty() {
         return None;
     }
-    let decoded = percent_decode(path);
-    let path = PathBuf::from(decoded);
-    Some(if path.is_relative() {
-        base.join(path)
-    } else {
-        path
-    })
-}
-
-/// Whether `s` starts with a URI scheme (`https:`, `data:` ...). A Windows-style drive letter
-/// counts as a scheme too, which is fine: such a path is not local here.
-fn has_scheme(s: &str) -> bool {
-    let Some((scheme, _)) = s.split_once(':') else {
-        return false;
-    };
-    let mut chars = scheme.chars();
-    chars.next().is_some_and(|c| c.is_ascii_alphabetic())
-        && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
-}
-
-fn percent_decode(s: &str) -> String {
-    let bytes = s.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'%'
-            && let Some(v) = bytes
-                .get(i + 1..i + 3)
-                .and_then(|h| std::str::from_utf8(h).ok())
-                .and_then(|h| u8::from_str_radix(h, 16).ok())
-        {
-            out.push(v);
-            i += 3;
-            continue;
-        }
-        out.push(bytes[i]);
-        i += 1;
+    let text = String::from_utf8_lossy(&bytes).into_owned();
+    if platform::is_remote_name(&text, style) {
+        return None;
     }
-    String::from_utf8_lossy(&out).into_owned()
+    Some(link::join_link_path(base, PathBuf::from(text), style))
 }
 
 /// Reads and places the images of one document.
@@ -1219,10 +1187,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg_attr(
-        windows,
-        ignore = "WP-102: an absolute Windows path (C:\\…) in a Markdown link"
-    )]
     fn local_images_lists_existing_local_files_once() {
         let dir = tempfile::tempdir().expect("tempdir");
         std::fs::create_dir(dir.path().join("img")).expect("mkdir");
@@ -1234,7 +1198,9 @@ mod tests {
         let md = format!(
             "![a](img/a.png) ![again](img/a.png) ![net](https://x/y.png) ![none](no.png)\n\n\
              <img src=\"b.svg\">\n\n![far]({})\n",
-            far.display()
+            // A backslash before punctuation is an escape in Markdown (`\.tmp`), so a Windows
+            // path is written with doubled ones (`C:\\Users\\…`).
+            far.display().to_string().replace('\\', "\\\\")
         );
         assert_eq!(
             local_images(&md, dir.path()),
@@ -1260,6 +1226,56 @@ mod tests {
         assert_eq!(local_path("https://a/b.png", base), None);
         assert_eq!(local_path("data:image/png;base64,AA", base), None);
         assert_eq!(local_path("", base), None);
+    }
+
+    #[test]
+    fn on_windows_drive_letters_are_absolute_and_remote_images_are_not_read() {
+        let w = |url: &str| local_path_in(url, Path::new(r"C:\doc"), PathStyle::Windows);
+        let text = |url: &str| w(url).map(|p| p.to_string_lossy().into_owned());
+        for url in [
+            r"C:\img\a.png",
+            "C:/img/a.png",
+            "file:///C:/img/a.png",
+            "file:///c|/img/a.png",
+        ] {
+            assert_eq!(
+                text(url).map(|t| t.to_ascii_uppercase()),
+                Some(r"C:\IMG\A.PNG".to_string()),
+                "{url}"
+            );
+        }
+        for url in [
+            r"\\server\share\a.png",
+            "//server/share/a.png",
+            "file://server/share/a.png",
+            "file:////server/share/a.png",
+            "file:%5C%5Cserver%5Cshare%5Ca.png",
+            r"\\?\UNC\server\share\a.png",
+            r"\\.\pipe\x",
+            "img/nul.png",
+        ] {
+            assert_eq!(w(url), None, "{url}");
+        }
+        assert_eq!(w("https://a/b.png"), None);
+        assert_eq!(w("data:image/png;base64,AA"), None);
+        // Linux reads the same addresses as before: no drive letters, nothing remote.
+        let base = Path::new("/doc");
+        assert_eq!(local_path_in(r"C:\img\a.png", base, PathStyle::Unix), None);
+        assert_eq!(
+            local_path_in("file://server/share/a.png", base, PathStyle::Unix),
+            Some(base.join("server/share/a.png"))
+        );
+    }
+
+    #[test]
+    fn remote_images_are_shown_as_their_alt_text() {
+        // On Windows these are on a server and are not read; on Linux they are missing files.
+        let dir = tempfile::tempdir().expect("tempdir");
+        let md = "![logo](//server/share/logo.png)\n\n<img src=\"file://server/share/b.png\" alt=\"b\">\n";
+        let html = to_html(md, dir.path(), &g());
+        let b = body(&html);
+        assert!(b.contains("[logo]") && b.contains("[b]"), "{b}");
+        assert!(local_images(md, dir.path()).is_empty());
     }
 
     #[test]

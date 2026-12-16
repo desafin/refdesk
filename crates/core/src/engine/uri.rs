@@ -6,44 +6,41 @@
 
 use std::path::{Path, PathBuf};
 
-use crate::link::LinkTarget;
+use crate::link::{LinkTarget, file_path_of, join_link_path, percent_decode};
 use crate::nav::dest::{DestKind, Destination};
+use crate::platform::PathStyle;
 
 /// Classifies a link URI that has no resolved in-document destination.
 ///
 /// Relative file paths are taken relative to `base_dir`, the directory of the open document.
 /// Returns `None` for URIs that cannot be followed (empty, or an unresolved `#` fragment).
 pub(super) fn classify(uri: &str, base_dir: Option<&Path>) -> Option<LinkTarget> {
+    classify_in(uri, base_dir, PathStyle::CURRENT)
+}
+
+/// [`classify`] under `style`'s path rules ([`file_path_of`]). A file on another computer
+/// (`file://server/x` on Windows) becomes [`LinkTarget::OtherDocument`] with its UNC path; the
+/// app refuses it ([`crate::platform::is_remote`]) before touching it.
+fn classify_in(uri: &str, base_dir: Option<&Path>, style: PathStyle) -> Option<LinkTarget> {
     let uri = uri.trim();
     if uri.is_empty() || uri.starts_with('#') {
         return None;
     }
-    let file_part = match strip_prefix_ignore_case(uri, "file:") {
-        Some(rest) => {
-            let rest = rest.strip_prefix("//").unwrap_or(rest);
-            // `file://localhost/x` names the local file `/x`.
-            strip_prefix_ignore_case(rest, "localhost/")
-                .map(|_| &rest["localhost".len()..])
-                .unwrap_or(rest)
-        }
-        None if has_scheme(uri) => return Some(LinkTarget::External(uri.to_string())),
-        // No scheme at all: a bare relative file name.
-        None => uri,
-    };
-    let (path_part, fragment) = match file_part.split_once('#') {
+    let (path_part, fragment) = match uri.split_once('#') {
         Some((p, f)) => (p, Some(f)),
-        None => (file_part, None),
+        None => (uri, None),
     };
-    if path_part.is_empty() {
+    let Some(bytes) = file_path_of(path_part, style) else {
+        return Some(LinkTarget::External(uri.to_string()));
+    };
+    if bytes.is_empty() {
         return None;
     }
     // Not a file name this system can have (bytes that are not UTF-8, on Windows).
-    let path = PathBuf::from(crate::platform::os_string_from_bytes(percent_decode(
-        path_part,
-    ))?);
+    let path = PathBuf::from(crate::platform::os_string_from_bytes(bytes)?);
     let path = match base_dir {
-        Some(dir) if path.is_relative() => dir.join(path),
-        _ => path,
+        Some(dir) => join_link_path(dir, path, style),
+        None => path,
     };
     // Only the page of a remote destination is kept: its coordinates are in the other
     // document's page space, which is unknown until that document is opened.
@@ -63,29 +60,6 @@ pub(super) fn classify(uri: &str, base_dir: Option<&Path>) -> Option<LinkTarget>
     })
 }
 
-fn strip_prefix_ignore_case<'a>(s: &'a str, prefix: &str) -> Option<&'a str> {
-    let head = s.get(..prefix.len())?;
-    head.eq_ignore_ascii_case(prefix)
-        .then(|| &s[prefix.len()..])
-}
-
-/// Whether `uri` starts with an RFC 3986 scheme followed by `:` (as `fz_is_external_link`).
-fn has_scheme(uri: &str) -> bool {
-    let mut chars = uri.chars();
-    if !chars.next().is_some_and(|c| c.is_ascii_alphabetic()) {
-        return false;
-    }
-    for c in chars {
-        if c == ':' {
-            return true;
-        }
-        if !(c.is_ascii_alphanumeric() || c == '+' || c == '-' || c == '.') {
-            return false;
-        }
-    }
-    false
-}
-
 /// Zero-based page of a `page=N` fragment parameter (N is 1-based).
 fn fragment_page(fragment: &str) -> Option<u32> {
     fragment
@@ -95,35 +69,102 @@ fn fragment_page(fragment: &str) -> Option<u32> {
         .and_then(|n| n.checked_sub(1))
 }
 
-/// Decodes `%XX` escapes. Malformed escapes are kept as written.
-fn percent_decode(s: &str) -> Vec<u8> {
-    let bytes = s.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'%'
-            && let (Some(h), Some(l)) = (
-                bytes.get(i + 1).and_then(|b| hex(*b)),
-                bytes.get(i + 2).and_then(|b| hex(*b)),
-            )
-        {
-            out.push(h * 16 + l);
-            i += 3;
-            continue;
-        }
-        out.push(bytes[i]);
-        i += 1;
-    }
-    out
-}
-
-fn hex(b: u8) -> Option<u8> {
-    (b as char).to_digit(16).map(|d| d as u8)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The Linux rules, which these tests pin down on both systems.
+    fn classify(uri: &str, base_dir: Option<&Path>) -> Option<LinkTarget> {
+        classify_in(uri, base_dir, PathStyle::Unix)
+    }
+
+    fn windows(uri: &str) -> Option<LinkTarget> {
+        classify_in(uri, None, PathStyle::Windows)
+    }
+
+    fn windows_path(uri: &str) -> String {
+        match windows(uri) {
+            Some(LinkTarget::OtherDocument { path, .. }) => path.to_string_lossy().into_owned(),
+            other => panic!("{uri}: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn on_windows_file_uris_and_drive_letters_are_local_paths() {
+        for (uri, path) in [
+            ("file:///C:/a/b.pdf", r"C:\a\b.pdf"),
+            ("file:///c:/a%20b.pdf", r"c:\a b.pdf"),
+            ("file://localhost/C:/a/b.pdf", r"C:\a\b.pdf"),
+            ("FILE://LOCALHOST/C:/a/b.pdf", r"C:\a\b.pdf"),
+            ("file:///C|/a/b.pdf", r"C:\a\b.pdf"),
+            ("file://C:/a/b.pdf", r"C:\a\b.pdf"),
+            ("file:///D/docs/x.pdf", r"D:\docs\x.pdf"),
+            ("file:C:%5Cdocs%5Cx.pdf", r"C:\docs\x.pdf"),
+            (r"C:\docs\x.pdf", r"C:\docs\x.pdf"),
+            ("C:/docs/x%20y.pdf", r"C:\docs\x y.pdf"),
+            ("sub/b.pdf", r"sub\b.pdf"),
+            ("file:sub/b.pdf", r"sub\b.pdf"),
+        ] {
+            assert_eq!(windows_path(uri), path, "{uri}");
+        }
+        assert_eq!(
+            windows("file:///C:/a/b.pdf#page=3"),
+            Some(LinkTarget::OtherDocument {
+                path: PathBuf::from(r"C:\a\b.pdf"),
+                dest: Some(Destination {
+                    page: 2,
+                    kind: DestKind::Fit,
+                }),
+                fragment: None,
+            })
+        );
+        // Linux keeps reading a drive letter as a scheme, and `/C:/a` as a path.
+        assert_eq!(
+            classify(r"C:\docs\x.pdf", None),
+            Some(LinkTarget::External(r"C:\docs\x.pdf".into()))
+        );
+        assert_eq!(
+            classify("file:///C:/a/b.pdf", None),
+            other("/C:/a/b.pdf", None)
+        );
+        // Other schemes stay addresses; a single letter without a separator is not a drive.
+        assert_eq!(
+            windows("https://x/y"),
+            Some(LinkTarget::External("https://x/y".into()))
+        );
+        assert_eq!(windows("c:x"), Some(LinkTarget::External("c:x".into())));
+    }
+
+    #[test]
+    fn on_windows_a_host_makes_a_file_uri_remote() {
+        for (uri, unc) in [
+            ("file://server/share/x.pdf", r"\\server\share\x.pdf"),
+            ("file:////server/share/x.pdf", r"\\server\share\x.pdf"),
+            (r"file://\\server\share\x.pdf", r"\\server\share\x.pdf"),
+            ("file:%5C%5Cserver%5Cshare%5Cx.pdf", r"\\server\share\x.pdf"),
+            (r"\\server\share\x.pdf", r"\\server\share\x.pdf"),
+            ("//server/share/x.pdf", r"\\server\share\x.pdf"),
+        ] {
+            let path = windows_path(uri);
+            assert_eq!(path, unc, "{uri}");
+            assert!(
+                crate::platform::is_remote_name(&path, PathStyle::Windows),
+                "{uri}"
+            );
+        }
+        // A name alone is MuPDF's relative URI action: a file next to the document.
+        assert_eq!(windows_path("file://d.pdf#page=1"), "d.pdf");
+        assert!(!crate::platform::is_remote_name(
+            "d.pdf",
+            PathStyle::Windows
+        ));
+        // On Linux a host-like first part stays a relative folder (MuPDF's relative URI
+        // action, below) and nothing is remote.
+        assert_eq!(
+            classify("file://server/share/x.pdf", Some(Path::new("/d"))),
+            other("/d/server/share/x.pdf", None)
+        );
+    }
 
     fn other(path: &str, page: Option<u32>) -> Option<LinkTarget> {
         Some(LinkTarget::OtherDocument {

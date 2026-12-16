@@ -443,16 +443,25 @@ fn set_scroll_speed(state: &mut AppState, speed: Option<f32>, ctx: &egui::Contex
 }
 
 /// Tells the user that a local file a link points to is not opened (an executable, a launcher,
-/// or a file that is not there).
-fn refuse_local_file(state: &mut AppState, path: &Path, ctx: &egui::Context) {
+/// or a file that is not there), or a file on another computer ([`LocalOpen::Remote`]).
+fn refuse_local_file(
+    state: &mut AppState,
+    path: &Path,
+    why: crate::views::links::LocalOpen,
+    ctx: &egui::Context,
+) {
     log::info!("not opening {} with another program", path.display());
     let name = path.file_name().map_or_else(
         || path.display().to_string(),
         |n| n.to_string_lossy().into(),
     );
+    let key = match why {
+        crate::views::links::LocalOpen::Remote => "link.remote_not_opened",
+        _ => "link.not_opened",
+    };
     dispatch(
         state,
-        Action::ShowNotice(crate::i18n::tr("link.not_opened").replace("{name}", &name)),
+        Action::ShowNotice(crate::i18n::tr(key).replace("{name}", &name)),
         ctx,
     );
 }
@@ -537,7 +546,7 @@ pub fn dispatch(state: &mut AppState, action: Action, ctx: &egui::Context) {
             use crate::views::links::{LocalOpen, local_open_of};
             match local_open_of(&path) {
                 LocalOpen::Confirm => state.open_confirm = Some(path),
-                LocalOpen::Refuse => refuse_local_file(state, &path, ctx),
+                refused => refuse_local_file(state, &path, refused, ctx),
             }
             ctx.request_repaint();
         }
@@ -547,7 +556,7 @@ pub fn dispatch(state: &mut AppState, action: Action, ctx: &egui::Context) {
                 // Checked again: the file may have changed while the question was open.
                 match local_open_of(&path) {
                     LocalOpen::Confirm => crate::views::help::open_path(state, &path, ctx),
-                    LocalOpen::Refuse => refuse_local_file(state, &path, ctx),
+                    refused => refuse_local_file(state, &path, refused, ctx),
                 }
             }
             ctx.request_repaint();
@@ -1584,10 +1593,12 @@ mod markdown_tests {
     #[test]
     fn another_local_file_opens_only_after_the_confirmation() {
         let dir = ScratchDir::new("md-confirm");
-        // On Windows only documents may go to their program for now (WP-102).
-        let file = dir
-            .0
-            .join(if cfg!(unix) { "tool.jar" } else { "manual.pdf" });
+        // On Windows a `.jar` runs (PORT-7); a file of an unknown type is asked about there.
+        let file = dir.0.join(if cfg!(unix) {
+            "tool.jar"
+        } else {
+            "diagram.drawio"
+        });
         std::fs::write(&file, "PK").expect("write");
         let ctx = egui::Context::default();
         let mut state = AppState::new();
@@ -1648,6 +1659,31 @@ mod markdown_tests {
         assert_eq!(
             notice.text,
             crate::i18n::tr("link.not_opened").replace("{name}", "setup.sh")
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn on_windows_programs_and_files_on_another_computer_are_not_opened() {
+        let dir = ScratchDir::new("md-win");
+        let tool = dir.0.join("setup.cmd");
+        std::fs::write(&tool, "@echo off\n").expect("write");
+        let ctx = egui::Context::default();
+        let mut state = AppState::new();
+        dispatch(&mut state, Action::OpenWithDefaultApp(tool), &ctx);
+        assert_eq!(state.open_confirm, None, "not even asked");
+        let notice = state.status_notice.take().expect("a notice");
+        assert_eq!(
+            notice.text,
+            crate::i18n::tr("link.not_opened").replace("{name}", "setup.cmd")
+        );
+        let remote = PathBuf::from(r"\\server\share\spec.pdf");
+        dispatch(&mut state, Action::OpenWithDefaultApp(remote), &ctx);
+        assert_eq!(state.open_confirm, None, "not even asked");
+        let notice = state.status_notice.expect("a notice");
+        assert_eq!(
+            notice.text,
+            crate::i18n::tr("link.remote_not_opened").replace("{name}", "spec.pdf")
         );
     }
 }
