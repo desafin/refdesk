@@ -5,8 +5,11 @@
 
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use eframe::egui;
+use egui::epaint::text::{FallbackRequest, FontData, FontInsert, FontPriority, InsertFontFamily};
+use refdesk_core::platform::fonts::{self, FontOs};
 
 #[cfg(unix)]
 mod unix;
@@ -76,6 +79,33 @@ pub fn with_app_identity(builder: egui::ViewportBuilder) -> egui::ViewportBuilde
 ///   so [`crate::session::fit_on_screen`] shrinks it first.
 pub fn screen_work_area() -> Option<egui::Rect> {
     os::screen_work_area()
+}
+
+/// Adds the interface's last resort for a character no font egui found has, asked after egui's
+/// own lookup of the system fonts ([`fonts::ui_fallback_font`]).
+///
+/// * Linux: nothing; egui's lookup through fontconfig finds a font for any character.
+/// * Windows: Segoe UI Symbol (`⏷` of the zoom button), then Malgun Gothic (the fullwidth
+///   `＋ － ～` of the changes panel). egui asks DirectWrite for six generic families only.
+pub fn add_font_fallback(ctx: &egui::Context) {
+    if !fonts::ui_fallback_families(FontOs::CURRENT).is_empty() {
+        ctx.add_font_provider(Arc::new(fallback_font_for));
+    }
+}
+
+/// The font [`add_font_fallback`] gives egui for the first character of `request`.
+fn fallback_font_for(request: &FallbackRequest<'_>) -> Option<FontInsert> {
+    let c = request.cluster.chars().next()?;
+    let font = fonts::ui_fallback_font(c)?;
+    Some(FontInsert {
+        // The same name for each family that asks, so that egui keeps the font once.
+        name: format!("refdesk:{}:{}", font.name, font.index),
+        data: FontData::from_blob(Arc::new(font.data), font.index),
+        families: vec![InsertFontFamily {
+            family: request.family.clone(),
+            priority: FontPriority::Lowest,
+        }],
+    })
 }
 
 /// Lets `--help`, `--version`, `--translate` and command line errors, and the log, reach the
@@ -211,6 +241,22 @@ mod tests {
         assert!(APP_USER_MODEL_ID.len() <= 128);
         assert!(!APP_USER_MODEL_ID.contains(' '));
         assert_eq!(APP_USER_MODEL_ID.split('.').count(), 2);
+    }
+
+    #[test]
+    fn the_font_fallback_answers_only_where_egui_finds_nothing() {
+        let request = |cluster| FallbackRequest {
+            cluster,
+            family: &egui::FontFamily::Proportional,
+        };
+        let name = |cluster| fallback_font_for(&request(cluster)).map(|f| f.name);
+        assert_eq!(name(""), None);
+        if FontOs::CURRENT == FontOs::Linux {
+            assert_eq!(name("⏷"), None);
+        } else {
+            assert_eq!(name("⏷").as_deref(), Some("refdesk:Segoe UI Symbol:0"));
+            assert_eq!(name("＋").as_deref(), Some("refdesk:Malgun Gothic:0"));
+        }
     }
 
     #[test]

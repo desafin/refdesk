@@ -1,5 +1,5 @@
-//! System fonts for MuPDF (WP-103, PORT-9): which font names to ask for on each system, and the
-//! lookups themselves.
+//! System fonts for MuPDF (WP-103, PORT-9) and for the interface's last resort: which font names
+//! to ask for on each system, and the lookups themselves.
 //!
 //! MuPDF asks for fonts by name whenever a document names one it does not embed: every name of
 //! a CSS `font-family` list in a Markdown document, the base font of a PDF font without its
@@ -290,6 +290,38 @@ pub fn fallback_font(script: FallbackScript, bold: bool) -> Option<SystemFont> {
     })
 }
 
+/// The families the interface's text falls back to, in order, for a character no font egui
+/// found has. egui asks the system for a font per script, and for a character of no script
+/// (symbols, punctuation) for its generic families only.
+///
+/// * Linux: none; fontconfig's generic families fall back further and cover any character.
+/// * Windows: egui's generic families are Arial, Segoe UI, Segoe UI Emoji, Cambria Math, Times
+///   New Roman and Consolas, which lack `⏷` (in Segoe UI Symbol) and the fullwidth `＋ － ～` of
+///   the changes panel (in Malgun Gothic, which every Windows 10 and 11 has).
+pub fn ui_fallback_families(os: FontOs) -> &'static [&'static str] {
+    match os {
+        FontOs::Linux => &[],
+        FontOs::Windows => &["Segoe UI Symbol", "Malgun Gothic"],
+    }
+}
+
+/// The first of [`ui_fallback_families`] with a glyph for `c`, or `None`. Font files are read
+/// once and shared.
+///
+/// * Linux: `None` (the list is empty).
+/// * Windows: DirectWrite, the regular face of each family.
+pub fn ui_fallback_font(c: char) -> Option<SystemFont> {
+    let families = ui_fallback_families(FontOs::CURRENT);
+    if families.is_empty() {
+        return None;
+    }
+    let found = sys::font_with_char(families, c);
+    if let Some(font) = &found {
+        log::debug!("interface fallback font for {c:?}: {}", font.name);
+    }
+    found
+}
+
 #[cfg(unix)]
 mod sys {
     //! Linux: font-kit with fontconfig.
@@ -299,6 +331,10 @@ mod sys {
     use super::SystemFont;
 
     pub(super) fn named_font(_name: &str, _bold: bool, _italic: bool) -> Option<SystemFont> {
+        None
+    }
+
+    pub(super) fn font_with_char(_families: &[&str], _c: char) -> Option<SystemFont> {
         None
     }
 
@@ -527,6 +563,20 @@ mod sys {
                 .and_then(|font| load(&font))
         })
     }
+
+    pub(super) fn font_with_char(families: &[&str], c: char) -> Option<SystemFont> {
+        guarded(|| {
+            families
+                .iter()
+                .filter_map(|f| in_family(f, false, false))
+                .find(|font| {
+                    // Glyph 0 is the "missing" glyph.
+                    let glyphs = font.create_font_face().glyph_indices(&[c as u32]);
+                    glyphs.is_ok_and(|g| g.first().is_some_and(|&g| g != 0))
+                })
+                .and_then(|font| load(&font))
+        })
+    }
 }
 
 #[cfg(test)]
@@ -577,6 +627,32 @@ mod tests {
             css_font_families(FontOs::Linux, CssFonts::Body).starts_with("\"Noto Sans CJK KR\"")
         );
         assert!(css_font_families(FontOs::Linux, CssFonts::Code).contains("\"D2Coding\""));
+    }
+
+    #[test]
+    fn the_interface_falls_back_to_fonts_only_on_windows() {
+        assert!(ui_fallback_families(FontOs::Linux).is_empty());
+        assert_eq!(
+            ui_fallback_families(FontOs::Windows),
+            &["Segoe UI Symbol", "Malgun Gothic"]
+        );
+        if FontOs::CURRENT == FontOs::Linux {
+            assert!(ui_fallback_font('⏷').is_none());
+        }
+    }
+
+    /// The characters of the interface that egui's own lookup finds no font for on Windows
+    /// (WP-105's check in the VM: the zoom button showed a box).
+    #[cfg(windows)]
+    #[test]
+    fn windows_has_a_font_for_the_symbols_of_the_interface() {
+        let name = |c| ui_fallback_font(c).map(|f| f.name);
+        assert_eq!(name('⏷').as_deref(), Some("Segoe UI Symbol"));
+        for c in ['＋', '－', '～'] {
+            assert_eq!(name(c).as_deref(), Some("Malgun Gothic"), "{c}");
+        }
+        // A character neither has: nothing, and no panic from DirectWrite.
+        assert!(ui_fallback_font('\u{10FFFD}').is_none());
     }
 
     #[test]

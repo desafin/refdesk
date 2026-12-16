@@ -269,6 +269,8 @@ fn main() -> eframe::Result {
         "refdesk",
         options,
         Box::new(move |cc| {
+            // After eframe's own lookup of the system fonts.
+            platform::add_font_fallback(&cc.egui_ctx);
             let (tx, remote) = mpsc::channel();
             let listener =
                 single_instance.then(|| start_listener(&socket, tx, cc.egui_ctx.clone()));
