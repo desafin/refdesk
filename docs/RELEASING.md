@@ -10,12 +10,16 @@ refdesk 의 릴리스는 GitHub Actions 가 만든다. 태그 `v<버전>` 을 �
 |---|---|
 | `refdesk-<버전>-x86_64-linux.tar.gz` | `refdesk-<버전>/` 아래 `bin/refdesk`(strip), `share/applications/refdesk.desktop`, `share/icons/hicolor/scalable/apps/refdesk.svg`, `install.sh`, `uninstall.sh`, `LICENSE`, `README.md`, `THIRD-PARTY-NOTICES.md` |
 | `refdesk_<버전>_amd64.deb` | `/usr/bin/refdesk`, `.desktop`, 아이콘, `/usr/share/doc/refdesk/`(copyright, 고지, changelog) |
-| `SHA256SUMS` | 위 두 파일의 SHA-256 |
+| `refdesk-<버전>-x86_64-windows-setup.exe` | Windows 설치 프로그램(Inno Setup, 사용자 단위, 관리자 권한 없음). `docs/ARCHITECTURE.md` §9.1 |
+| `refdesk-<버전>-x86_64-windows.zip` | `refdesk-<버전>/` 아래 `refdesk.exe`, Visual C++ 런타임 DLL 셋, `install-model.ps1`, `LICENSE.txt`, `THIRD-PARTY-NOTICES.md`(Windows 판), `README.txt` |
+| `SHA256SUMS` | 위 네 파일의 SHA-256(`publish` 작업이 모아 만든다) |
 
-- **Linux x86_64 만.** 릴리스는 GitHub 의 `ubuntu-24.04` 러너에서 빌드하므로 glibc 2.39 이상, 즉
+- **Windows x86_64**: Windows 11, Windows 10 22H2. GitHub 의 `windows-latest` 러너에서 `embedded-vulkan` 으로 빌드한다.
+  서명하지 않는다(처음 실행할 때 SmartScreen 경고 — 사용 안내에 넘기는 법을 적었다).
+- **Linux x86_64.** 릴리스는 GitHub 의 `ubuntu-24.04` 러너에서 빌드하므로 glibc 2.39 이상, 즉
   **Ubuntu 24.04 이상**(그와 같거나 새 glibc 의 배포판)에서 돈다. 개발 머신(Ubuntu 26.04, glibc 2.43)에서
   빌드한 실행 파일은 24.04 에서 돌지 않는다 — 그래서 릴리스는 반드시 러너나 `ubuntu:24.04` 컨테이너에서 만든다.
-- 기본 기능만 넣는다. 내장 번역 엔진(`--features embedded-vulkan`)은 릴리스 묶음에 들어 있지 않다.
+- Linux 묶음은 `--features embedded`(내장 번역 엔진, 프로세서), Windows 묶음은 `--features embedded-vulkan`(Vulkan 이 있으면 GPU)이다.
 - 대상 데스크톱은 GNOME Wayland 다(`docs/SPEC.md` §2). X11 에서도 뜨지만 확인하지 않는다.
 
 ### 실행 파일이 쓰는 라이브러리
@@ -45,8 +49,8 @@ GNOME 데스크톱이 깔린 Ubuntu 에는 모두 이미 있다.
 2. **CHANGELOG**: `CHANGELOG.md` 에 `## [<버전>] - YYYY-MM-DD` 절을 쓴다. 아직 날짜가 없는 동안은
    `Unreleased` 로 둔다 — 태그로 돌린 워크플로는 날짜가 없으면 멈춘다. 절의 본문이 릴리스 본문이 된다.
    맨 아래의 비교 링크(`[<버전>]: …/releases/tag/v<버전>`)도 더한다.
-3. **고지 갱신**: 의존성이 바뀌었으면 `scripts/third-party-notices.sh` 로 `THIRD-PARTY-NOTICES.md` 를 다시 만든다.
-   CI 가 `--check` 로 확인한다.
+3. **고지 갱신**: 의존성이 바뀌었으면 `scripts/third-party-notices.sh` 로 `THIRD-PARTY-NOTICES.md` 와
+   `THIRD-PARTY-NOTICES-windows.md` 를 다시 만든다(둘 다 Linux 에서 만든다). CI 가 `--check` 로 확인한다.
 4. **게이트와 컨테이너 확인**: `scripts/check.sh`, 그리고 `scripts/verify-in-container.sh`(§4).
 5. **커밋, 태그, push**:
 
@@ -56,16 +60,16 @@ GNOME 데스크톱이 깔린 Ubuntu 에는 모두 이미 있다.
    git push origin main v0.1.0
    ```
 
-6. **워크플로 확인**: GitHub 의 Actions 탭에서 "Release" 가 `build` → `publish` 까지 통과했는지, Releases 에
-   세 파일이 붙었는지 본다. 버전에 `-` 가 들어 있으면(`0.2.0-rc.1`) 시험판(prerelease)으로 올라간다.
+6. **워크플로 확인**: GitHub 의 Actions 탭에서 "Release" 가 `build`·`check-windows`·`build-windows` → `publish` 까지
+   통과했는지, Releases 에 다섯 파일이 붙었는지 본다. 버전에 `-` 가 들어 있으면(`0.2.0-rc.1`) 시험판(prerelease)으로 올라간다.
 
-태그와 `Cargo.toml` 의 버전이 다르거나, CHANGELOG 에 그 버전의 절이 없거나 날짜가 없으면 `build` 가 처음에 멈춘다.
+태그와 `Cargo.toml` 의 버전이 다르거나, CHANGELOG 에 그 버전의 절이 없거나 날짜가 없으면 `build` 와 `build-windows` 가 처음에 멈춘다.
 잘못 올린 태그는 지우고(`git push origin :refs/tags/v0.1.0`, 릴리스가 생겼으면 그것도) 고친 커밋에 다시 붙인다.
 
 ### 손으로 돌리기
 
 Actions 탭의 "Release" → "Run workflow"(`workflow_dispatch`)는 같은 빌드를 하되 릴리스를 만들지 않고, 묶음을
-워크플로 산출물(`refdesk-<버전>`, `dist/` 와 `notes/`)로만 남긴다. 날짜 없는 CHANGELOG 도 받는다.
+워크플로 산출물(`refdesk-<버전>-linux` 의 `dist/` 와 `notes/`, `refdesk-<버전>-windows`)로만 남긴다. 날짜 없는 CHANGELOG 도 받는다.
 
 ## 3. 로컬에서 묶음 만들기
 
@@ -91,6 +95,19 @@ sudo apt install ./refdesk_0.1.0_amd64.deb   # 또는 .deb
 
 `install.sh` 는 소스 트리(`scripts/install.sh`, 빌드부터 한다)와 묶음(들어 있는 실행 파일을 쓴다) 양쪽에서 동작한다.
 설치한 `bin` 이 `PATH` 에 없으면 `.desktop` 의 `Exec` 를 그 실행 파일의 절대 경로로 바꿔 쓴다.
+
+Windows 묶음은 Windows 에서 만든다(가상 머신은 `scripts/win-vm.sh ssh` 로 `C:\src\refdesk` 에서):
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\package-windows.ps1            # 빌드부터
+powershell -ExecutionPolicy Bypass -File scripts\package-windows.ps1 -NoBuild   # 이미 빌드한 실행 파일로
+```
+
+`dist\` 에 설치 프로그램, zip, `SHA256SUMS` 가 생긴다. 필요한 도구가 없으면 무엇이 없는지 모두 적고 멈춘다
+(`docs/guide/*/building.md` 의 Windows 절). git 저장소가 아닌 곳(가상 머신의 `C:\src\refdesk`)에서는 `SOURCE_DATE_EPOCH` 를 준다.
+무인 설치·제거: `setup.exe /VERYSILENT /SUPPRESSMSGBOXES /CURRENTUSER`, `%LOCALAPPDATA%\Programs\refdesk\unins000.exe /VERYSILENT /SUPPRESSMSGBOXES`.
+SSH 세션(관리자 권한으로 높여진 토큰)에서 설치하면 제거 프로그램이 나중에 UAC 를 묻고, 데스크톱의 refdesk 를 닫지 못한다 — 확인은
+`win-vm.sh desktop` 으로 데스크톱 세션에서 한다.
 
 ## 4. 깨끗한 컨테이너에서 확인
 
@@ -119,7 +136,7 @@ CI 와 릴리스 워크플로도 1번과 같은 `packaging/setup-build-env.sh` �
 | 파일 | 언제 | 하는 일 |
 |---|---|---|
 | `.github/workflows/ci.yml` | `main` 에 push, PR | `setup-build-env.sh` → `check.sh` → `third-party-notices.sh --check`. cargo 캐시는 `Swatinem/rust-cache` |
-| `.github/workflows/release.yml` | 태그 `v*`, 손으로 | 버전·태그·CHANGELOG 확인 → `check.sh` → 고지 확인 → `package.sh` → 산출물 → (태그일 때만) `gh release create` |
+| `.github/workflows/release.yml` | 태그 `v*`, 손으로 | Linux: 버전·태그·CHANGELOG 확인 → `check.sh` → 고지 확인(두 파일) → `package.sh` → 산출물. Windows: 게이트(ci.yml 과 같음) ‖ 버전·태그·CHANGELOG 확인 → `package-windows.ps1` → 산출물. (태그일 때만) 산출물을 모아 `SHA256SUMS` 를 다시 만들고 `gh release create` |
 
 권한은 최소다: 워크플로 기본은 `contents: read`, 릴리스를 만드는 `publish` 작업만 `contents: write`(`GITHUB_TOKEN`).
 릴리스 빌드는 캐시를 쓰지 않고 처음부터 빌드한다. 액션은 주 버전 태그로 고정한다(`actions/checkout@v7`,
