@@ -2757,8 +2757,11 @@ mod tests {
         let uri = format!("file://{}", a.display().to_string().replace(' ', "%20"));
         let text = format!("# copied\n{uri}\n{}\n\n", c.display());
         assert_eq!(paths_from_text(&text), vec![a.clone(), c.clone()]);
+        // `file://localhost/tmp/…/c.pdf` on Linux, `file://localhost/C:/…/c.pdf` on Windows.
+        let c_uri_path = c.display().to_string().replace('\\', "/");
+        let slash = if c_uri_path.starts_with('/') { "" } else { "/" };
         assert_eq!(
-            paths_from_text(&format!("file://localhost{}", c.display())),
+            paths_from_text(&format!("file://localhost{slash}{c_uri_path}")),
             vec![c.clone()]
         );
         assert!(paths_from_text("hello world").is_empty());
