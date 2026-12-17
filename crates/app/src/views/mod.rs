@@ -15,12 +15,17 @@ pub mod textures;
 /// Helpers for tests that wait on document workers without sleeping.
 #[cfg(test)]
 pub mod test_support {
-    use std::sync::Mutex;
     use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
+    use std::sync::{Mutex, RwLock};
     use std::time::{Duration, Instant};
 
     /// Deadline for anything a worker does. Far above what a slow machine needs.
     pub const TIMEOUT: Duration = Duration::from_secs(60);
+
+    /// Held for writing by a test that changes the process-wide Markdown line length and checks
+    /// a layout made with it. An app that starts in another test meanwhile waits for it
+    /// ([`crate::action::apply_markdown_line_length`]) instead of putting the setting back.
+    pub static MARKDOWN_LINE_LENGTH: RwLock<()> = RwLock::new(());
 
     /// Repaint requests of an egui context, as a channel. Documents opened through `dispatch`
     /// request a repaint whenever they have something new.

@@ -1547,7 +1547,10 @@ mod tests {
     #[test]
     fn on_windows_paths_and_names_follow_its_rules() {
         let dir = tempfile::tempdir().unwrap();
-        let file = dir.path().join("Doc.pdf");
+        // The folder by its long names: the temporary folder may come with a short 8.3 name
+        // (`C:\Users\RUNNER~1\…` on the CI runner), which `canonical` makes long and `path_key`
+        // does not.
+        let file = canonical(dir.path()).unwrap().join("Doc.pdf");
         std::fs::write(&file, b"%PDF").unwrap();
         let real = canonical(&file).unwrap();
         // Another case and the `\\?\` form give the same real path, in the ordinary form.

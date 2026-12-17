@@ -638,6 +638,12 @@ mod tests {
             .write_temp(stem)
     }
 
+    /// The path refdesk keeps for an opened document. On Windows the temporary folder may come
+    /// with a short 8.3 name (`C:\Users\RUNNER~1\…` on the CI runner), which opening makes long.
+    fn opened_path(pdf: &TempPdf) -> PathBuf {
+        crate::state::normalize_path(pdf.path())
+    }
+
     struct Rig {
         ctx: egui::Context,
         repaints: Repaints,
@@ -746,13 +752,14 @@ mod tests {
         // Nothing waits on the document here: the text is made at once.
         dispatch(&mut rig.state, Action::CopyLocation(tab), &rig.ctx);
         rig.frame();
-        let expected = format!("{}#page=3", pdf.path().display());
+        let file = opened_path(&pdf);
+        let expected = format!("{}#page=3", file.display());
         assert_eq!(rig.copied, std::slice::from_ref(&expected));
         let notice = rig.notice();
         assert!(notice.contains(&expected), "{notice}");
         // The text opens the same file at the same page.
         let target = parsed(&expected);
-        assert_eq!((target.path.as_path(), target.page), (pdf.path(), Some(2)));
+        assert_eq!((target.path, target.page), (file, Some(2)));
     }
 
     #[test]
@@ -769,7 +776,10 @@ mod tests {
         rig.pdf_mut(tab).ui.selection.set_for_test(sel);
         dispatch(&mut rig.state, Action::CopyLocation(tab), &rig.ctx);
         rig.frame();
-        assert_eq!(rig.copied, [format!("{}#page=2", pdf.path().display())]);
+        assert_eq!(
+            rig.copied,
+            [format!("{}#page=2", opened_path(&pdf).display())]
+        );
     }
 
     #[test]

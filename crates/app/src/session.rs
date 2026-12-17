@@ -1218,7 +1218,7 @@ pub fn start(state: &mut AppState, startup: Startup, ctx: &egui::Context) -> Sav
         state.prefs = refdesk_core::Prefs::load(&paths.prefs_file());
     }
     // Before any document opens: Markdown is laid out with the line length in effect (MD-8).
-    refdesk_core::set_markdown_line_length(state.markdown_line_length());
+    crate::action::apply_markdown_line_length(state);
     if restore {
         restore_session_logged(state, &startup.session, ctx);
     }

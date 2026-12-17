@@ -110,8 +110,9 @@ jobs:
       - name: cargo clippy
         run: cargo clippy --workspace --all-targets --features embedded -- -D warnings
 
+      # Every test binary runs, so one failing binary does not hide the failures of the others.
       - name: cargo test
-        run: cargo test --workspace --features embedded
+        run: cargo test --workspace --features embedded --no-fail-fast
 
   # The Windows bundles: refdesk.exe with embedded-vulkan, the installer and the zip
   # (scripts/package-windows.ps1). The Vulkan SDK and Ninja as in ci.yml's build-windows-vulkan job.

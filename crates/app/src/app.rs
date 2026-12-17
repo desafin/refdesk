@@ -84,7 +84,7 @@ fn start_prefs(state: &mut AppState, ctx: &egui::Context) {
     crate::panels::search_history::load_into(state);
     crate::panels::marks::load_into(state);
     apply_scroll_speed(state, ctx);
-    refdesk_core::set_markdown_line_length(state.markdown_line_length());
+    crate::action::apply_markdown_line_length(state);
     crate::overlays::translate::start(state, ctx);
     crate::overlays::pretranslate::start(state, ctx);
     theme::apply_theme_setting(state, ctx);
