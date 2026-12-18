@@ -110,9 +110,10 @@ Right-click a tab for the same commands: **Close Other Tabs**, **Keep Tab Open**
    A band at the top of the view shows how many were saved, and each file name is shown briefly.
    Scroll with the wheel or the keyboard between drags to go on to the next pages.
 6. Saved captures are named `document_p12_L8_001.png`: the document's name, the page, the line
-   and a number. The line is the first text line the rectangle covers, counted from the top of the
-   page in reading order (in two columns the left one first); for a figure without text it is the
-   nearest line above, and 0 when there is none. The number counts the captures of that document
+   and a number. The line is the topmost text line the rectangle covers, counted as you see the
+   lines from the top of the page: text at the same height is one line (a table row, the lines of
+   two columns side by side). For a figure without text it is the nearest line above, and 0 when
+   there is none. The number counts the captures of that document
    in the folder from 001 and goes on after a restart; an existing file is never overwritten.
 7. **Edit ▸ Capture Format** chooses PNG (the default) or JPEG (`.jpg`). The clipboard always gets
    the image itself. **Choose Capture Folder…** picks where captures go; **Open Capture Folder**
