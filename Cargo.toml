@@ -43,6 +43,8 @@ directories = "6.0.0"
 xxhash-rust = { version = "0.8.21", features = ["xxh3"] }
 unicode-normalization = "0.1.26"
 png = "0.18.1"
+# JPEG files of captures (SHOT-8, docs/ARCHITECTURE.md §5.7). Pure Rust, no dependencies.
+jpeg-encoder = "0.7.1"
 regex = "1.13.2"
 # Blocking HTTP client for local and OpenAI-compatible translation endpoints.
 ureq = { version = "3.5.2", default-features = false, features = ["rustls"] }

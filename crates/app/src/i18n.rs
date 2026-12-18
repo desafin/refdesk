@@ -263,6 +263,43 @@ pub const TABLE: &[Row] = &[
         "저장하지 못함: {}",
         "Could not save: {}",
     ),
+    ("cmd.edit.capture_series", "연속 캡처", "Capture Series"),
+    (
+        "cmd.edit.capture_folder_pick",
+        "캡처 폴더 선택…",
+        "Choose Capture Folder…",
+    ),
+    (
+        "cmd.edit.capture_folder_open",
+        "캡처 폴더 열기",
+        "Open Capture Folder",
+    ),
+    ("menu.capture_format", "캡처 형식", "Capture Format"),
+    (
+        "shot.series_hint",
+        "연속 캡처 · {n}장 저장 · Esc 로 끝",
+        "Capture series · {n} saved · Esc to end",
+    ),
+    (
+        "dialog.capture_folder_title",
+        "캡처 폴더 선택",
+        "Choose the capture folder",
+    ),
+    (
+        "status.capture_format",
+        "캡처 형식: {}",
+        "Capture format: {}",
+    ),
+    (
+        "status.capture_folder",
+        "캡처 폴더: {}",
+        "Capture folder: {}",
+    ),
+    (
+        "status.capture_folder_failed",
+        "캡처 폴더를 열지 못함: {}",
+        "Could not open the capture folder: {}",
+    ),
     ("find.history_label", "검색 기록", "Search history"),
     (
         "find.history_hint",

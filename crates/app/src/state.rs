@@ -446,6 +446,9 @@ pub struct AppState {
     pub show_breadcrumb: bool,
     /// Where captures put their image. `None` uses the system clipboard; tests set a fake (WP-54).
     pub capture_clipboard: Option<Arc<dyn Clipboard>>,
+    /// The save line of captures, the capture folder's chooser and opener (WP-106). Only
+    /// `dispatch` changes it.
+    pub capture: crate::overlays::capture::CaptureApp,
     /// Translation mode, backend, cache and model list (WP-81). Only `dispatch` changes it.
     pub translate: TranslateApp,
     /// Background translation of the open project (WP-93). Only `dispatch` changes it.
@@ -504,6 +507,7 @@ impl AppState {
             range_copies: crate::views::copy_text::Inbox::default(),
             show_breadcrumb: true,
             capture_clipboard: None,
+            capture: Default::default(),
             translate: TranslateApp::default(),
             pretranslate: Default::default(),
             memory: Memory::default(),

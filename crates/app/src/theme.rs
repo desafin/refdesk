@@ -605,9 +605,8 @@ mod capture_tests {
             region: Rect::new(0.0, 0.0, 100.0, 100.0),
             scale_milli: 1000,
             doc_name: "capture-colors".to_string(),
-            save_dir: None,
-            always_save: false,
-            stamp: capture::Stamp::now(),
+            can_save: false,
+            always_save: None,
         };
         let event = capture::run_job(&doc, clipboard.as_ref(), &params);
         assert!(matches!(event, Event::Captured(_)), "{event:?}");

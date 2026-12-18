@@ -56,6 +56,8 @@ font-kit  = { version = "0.14", features = ["source-fontconfig-dlopen"] }
 
 번역(WP-80): `ureq` 3.x — 로컬 Ollama 에 붙는 블로킹 HTTP 클라이언트. TLS 기능은 켜지 않는다(로컬 `http://` 전용).
 
+캡처(WP-106, §5.7): `jpeg-encoder` — 캡처를 JPEG 로 저장한다(0.7.1, 순수 Rust, `(MIT OR Apache-2.0) AND IJG` — IJG 가 요구하는 "based in part on the work of the Independent JPEG Group" 문구는 MuPDF 의 libjpeg 때문에 고지에 이미 있다).
+
 Markdown(WP-98, §4.17): `mupdf` 에 기능 `html`, `svg` 를 더한다(MuPDF 의 HTML 엔진과 SVG 그림 — 둘 다 MuPDF 소스에
 들어 있어 시스템 패키지가 늘지 않는다. `html` 은 MuPDF 에 HarfBuzz 와 Gumbo 를 함께 컴파일해 넣으므로 고지에 둘이 더해진다).
 `pulldown-cmark` 0.13(`default-features = false, features = ["html"]`), `imagesize` 0.15(그림 파일의 가로·세로만 읽는다.
@@ -1056,7 +1058,45 @@ pub fn dispatch(state: &mut AppState, action: Action, ctx: &egui::Context);
 - 캡처 모드와 알림은 뷰마다 `PdfViewUiState.capture`(저장하지 않음, 복제하면 비어서 시작). 스레드는 `Inbox` 로 결과를 남기고 뷰가 매 프레임 꺼내 간다. 알림은 6초, 저장하면 6초 더.
 - 사각형은 시작점을 **페이지 공간**으로 들고 있다가(스크롤해도 같은 자리) 시작한 쪽의 좌표계로 끝점을 환산해 쪽 안으로 줄인다. 어느 변이든 4 논리 픽셀 미만이면 취소.
 - 배율 = 화면 배율(레이아웃 배율 × `pixels_per_point`) × `config.capture.scale`, 올림. 긴 변 8000 픽셀과 엔진의 쪽 전체 1억 2천만 픽셀 제한을 넘지 않게 낮춘다(`capture_scale_milli`).
-- 파일 이름은 `문서이름-p쪽-YYYYMMDD-HHMMSS.png`(현지 시각, 쪽은 1부터). 같은 이름이 있으면 `-2`, `-3`. `AppState.paths` 가 없으면 저장은 꺼진다.
+- `AppState.paths` 가 없으면 저장은 꺼진다(연속 캡처 명령도 꺼진다).
+
+구현 메모(WP-106 — SHOT-3, SHOT-7 ~ 10). 파일 이름이 WP-54 의 `문서이름-p쪽-날짜시각.png` 에서 바뀌었다.
+
+- **이름**: `{문서이름}_p{쪽}_L{줄}_{순번}.{png|jpg}`. 문서이름은 지금처럼 `document_name`(파일 이름에서 확장자를 뺀 것)을
+  `sanitize_file_name` 으로 정리한 것, 쪽은 1부터, 순번은 세 자리 이상(`{:03}`). 이름에 시각이 없으므로 `Stamp` 는 쓰이지 않으면 지운다
+  (`jiff` 는 `panels/project.rs` 가 계속 쓴다).
+- **줄 번호(SHOT-9)**: core `text.rs` 의 순수 함수 `PageText::line_number_in(&self, rect: Rect) -> u32`(0 = 줄 없음). 규칙은 SPEC SHOT-9 그대로:
+  눈에 보이는 줄(행)로 센다 — `visual_rows` 가 `lines` 를 세로 가운데의 순서로 훑어, 행의 첫 줄과 서로의 가운데가 상대의 높이 안에 들면
+  같은 행, 아니면 다음 행으로 묶는다(앞 줄이 아니라 행의 첫 줄과만 견주므로 조금씩 내려가는 줄이 한 행으로 이어지지 않는다). 엔진의 읽는 순서는
+  쓰지 않는다 — 데모 PDF 에서 엔진은 쪽 맨 아래의 쪽 번호를 첫 줄로, 표의 칸을 따로 된 줄로 준다. 번호는 "걸친" 줄 가운데 맨 위 행의 것.
+  걸친다 = 가로로 겹치고(넓이 > 0) 세로 겹침 ≥ 줄 높이의 절반. 없으면 아래쪽 변이 사각형 위쪽 변보다 위(같음 포함)인 줄 가운데 가장 아래의 것의 행 —
+  가로로 겹치는 줄 가운데서 먼저 찾고, 없으면 모든 줄에서. 그것도 없으면 0. 쪽 전체 캡처는 쪽 사각형을 넘기므로 1 이 된다. 캡처 스레드가 `page_text_wait` 로 쪽 텍스트를 얻어 부른다(R-1). 텍스트를 못 얻으면 0.
+- **순번(SHOT-3)**: 순수 함수 `next_sequence(doc_name, names) -> u32` — 폴더의 파일 이름들 가운데 `{문서이름}_p{숫자}_L{숫자}_{숫자}.{png|jpg}`
+  (확장자는 대소문자 무시)의 가장 큰 순번 + 1, 없으면 1. 문서이름 부분은 `platform::same_file_name` 으로 비교한다(Windows 는 대소문자 무시, R-11).
+  저장은 `create_new` 로 하고, 그 이름이 이미 있으면(다른 프로세스가 먼저 씀) 폴더를 다시 읽어 다음 번호로. 덮어쓰지 않는다.
+- **순서**: 앱 전체에 저장 줄이 하나다 — 스레드 하나와 채널(FIFO). 파일을 쓰는 일은 모두 이 줄을 거친다(알림의 "저장" 단추, `always_save`, 연속 캡처).
+  연속 캡처는 놓는 순간 렌더링·인코딩·저장을 통째로 이 줄에 넣으므로 순번이 끈 순서와 같다. 보통 캡처는 지금처럼 자기 스레드에서 렌더링하고 클립보드에 넣은 뒤,
+  저장할 때만 줄에 넣는다. 줄은 결과를 그 캡처를 시작한 뷰의 `Inbox` 로 보낸다(뷰가 닫혔으면 버린다).
+- **형식(SHOT-8)**: core `CaptureFormat { Png, Jpeg }`(`serde` 소문자 `png`/`jpeg`). `config.toml` 의 `[capture] format`(기본 `png`), `jpeg_quality`(1 ~ 100,
+  기본 90, 밖이면 90 과 설정 안내 한 줄), `prefs.json` 의 `capture_format`. 고르는 함수는 `effective_capture_format(&Prefs, &Config)`. JPEG 는 `jpeg-encoder` 로
+  RGB 그대로 인코딩한다. 클립보드에는 형식과 관계없이 지금처럼 PNG(그림)를 넣는다.
+- **폴더(SHOT-10)**: `prefs.json` 의 `capture_dir: Option<PathBuf>`. 고르는 함수는 `effective_capture_dir(&Prefs, &Config, &Paths)` — 메뉴 > `[capture] dir` > `Paths::capture_dir`.
+  지금 `config.capture_dir(paths)` 를 부르는 곳은 모두 이것으로 바꾼다. "캡처 폴더 선택…"은 폴더 대화상자를 자기 스레드에서 띄우고(app 의 `spawn_folder_dialog` 처럼,
+  시작 폴더는 지금 캡처 폴더) 결과를 `Action::SetCaptureDir(PathBuf)` 로 보낸다 → `prefs.json` 저장, 상태 표시줄 알림. "캡처 폴더 열기"는 폴더를 만든 뒤
+  `platform::open_with_default` 로 연다(자기 스레드, 실패는 상태 표시줄).
+- **연속 캡처(SHOT-7)**: `Action::StartCaptureSeries(TabId)`(켜고 끄기). 뷰의 `CaptureState` 가 연속인지와 저장한 장 수를 든다. 연속이면 놓은 뒤 `Armed` 로 돌아간다.
+  Esc, 오른쪽 클릭, 같은 명령, 뷰가 포커스를 잃는 것으로 끝난다. 휠·키보드 스크롤과 쪽 이동은 막지 않는다. 켜져 있는 동안 뷰 위쪽에 "연속 캡처 · N장 저장 · Esc 로 끝"
+  띠를 보이고, 저장마다 알림(파일 이름)을 띄운다. 저장이 실패하면 알림에 이유를 보이고 모드는 그대로 둔다.
+- **명령**: 편집 메뉴의 캡처 무리 — `edit.capture_region`(그대로), `edit.capture_page`(그대로), `edit.capture_series`(단축키 없음),
+  "캡처 형식" 하위 메뉴(PNG / JPEG 라디오 — `windows/mod.rs` 의 Markdown 한 줄 길이 메뉴와 같은 모양, `Action::SetCaptureFormat`), `edit.capture_folder_pick`,
+  `edit.capture_folder_open`. 명령 표의 줄은 팔레트에도 나온다.
+- **구현에서 정한 것(WP-106)**: 저장 줄·폴더 대화상자·폴더 열기는 `AppState.capture: CaptureApp`(`overlays/capture.rs`)이 든다 —
+  `SaveLine`(첫 일에서 스레드를 띄우는 `Sender<Box<dyn FnOnce() + Send>>`, 일 하나가 panic 해도 줄은 산다), 대화상자와 파일 관리자를 감싼
+  `CaptureDesktop` trait(앱은 `SystemDesktop` = `rfd` + `platform::open_with_default`, 테스트는 가짜), 스레드가 남긴 `Action` 의 우편함.
+  우편함은 `dispatch_queued` 의 처음에 큐로 옮긴다(`app.rs` 는 바뀌지 않는다). 뷰가 놓을 때 내는 `Action::CaptureRegion` 에 `series: bool` 이 붙는다
+  (놓는 순간의 모드가 정한다). 알림의 "저장"과 `always_save` 는 캡처 스레드가 만든 PNG 를 줄에 넣고(JPEG 이면 줄에서 디코드해 다시 인코딩),
+  결과 `Event::Saved { shot, result }` 는 캡처 번호(`Shot::id`)가 같은 알림에만 붙는다. 줄 번호는 보통 캡처는 캡처 스레드에서, 연속 캡처는 줄에서 구한다.
+  JPEG 의 `jpeg-encoder` 는 0.7.1(라이선스 `(MIT OR Apache-2.0) AND IJG` — 고지의 IJG 문구는 MuPDF 의 libjpeg 때문에 이미 있다).
 
 ### 5.9 사이드바와 파일 탐색기
 

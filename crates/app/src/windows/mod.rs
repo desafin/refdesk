@@ -231,6 +231,9 @@ fn menu_bar(ui: &mut Ui, state: &AppState, index: usize, queue: &mut Vec<Action>
                     if command.id == "view.pretranslate" {
                         button = button.selected(state.pretranslate.keeps_model());
                     }
+                    if command.id == "edit.capture_series" {
+                        button = button.selected(crate::overlays::capture::series_on(state));
+                    }
                     let response = ui.add_enabled(enabled, button);
                     if command.id.starts_with("view.pretranslate") {
                         response
@@ -245,6 +248,10 @@ fn menu_bar(ui: &mut Ui, state: &AppState, index: usize, queue: &mut Vec<Action>
                         scroll_speed_menu(ui, state, queue);
                         crate::theme::theme_menus(ui, state, queue);
                         markdown_line_length_menu(ui, state, queue);
+                    }
+                    // The capture formats sit after the capture commands (SHOT-8).
+                    if command.id == "edit.capture_series" {
+                        capture_format_menu(ui, state, queue);
                     }
                     // The model list sits under translation mode (TR-12).
                     if command.id == "view.translate_mode" {
@@ -316,6 +323,24 @@ fn markdown_line_length_menu(ui: &mut Ui, state: &AppState, queue: &mut Vec<Acti
         ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
             ui.add(egui::Label::new(egui::RichText::new(tr("md.line.note")).weak().small()).wrap());
         });
+    });
+}
+
+/// "Capture Format ▸": PNG or JPEG, the one in effect checked (SHOT-8).
+fn capture_format_menu(ui: &mut Ui, state: &AppState, queue: &mut Vec<Action>) {
+    ui.menu_button(tr("menu.capture_format"), |ui| {
+        let current = refdesk_core::effective_capture_format(&state.prefs, &state.config);
+        for format in refdesk_core::CaptureFormat::ALL {
+            let checked = format == current;
+            let name = crate::overlays::capture::format_name(format);
+            let text = crate::theme::row_text(name, checked);
+            if ui.add(egui::Button::new(text).selected(checked)).clicked() {
+                if !checked {
+                    queue.push(Action::SetCaptureFormat(format));
+                }
+                ui.close();
+            }
+        }
     });
 }
 
@@ -987,6 +1012,64 @@ mod tests {
             .collect();
         output.drop_without_applying_deltas();
         (painted, buttons)
+    }
+
+    #[test]
+    fn the_edit_menu_has_the_capture_commands_and_the_format_submenu() {
+        let ctx = egui::Context::default();
+        let mut state = AppState::new();
+        state.prefs.capture_format = Some(refdesk_core::CaptureFormat::Jpeg);
+        let mut time = 0.0;
+        let mut frame = |events: Vec<egui::Event>| {
+            time += 0.1;
+            menu_frame(&ctx, &state, time, events)
+        };
+        let click = |at: Pos2| {
+            let press = |pressed| egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            vec![
+                vec![egui::Event::PointerMoved(at)],
+                vec![press(true)],
+                vec![press(false)],
+            ]
+        };
+        let find = |buttons: &[(String, Rect)], label: &str| {
+            buttons
+                .iter()
+                .find(|(l, _)| l == label)
+                .unwrap_or_else(|| panic!("no {label} in {buttons:?}"))
+                .1
+                .center()
+        };
+        let (_, buttons) = frame(Vec::new());
+        for events in click(find(&buttons, tr("menu.edit"))) {
+            frame(events);
+        }
+        let (painted, buttons) = frame(Vec::new());
+        for key in [
+            "cmd.edit.capture_region",
+            "cmd.edit.capture_page",
+            "cmd.edit.capture_series",
+            "menu.capture_format",
+            "cmd.edit.capture_folder_pick",
+            "cmd.edit.capture_folder_open",
+        ] {
+            assert!(painted.iter().any(|t| t == tr(key)), "{key}: {painted:?}");
+        }
+        // The submenu opens on hover and checks the format in effect.
+        let at = find(&buttons, tr("menu.capture_format"));
+        frame(vec![egui::Event::PointerMoved(at)]);
+        frame(Vec::new());
+        let (painted, _) = frame(Vec::new());
+        assert!(
+            painted.contains(&crate::theme::row_text("JPEG", true))
+                && painted.contains(&crate::theme::row_text("PNG", false)),
+            "{painted:?}"
+        );
     }
 
     #[test]

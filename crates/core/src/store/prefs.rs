@@ -7,12 +7,13 @@
 //! so that they are tested without a window (R-10).
 
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
 use super::atomic::{Loaded, atomic_write, load_with};
-use super::config::{Config, Theme, TranslateConfig};
+use super::config::{CaptureFormat, Config, Theme, TranslateConfig};
+use super::paths::Paths;
 use super::{FORMAT_VERSION, json_version, warn_if_newer};
 use crate::diff::{MarginSide, Margins};
 use crate::markdown::MdLineLength;
@@ -60,6 +61,14 @@ pub struct Prefs {
     /// these. All zero (the default) is not written.
     #[serde(skip_serializing_if = "Margins::is_zero")]
     pub diff_margins: Margins,
+    /// The format of saved captures picked in the menu (SHOT-8). `None` means "use
+    /// `config.toml`".
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub capture_format: Option<CaptureFormat>,
+    /// The capture folder picked in the menu (SHOT-10). `None` means "use `config.toml`, else
+    /// the default".
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub capture_dir: Option<PathBuf>,
 }
 
 impl Default for Prefs {
@@ -73,6 +82,8 @@ impl Default for Prefs {
             translate_mode: None,
             translate_model: None,
             diff_margins: Margins::default(),
+            capture_format: None,
+            capture_dir: None,
         }
     }
 }
@@ -121,6 +132,17 @@ impl Prefs {
             };
             let diff_margins = load_margins(obj.get("diff_margins"));
             let markdown_line_length = enum_field(&obj, "markdown_line_length");
+            let capture_format = enum_field(&obj, "capture_format");
+            let capture_dir = match obj.get("capture_dir") {
+                None | Some(serde_json::Value::Null) => None,
+                Some(serde_json::Value::String(d)) if !d.trim().is_empty() => {
+                    Some(PathBuf::from(d))
+                }
+                Some(v) => {
+                    log::warn!("prefs: capture_dir: expected a folder, got {v}; ignored");
+                    None
+                }
+            };
             Ok(Loaded {
                 value: Prefs {
                     version: FORMAT_VERSION,
@@ -131,6 +153,8 @@ impl Prefs {
                     translate_mode,
                     translate_model,
                     diff_margins,
+                    capture_format,
+                    capture_dir,
                 },
                 dropped: None,
             })
@@ -207,6 +231,20 @@ pub fn effective_markdown_line_length(prefs: &Prefs, config: &Config) -> MdLineL
     prefs
         .markdown_line_length
         .unwrap_or(config.markdown_line_length)
+}
+
+/// The format of saved captures (SHOT-8): the preference if there is one, else `config.toml`'s.
+pub fn effective_capture_format(prefs: &Prefs, config: &Config) -> CaptureFormat {
+    prefs.capture_format.unwrap_or(config.capture.format)
+}
+
+/// The folder captures are saved in (SHOT-10): the one picked in the menu, else `config.toml`'s
+/// `[capture] dir`, else the default of `paths`.
+pub fn effective_capture_dir(prefs: &Prefs, config: &Config, paths: &Paths) -> PathBuf {
+    prefs
+        .capture_dir
+        .clone()
+        .unwrap_or_else(|| config.capture_dir(paths))
 }
 
 /// `speed` limited to [`MIN_SCROLL_SPEED`]..=[`MAX_SCROLL_SPEED`]; something that is not a
@@ -508,6 +546,70 @@ mod tests {
         );
         fs::write(&path, r#"{"markdown_line_length": "tiny"}"#).unwrap();
         assert_eq!(Prefs::load(&path).markdown_line_length, None);
+    }
+
+    #[test]
+    fn the_capture_format_comes_from_the_menu_then_the_config() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("prefs.json");
+        let config = config_from("[capture]\nformat = \"jpeg\"\n");
+        assert_eq!(
+            effective_capture_format(&Prefs::default(), &Config::default()),
+            CaptureFormat::Png
+        );
+        assert_eq!(
+            effective_capture_format(&Prefs::default(), &config),
+            CaptureFormat::Jpeg
+        );
+        let prefs = Prefs {
+            capture_format: Some(CaptureFormat::Png),
+            ..Prefs::default()
+        };
+        prefs.save(&path).unwrap();
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(text.contains("\"capture_format\": \"png\""), "{text}");
+        let back = Prefs::load(&path);
+        assert_eq!(back, prefs);
+        assert_eq!(effective_capture_format(&back, &config), CaptureFormat::Png);
+        // An unknown value is dropped; the rest of the file is kept.
+        fs::write(&path, r#"{"capture_format": "gif", "scroll_speed": 3.0}"#).unwrap();
+        let back = Prefs::load(&path);
+        assert_eq!((back.capture_format, back.scroll_speed), (None, Some(3.0)));
+        // Not written while unset.
+        Prefs::default().save(&path).unwrap();
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(!text.contains("capture"), "{text}");
+    }
+
+    #[test]
+    fn the_capture_folder_comes_from_the_menu_then_the_config_then_the_default() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("prefs.json");
+        let paths = Paths::under(&dir.path().join("root"));
+        let mut config = Config::default();
+        let prefs = Prefs::default();
+        assert_eq!(
+            effective_capture_dir(&prefs, &config, &paths),
+            paths.capture_dir
+        );
+        let configured = dir.path().join("from-config");
+        config.capture.dir = Some(configured.clone());
+        assert_eq!(effective_capture_dir(&prefs, &config, &paths), configured);
+        let picked = dir.path().join("picked 폴더");
+        let prefs = Prefs {
+            capture_dir: Some(picked.clone()),
+            ..Prefs::default()
+        };
+        assert_eq!(effective_capture_dir(&prefs, &config, &paths), picked);
+        prefs.save(&path).unwrap();
+        let back = Prefs::load(&path);
+        assert_eq!(back, prefs);
+        assert_eq!(effective_capture_dir(&back, &config, &paths), picked);
+        // An empty or wrong value is dropped.
+        for bad in [r#"{"capture_dir": ""}"#, r#"{"capture_dir": 5}"#] {
+            fs::write(&path, bad).unwrap();
+            assert_eq!(Prefs::load(&path).capture_dir, None, "{bad}");
+        }
     }
 
     #[test]

@@ -54,7 +54,8 @@ pub use search::{
     MatchPart, ScopeChoice, SearchError, SearchJob, SearchMatch, SearchOptions, SearchQuery,
     SearchScope, SearchSnapshot, document_end, scope_choices, section_scope,
 };
-pub use store::config::GpuLayers;
+pub use store::config::{CaptureFormat, DEFAULT_JPEG_QUALITY, GpuLayers};
+pub use store::prefs::{effective_capture_dir, effective_capture_format};
 pub use store::{
     Annotations, Bookmark, DocAnnotations, GlobalMark, Highlight, HighlightColor, Item, ItemKind,
 };

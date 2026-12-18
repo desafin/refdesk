@@ -103,7 +103,21 @@ Right-click a tab for the same commands: **Close Other Tabs**, **Keep Tab Open**
    chapter you are in. The status bar says how many characters were copied.
 4. **Edit ▸ Capture Area** (`Ctrl+Shift+C`), then drag over part of a page: that area is copied to
    the clipboard as a sharp image. Click **Save** in the message at the bottom of the view to also
-   save it as a PNG file in `~/Pictures/refdesk/` (on Windows `Pictures\refdesk\`). **Capture Current Page** captures the whole page.
+   save it as a file in the capture folder (`~/Pictures/refdesk/`, on Windows `Pictures\refdesk\`).
+   **Capture Current Page** captures the whole page.
+5. **Edit ▸ Capture Series** keeps capturing: every rectangle you drag is saved straight into the
+   capture folder (not copied), until you press `Esc`, right-click, or choose the command again.
+   A band at the top of the view shows how many were saved, and each file name is shown briefly.
+   Scroll with the wheel or the keyboard between drags to go on to the next pages.
+6. Saved captures are named `document_p12_L8_001.png`: the document's name, the page, the line
+   and a number. The line is the topmost text line the rectangle covers, counted as you see the
+   lines from the top of the page: text at the same height is one line (a table row, the lines of
+   two columns side by side). For a figure without text it is the nearest line above, and 0 when
+   there is none. The number counts the captures of that document
+   in the folder from 001 and goes on after a restart; an existing file is never overwritten.
+7. **Edit ▸ Capture Format** chooses PNG (the default) or JPEG (`.jpg`). The clipboard always gets
+   the image itself. **Choose Capture Folder…** picks where captures go; **Open Capture Folder**
+   shows it in the file manager.
 
 ## Markdown documents
 

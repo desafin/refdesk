@@ -67,7 +67,7 @@ are not covered by refdesk's license.
 
 ## Rust crates
 
-220 crates, from `cargo tree -p refdesk --target x86_64-pc-windows-msvc -e normal,no-proc-macro`. License texts and
+221 crates, from `cargo tree -p refdesk --target x86_64-pc-windows-msvc -e normal,no-proc-macro`. License texts and
 copyright notices are in each crate's source package.
 
 | Crate | Version | License | Repository |
@@ -152,6 +152,7 @@ copyright notices are in each crate's source package.
 | jiff-core | 0.1.8 | Unlicense OR MIT | https://github.com/BurntSushi/jiff |
 | jiff-tzdb | 0.1.10 | Unlicense OR MIT | https://github.com/BurntSushi/jiff |
 | jiff-tzdb-platform | 0.1.3 | Unlicense OR MIT | https://github.com/BurntSushi/jiff |
+| jpeg-encoder | 0.7.1 | (MIT OR Apache-2.0) AND IJG | https://github.com/vstroebel/jpeg-encoder |
 | khronos-egl | 6.0.0 | MIT/Apache-2.0 | https://github.com/timothee-haudebourg/khronos-egl |
 | kurbo | 0.13.1 | Apache-2.0 OR MIT | https://github.com/linebender/kurbo |
 | lazy_static | 1.5.1 | MIT OR Apache-2.0 | https://github.com/rust-lang-nursery/lazy-static.rs |
