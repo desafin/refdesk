@@ -5,7 +5,8 @@
 ## What the menus remember
 
 Choices made in the menus — **View ▸ Theme**, **Page Colors**, **Scroll Speed**, **Markdown Line
-Length**, **Translation Mode**, **Translation Model** — are saved at once and win over the settings file. To go back to the
+Length**, **Translation Mode**, **Translation Model**, **Edit ▸ Capture Format** and **Choose Capture
+Folder…** — are saved at once and win over the settings file. To go back to the
 settings file's value, use **Reset to Default** in **Scroll Speed** or **Use the Model of the
 Settings File** in **Translation Model**.
 
@@ -27,8 +28,10 @@ markdown_line_length = "normal" # "narrow", "normal" or "wide" pages for Markdow
 
 [capture]
 scale = 2.0                # captures are rendered at this many times the screen scale
-always_save = false        # also save every capture as a PNG file
+always_save = false        # also save every capture as a file
 # dir = "/path/to/folder"  # where captures are saved (default ~/Pictures/refdesk)
+format = "png"             # "png" or "jpeg" (.jpg files)
+jpeg_quality = 90          # 1 to 100
 
 [translate]
 # see the translation guide
@@ -44,7 +47,7 @@ Restart refdesk after editing the file.
 | Settings | `~/.config/refdesk/config.toml` | `%APPDATA%\refdesk\config.toml` |
 | Windows, tabs and positions (`session.json`), reading positions of every document (`documents.json`), menu choices (`prefs.json`), search history, bookmarks, marks and highlights (`annotations.json`), translation cache (`translations.json`) | `~/.local/state/refdesk/` | `%LOCALAPPDATA%\refdesk\` |
 | Model files of the built-in translation engine | `~/.local/share/refdesk/models/` | `%LOCALAPPDATA%\refdesk\models\` |
-| Saved captures | `~/Pictures/refdesk/` | `Pictures\refdesk\` |
+| Saved captures (or the folder chosen in **Edit ▸ Choose Capture Folder…**) | `~/Pictures/refdesk/` | `Pictures\refdesk\` |
 | New projects | `~/Documents/refdesk/<name>/` (the Documents folder of your desktop) | `Documents\refdesk\<name>\` |
 | A project's own data: its name (`refdesk-project.toml`), background translations and trash (`.refdesk/`) | inside the project folder | inside the project folder |
 

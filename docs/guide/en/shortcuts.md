@@ -117,4 +117,5 @@ The tables below are generated from the program's command table; a test keeps th
 | After **Set Mark** (`M`) | a letter | Name the mark: `a`–`z` in this document, `A`–`Z` across documents |
 | After **Go to Mark** (`'`) | a letter | Go to that mark |
 | **Capture Area**, **Zoom to Area** | `Esc` | Cancel |
+| **Capture Series** | `Esc` or right click | End the series (the commands of the series have no shortcut; find them in **Edit** or the command palette) |
 | Outside a text field | `Ctrl+V` | Import files copied in the file manager into the open project; without a project, copied PDFs open as tabs |

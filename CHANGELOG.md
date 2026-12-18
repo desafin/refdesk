@@ -6,6 +6,20 @@ All notable changes to refdesk are listed here. The format follows
 
 ## [Unreleased]
 
+### Capture
+
+- **Edit ▸ Capture Series**: every rectangle you drag is saved straight into the capture folder,
+  until `Esc`, a right click or the command again ends it. The view shows how many were saved, and
+  you can scroll to other pages between drags. The files are numbered in the order you dragged.
+- Saved captures are now named `document_p12_L8_001.png`: the page, the first text line the
+  rectangle covers (in reading order) and a number that counts the captures of that document in
+  the folder and goes on after a restart. Existing files are never overwritten. Captures saved
+  under the old names (`document-p12-20260102-030405.png`) are left as they are.
+- **Edit ▸ Capture Format** saves captures as PNG or JPEG (`[capture] format`, `jpeg_quality` in
+  the settings file); the clipboard still gets the image itself.
+- **Edit ▸ Choose Capture Folder…** and **Open Capture Folder**. The folder chosen in the menu wins
+  over `[capture] dir`.
+
 ## [0.5.1] - 2026-12-17
 
 The first release for Windows. 0.5.0 was tagged but never published because a test failed on

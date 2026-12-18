@@ -1,26 +1,37 @@
-//! Screen capture (SHOT-1 .. SHOT-4, `docs/ARCHITECTURE.md` §5.7).
+//! Screen capture (SHOT-1 .. SHOT-10, `docs/ARCHITECTURE.md` §5.7).
 //!
 //! The capture command puts the focused PDF view into capture mode. A drag on a page draws a
 //! rectangle; on release the rectangle becomes a page-space [`Rect`] (rule R-5) and a background
 //! thread renders that region again through `render_region_wait` (rule R-1). The pixels of the
 //! screen are never used, so the result is sharp whatever the zoom is. The image goes to the
-//! clipboard, a notice with a "Save" button appears, and saving writes a PNG file.
+//! clipboard, a notice with a "Save" button appears, and saving writes a PNG or JPEG file named
+//! `{document}_p{page}_L{line}_{sequence}` into the capture folder.
+//!
+//! The capture series (SHOT-7) keeps the mode on after each drag and saves every capture without
+//! the clipboard. Every file is written by one save line ([`SaveLine`]: one thread, first in
+//! first out); a series puts its whole capture there, so the sequence numbers follow the order
+//! of the drags.
 //!
 //! The decisions are plain functions on plain data, tested without egui (rule R-10): screen
-//! rectangle to page rectangle, render scale and its limits, file names, a path that does not
-//! overwrite anything, which clipboard method to try, and the transitions of the capture mode.
-//! The egui part reads input and paints. The clipboard sits behind the [`Clipboard`] trait and
-//! the save folder comes from the state, so tests use a fake clipboard and a temporary folder.
+//! rectangle to page rectangle, render scale and its limits, file names and sequence numbers,
+//! which clipboard method to try, and the transitions of the capture mode. The egui part reads
+//! input and paints. The clipboard sits behind the [`Clipboard`] trait, the folder chooser and
+//! the file manager behind [`CaptureDesktop`], and the save folder comes from the state, so tests
+//! use fakes and a temporary folder.
 
 use std::ffi::OsStr;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc::{self, SendError, Sender};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use egui::{Align2, Color32, CursorIcon, Key, Modifiers, PointerButton, Stroke, StrokeKind, Ui};
-use refdesk_core::{DocumentHandle, Location, PageLayout, Point, Rect, RenderedImage, Size};
+use refdesk_core::{
+    CaptureFormat, DocumentHandle, Location, PageLayout, Point, Rect, RenderedImage, Size,
+};
 
 use crate::action::Action;
 use crate::i18n::tr;
@@ -186,40 +197,6 @@ fn within_limits(region: Rect, page: Size, milli: u32) -> bool {
 // File names and saving
 // ------------------------------------------------------------------------------------------------
 
-/// A local date and time, down to the second. Passed in so tests choose the time.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Stamp {
-    /// Year.
-    pub year: i32,
-    /// Month, 1 to 12.
-    pub month: u8,
-    /// Day of the month, 1 to 31.
-    pub day: u8,
-    /// Hour, 0 to 23.
-    pub hour: u8,
-    /// Minute.
-    pub minute: u8,
-    /// Second.
-    pub second: u8,
-}
-
-impl Stamp {
-    /// The current local time; UTC when the system time zone cannot be found.
-    pub fn now() -> Stamp {
-        let now = jiff::Zoned::now();
-        // The fields of a `Zoned` are in range, so the conversions cannot fail.
-        let small = |v: i8| u8::try_from(v).unwrap_or(0);
-        Stamp {
-            year: i32::from(now.year()),
-            month: small(now.month()),
-            day: small(now.day()),
-            hour: small(now.hour()),
-            minute: small(now.minute()),
-            second: small(now.second()),
-        }
-    }
-}
-
 /// `name` with the characters a file name cannot hold replaced by `_`: the path separator, the
 /// characters Windows and some file systems reject, and control characters. Then the rules of
 /// this system ([`refdesk_core::platform::sanitize_file_name`]: on Windows no dot or space at the
@@ -242,57 +219,103 @@ pub fn sanitize_file_name(name: &str) -> String {
     }
 }
 
-/// The file name of a capture without the extension: `name-p3-20260102-030405` for page index 2
-/// (pages count from 1 in names).
-pub fn capture_file_stem(doc_name: &str, page: u32, at: Stamp) -> String {
+/// The file name of a capture (SHOT-3): `{document}_p{page}_L{line}_{sequence}.{png|jpg}`, for
+/// example `process-manager_p12_L8_001.png`. `doc_name` goes through [`sanitize_file_name`];
+/// `page` is zero-based and counts from 1 in the name; `line` is the line number of SHOT-9 (0
+/// for none); the sequence has at least three digits.
+pub fn capture_file_name(
+    doc_name: &str,
+    page: u32,
+    line: u32,
+    sequence: u32,
+    format: CaptureFormat,
+) -> String {
     format!(
-        "{}-p{}-{:04}{:02}{:02}-{:02}{:02}{:02}",
+        "{}_p{}_L{line}_{sequence:03}.{}",
         sanitize_file_name(doc_name),
-        page + 1,
-        at.year,
-        at.month,
-        at.day,
-        at.hour,
-        at.minute,
-        at.second
+        u64::from(page) + 1,
+        format.extension()
     )
 }
 
-/// The path of the `n`-th candidate for `stem`: `stem.png`, then `stem-2.png`, `stem-3.png`.
-fn numbered_path(dir: &Path, stem: &str, n: u32) -> PathBuf {
-    if n <= 1 {
-        dir.join(format!("{stem}.png"))
-    } else {
-        dir.join(format!("{stem}-{n}.png"))
+/// The document part and the sequence number of a capture file name, `None` for any other
+/// name: `{document}_p{digits}_L{digits}_{digits}.png` or `.jpg` (the extension in any case).
+fn parse_capture_name(name: &str) -> Option<(&str, u32)> {
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    let (stem, extension) = name.rsplit_once('.')?;
+    if !(extension.eq_ignore_ascii_case("png") || extension.eq_ignore_ascii_case("jpg")) {
+        return None;
     }
+    let (rest, sequence) = stem.rsplit_once('_')?;
+    let (rest, line) = rest.rsplit_once('_')?;
+    let (document, page) = rest.rsplit_once('_')?;
+    // `p` and `L` in any case: on Windows `_P1_l2_` is the same file name.
+    let line = line.strip_prefix(['L', 'l'])?;
+    let page = page.strip_prefix(['p', 'P'])?;
+    if document.is_empty() || !digits(page) || !digits(line) || !digits(sequence) {
+        return None;
+    }
+    Some((document, sequence.parse().ok()?))
 }
 
-/// A path in `dir` for a capture named `stem` that `exists` does not know: `stem.png`, or
-/// `stem-2.png`, `stem-3.png` … when taken.
-pub fn unique_path(dir: &Path, stem: &str, exists: impl Fn(&Path) -> bool) -> PathBuf {
-    let mut n = 1;
-    loop {
-        let path = numbered_path(dir, stem, n);
-        if n == u32::MAX || !exists(&path) {
-            return path;
-        }
-        n += 1;
-    }
+/// The sequence number of the next capture of the document `doc_name` (already cleaned with
+/// [`sanitize_file_name`]) in a folder holding the files `names` (SHOT-3): the highest number
+/// among the captures of that document plus one, 1 when there are none. Other documents, other
+/// names (such as the old `name-p3-20260102-030405.png`) and other extensions do not count. The
+/// document part is compared with [`refdesk_core::platform::same_file_name`], so on Windows
+/// `Manual_p1_L1_004.png` is a capture of `manual`.
+pub fn next_sequence<S: AsRef<OsStr>>(doc_name: &str, names: impl IntoIterator<Item = S>) -> u32 {
+    next_sequence_by(doc_name, names, |a, b| {
+        refdesk_core::platform::same_file_name(OsStr::new(a), OsStr::new(b))
+    })
 }
 
-/// Writes `png` into `dir` (created when missing) under a name that is free, and returns the
-/// path. Never overwrites a file, also when another capture takes the name meanwhile.
-pub fn save_png(dir: &Path, stem: &str, png: &[u8]) -> std::io::Result<PathBuf> {
+/// [`next_sequence`] with the name comparison passed in, so that both systems' rules are tested
+/// everywhere.
+fn next_sequence_by<S: AsRef<OsStr>>(
+    doc_name: &str,
+    names: impl IntoIterator<Item = S>,
+    same: impl Fn(&str, &str) -> bool,
+) -> u32 {
+    names
+        .into_iter()
+        .filter_map(|name| {
+            let (document, sequence) = parse_capture_name(name.as_ref().to_str()?)?;
+            same(document, doc_name).then_some(sequence)
+        })
+        .max()
+        .map_or(1, |highest| highest.saturating_add(1))
+}
+
+/// Writes a capture of page `page` (zero-based), line `line`, into `dir` (created when missing)
+/// under the next free sequence number of `doc_name`, and returns the path (SHOT-3). Never
+/// overwrites a file: when the name is taken meanwhile (another program, another refdesk), the
+/// folder is read again and the next number is tried. Blocks: run it on the save line.
+pub fn save_capture(
+    dir: &Path,
+    doc_name: &str,
+    page: u32,
+    line: u32,
+    format: CaptureFormat,
+    bytes: &[u8],
+) -> std::io::Result<PathBuf> {
     std::fs::create_dir_all(dir)?;
+    let clean = sanitize_file_name(doc_name);
+    let mut floor = 1;
     for _ in 0..1000 {
-        let path = unique_path(dir, stem, |p| p.exists());
+        let mut names = Vec::new();
+        for entry in std::fs::read_dir(dir)? {
+            names.push(entry?.file_name());
+        }
+        let sequence = next_sequence(&clean, &names).max(floor);
+        let path = dir.join(capture_file_name(&clean, page, line, sequence, format));
         let file = std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
             .open(&path);
         match file {
             Ok(mut file) => {
-                let written = file.write_all(png).and_then(|()| file.flush());
+                let written = file.write_all(bytes).and_then(|()| file.flush());
                 if let Err(e) = written {
                     drop(file);
                     let _ = std::fs::remove_file(&path);
@@ -300,8 +323,10 @@ pub fn save_png(dir: &Path, stem: &str, png: &[u8]) -> std::io::Result<PathBuf> 
                 }
                 return Ok(path);
             }
-            // Someone else took the name since we looked; look again.
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            // Someone else took the name since we looked: count again, and never lower.
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                floor = sequence.saturating_add(1);
+            }
             Err(e) => return Err(e),
         }
     }
@@ -333,6 +358,60 @@ pub fn encode_png(image: &RenderedImage) -> Result<Vec<u8>, String> {
         writer.finish().map_err(|e| format!("png end: {e}"))?;
     }
     Ok(out)
+}
+
+/// Encodes an RGB image as JPEG at `quality` (1 to 100; anything else is limited to that).
+pub fn encode_jpeg(image: &RenderedImage, quality: u8) -> Result<Vec<u8>, String> {
+    let side = |v: u32| u16::try_from(v).map_err(|_| format!("jpeg: {v} pixels is too large"));
+    let (width, height) = (side(image.width)?, side(image.height)?);
+    let mut out = Vec::new();
+    jpeg_encoder::Encoder::new(&mut out, quality.clamp(1, 100))
+        .encode(&image.rgb, width, height, jpeg_encoder::ColorType::Rgb)
+        .map_err(|e| format!("jpeg: {e}"))?;
+    Ok(out)
+}
+
+/// The bytes of the file of `image` in `format`.
+pub fn encode_as(
+    image: &RenderedImage,
+    format: CaptureFormat,
+    jpeg_quality: u8,
+) -> Result<Vec<u8>, String> {
+    match format {
+        CaptureFormat::Png => encode_png(image),
+        CaptureFormat::Jpeg => encode_jpeg(image, jpeg_quality),
+    }
+}
+
+/// The bytes of the file of a capture held as PNG, in `format`: the PNG itself, or the picture
+/// decoded and encoded again as JPEG.
+fn png_as(png: &[u8], format: CaptureFormat, jpeg_quality: u8) -> Result<Vec<u8>, String> {
+    match format {
+        CaptureFormat::Png => Ok(png.to_vec()),
+        CaptureFormat::Jpeg => encode_jpeg(&decode_rgb_png(png)?, jpeg_quality),
+    }
+}
+
+/// Reads back a PNG made by [`encode_png`] (8-bit RGB).
+fn decode_rgb_png(bytes: &[u8]) -> Result<RenderedImage, String> {
+    let decoder = png::Decoder::new(std::io::Cursor::new(bytes));
+    let mut reader = decoder.read_info().map_err(|e| format!("png: {e}"))?;
+    let size = reader
+        .output_buffer_size()
+        .ok_or_else(|| "png: too large".to_string())?;
+    let mut rgb = vec![0; size];
+    let info = reader
+        .next_frame(&mut rgb)
+        .map_err(|e| format!("png: {e}"))?;
+    if info.color_type != png::ColorType::Rgb || info.bit_depth != png::BitDepth::Eight {
+        return Err("png: not 8-bit RGB".to_string());
+    }
+    rgb.truncate(info.buffer_size());
+    Ok(RenderedImage {
+        width: info.width,
+        height: info.height,
+        rgb,
+    })
 }
 
 // ------------------------------------------------------------------------------------------------
@@ -490,6 +569,29 @@ impl std::fmt::Debug for Png {
     }
 }
 
+/// Where and how a capture is saved.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SaveSpec {
+    /// The capture folder (SHOT-10).
+    pub dir: PathBuf,
+    /// The file format (SHOT-8).
+    pub format: CaptureFormat,
+    /// The JPEG quality, 1 to 100.
+    pub jpeg_quality: u8,
+}
+
+impl SaveSpec {
+    /// The folder and format in effect now; `None` when there is no place to save (tests).
+    pub fn of(state: &AppState) -> Option<SaveSpec> {
+        let paths = state.paths.as_ref()?;
+        Some(SaveSpec {
+            dir: refdesk_core::effective_capture_dir(&state.prefs, &state.config, paths),
+            format: refdesk_core::effective_capture_format(&state.prefs, &state.config),
+            jpeg_quality: state.config.capture.jpeg_quality,
+        })
+    }
+}
+
 /// Everything a capture job needs besides the document and the clipboard.
 #[derive(Clone, Debug)]
 pub struct JobParams {
@@ -501,25 +603,29 @@ pub struct JobParams {
     pub scale_milli: u32,
     /// The document's name for file names.
     pub doc_name: String,
-    /// Where PNG files go; `None` disables saving.
-    pub save_dir: Option<PathBuf>,
-    /// Save without being asked (`capture.always_save`).
-    pub always_save: bool,
-    /// The time in the file name.
-    pub stamp: Stamp,
+    /// Saving is possible: there is a folder to save to, so the notice offers "Save".
+    pub can_save: bool,
+    /// Save without being asked (`capture.always_save`), there and so.
+    pub always_save: Option<SaveSpec>,
 }
 
 /// A finished capture.
 #[derive(Clone, Debug)]
 pub struct Shot {
+    /// Tells the captures apart, so that a save reports to the notice of its own capture.
+    pub id: u64,
     /// Width in pixels.
     pub width: u32,
     /// Height in pixels.
     pub height: u32,
     /// The image as PNG, for saving.
     pub png: Png,
-    /// The file name without extension.
-    pub stem: String,
+    /// The document's name for the file name.
+    pub doc_name: String,
+    /// The page (zero-based).
+    pub page: u32,
+    /// The line number of the file name (SHOT-9), 0 for none.
+    pub line: u32,
     /// Why the clipboard did not get the image; `None` when it did.
     pub copy_error: Option<String>,
     /// Saving is possible: there is a folder to save to.
@@ -537,19 +643,54 @@ pub enum Event {
     Captured(Shot),
     /// A capture failed.
     Failed(String),
-    /// A save is done.
-    Saved(Result<PathBuf, String>),
+    /// The save of the capture [`Shot::id`] is done.
+    Saved {
+        /// The capture.
+        shot: u64,
+        /// The path, or what went wrong.
+        result: Result<PathBuf, String>,
+    },
+    /// A capture of the series is done and saved, or failed (SHOT-7).
+    SeriesSaved(Result<PathBuf, String>),
 }
 
-/// Renders the region, copies it to the clipboard and saves it when asked to. Blocks: run it on a
-/// background thread (R-1).
-pub fn run_job(doc: &DocumentHandle, clipboard: &dyn Clipboard, params: &JobParams) -> Event {
-    // Captures go into other documents: always the page's own colours (VIEW-7).
+/// A new [`Shot::id`].
+fn next_shot_id() -> u64 {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
+
+/// Renders `region` of `page` in the page's own colours: captures go into other documents
+/// (VIEW-7). Blocks.
+fn render(
+    doc: &DocumentHandle,
+    page: u32,
+    region: Rect,
+    scale_milli: u32,
+) -> Result<RenderedImage, String> {
     let colors = refdesk_core::PageColors::Original;
-    let image = match doc.render_region_wait(params.page, params.region, params.scale_milli, colors)
-    {
+    doc.render_region_wait(page, region, scale_milli, colors)
+        .map_err(|e| e.to_string())
+}
+
+/// The line number of SHOT-9 for `region` of `page`; 0 when the page has no text or the text
+/// cannot be read. Blocks.
+pub fn line_number(doc: &DocumentHandle, page: u32, region: Rect) -> u32 {
+    match doc.page_text_wait(page) {
+        Ok(text) => text.line_number_in(region),
+        Err(e) => {
+            log::debug!("no line number for a capture of page {page}: {e}");
+            0
+        }
+    }
+}
+
+/// Renders the region, finds its line number and copies the image to the clipboard. Saving is
+/// left to the caller (the save line). Blocks: run it on a background thread (R-1).
+pub fn run_job(doc: &DocumentHandle, clipboard: &dyn Clipboard, params: &JobParams) -> Event {
+    let image = match render(doc, params.page, params.region, params.scale_milli) {
         Ok(image) => image,
-        Err(e) => return Event::Failed(e.to_string()),
+        Err(e) => return Event::Failed(e),
     };
     let png = match encode_png(&image) {
         Ok(png) => png,
@@ -558,21 +699,88 @@ pub fn run_job(doc: &DocumentHandle, clipboard: &dyn Clipboard, params: &JobPara
     let copy_error = copy_with_fallback(clipboard, &png, &image).err();
     let (width, height) = (image.width, image.height);
     drop(image);
-    let stem = capture_file_stem(&params.doc_name, params.page, params.stamp);
-    let saved = match (&params.save_dir, params.always_save) {
-        (Some(dir), true) => Some(save_png(dir, &stem, &png).map_err(|e| e.to_string())),
-        _ => None,
-    };
     Event::Captured(Shot {
+        id: next_shot_id(),
         width,
         height,
         png: Png(png.into()),
-        stem,
+        doc_name: params.doc_name.clone(),
+        page: params.page,
+        line: line_number(doc, params.page, params.region),
         copy_error,
-        can_save: params.save_dir.is_some(),
-        saved,
+        can_save: params.can_save,
+        saved: None,
         saving: false,
     })
+}
+
+/// Renders one capture of a series, finds its line number, encodes it in the format of `save`
+/// and writes it under the next sequence number (SHOT-7). Nothing goes to the clipboard. Blocks:
+/// it runs on the save line, so the numbers follow the order the rectangles were dragged in.
+pub fn run_series_job(
+    doc: &DocumentHandle,
+    page: u32,
+    region: Rect,
+    scale_milli: u32,
+    doc_name: &str,
+    save: &SaveSpec,
+) -> Result<PathBuf, String> {
+    let image = render(doc, page, region, scale_milli)?;
+    let bytes = encode_as(&image, save.format, save.jpeg_quality)?;
+    drop(image);
+    let line = line_number(doc, page, region);
+    save_capture(&save.dir, doc_name, page, line, save.format, &bytes).map_err(|e| e.to_string())
+}
+
+// ------------------------------------------------------------------------------------------------
+// The save line
+// ------------------------------------------------------------------------------------------------
+
+/// Work for the save line.
+pub type LineJob = Box<dyn FnOnce() + Send>;
+
+/// The one queue every capture file goes through (SHOT-3, SHOT-7): one thread, first in first
+/// out, so sequence numbers follow the order the saves were asked for. The thread starts with the
+/// first job and lives as long as the app. Clones share the line.
+#[derive(Clone, Default)]
+pub struct SaveLine(Arc<Mutex<Option<Sender<LineJob>>>>);
+
+impl std::fmt::Debug for SaveLine {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("SaveLine")
+    }
+}
+
+impl SaveLine {
+    /// Puts `job` at the end of the line. Fails only when no thread can be started; the job is
+    /// then dropped without running.
+    pub fn submit(&self, job: LineJob) -> Result<(), String> {
+        let mut sender = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let job = match sender.as_ref() {
+            Some(tx) => match tx.send(job) {
+                Ok(()) => return Ok(()),
+                // The thread is gone; start another one below.
+                Err(SendError(job)) => job,
+            },
+            None => job,
+        };
+        let (tx, rx) = mpsc::channel::<LineJob>();
+        std::thread::Builder::new()
+            .name("capture-save".to_string())
+            .spawn(move || {
+                for job in rx {
+                    // A job that panics must not take the line (and the jobs after it) along.
+                    if std::panic::catch_unwind(std::panic::AssertUnwindSafe(job)).is_err() {
+                        log::error!("a capture save failed with a panic");
+                    }
+                }
+            })
+            .map_err(|e| e.to_string())?;
+        tx.send(job)
+            .map_err(|_| "the save line stopped".to_string())?;
+        *sender = Some(tx);
+        Ok(())
+    }
 }
 
 // ------------------------------------------------------------------------------------------------
@@ -613,6 +821,10 @@ pub enum Notice {
     Captured(Shot),
     /// A capture failed.
     Failed(String),
+    /// A capture of the series was saved here (SHOT-7).
+    SeriesSaved(PathBuf),
+    /// A capture of the series could not be saved, for this reason.
+    SeriesFailed(String),
 }
 
 /// Shared between the capture threads and the view.
@@ -639,6 +851,10 @@ impl Inbox {
 #[derive(Debug)]
 pub struct CaptureState {
     mode: Mode,
+    /// The capture series is on (SHOT-7): the mode goes back to armed after every capture.
+    series: bool,
+    /// Captures saved since the series was started.
+    series_saved: u32,
     /// `capture.scale` as of the last time the mode was started.
     factor: f32,
     /// Jobs started and not yet reported.
@@ -652,6 +868,8 @@ impl Default for CaptureState {
     fn default() -> CaptureState {
         CaptureState {
             mode: Mode::Off,
+            series: false,
+            series_saved: 0,
             factor: DEFAULT_FACTOR,
             pending: 0,
             notice: None,
@@ -679,6 +897,17 @@ impl CaptureState {
         self.mode != Mode::Off
     }
 
+    /// Whether the capture series is on (SHOT-7).
+    pub fn is_series(&self) -> bool {
+        self.series && self.is_active()
+    }
+
+    /// Captures saved since the series was started.
+    #[cfg(test)]
+    pub fn series_saved(&self) -> u32 {
+        self.series_saved
+    }
+
     /// The notice, if one is up.
     pub fn notice(&self) -> Option<&Notice> {
         self.notice.as_ref().map(|(notice, _)| notice)
@@ -695,20 +924,41 @@ impl CaptureState {
         self.inbox.clone()
     }
 
-    /// The capture command: turns the mode on, or off when it is on. `factor` is the
-    /// `capture.scale` setting.
+    /// The capture command: turns the mode on, or off when it is on (also a series). `factor`
+    /// is the `capture.scale` setting.
     pub fn toggle(&mut self, factor: f32) {
         if self.is_active() {
-            self.mode = Mode::Off;
+            self.cancel();
         } else {
             self.factor = sanitize_factor(factor);
             self.mode = Mode::Armed;
         }
     }
 
-    /// Leaves the capture mode, abandoning a drag.
+    /// The capture series command (SHOT-7): turns the series on, or off when it is on. A capture
+    /// mode that is on for one capture becomes the series.
+    pub fn toggle_series(&mut self, factor: f32) {
+        if self.is_series() {
+            self.cancel();
+            return;
+        }
+        self.factor = sanitize_factor(factor);
+        self.series = true;
+        self.series_saved = 0;
+        if self.mode == Mode::Off {
+            self.mode = Mode::Armed;
+        }
+    }
+
+    /// Leaves the capture mode, and the series, abandoning a drag.
     pub fn cancel(&mut self) {
         self.mode = Mode::Off;
+        self.series = false;
+    }
+
+    /// The mode after a drag ended: armed again in a series, else off.
+    fn after_drag(&mut self) {
+        self.mode = if self.series { Mode::Armed } else { Mode::Off };
     }
 
     /// The button went down at `start` (page space); `pointer` is relative to the view. Only an
@@ -727,12 +977,12 @@ impl CaptureState {
     }
 
     /// The button went up at `pointer`. A rectangle that is too small cancels; any other is
-    /// returned to be captured. The mode is off afterwards either way.
+    /// returned to be captured. Afterwards the mode is off, or armed again in a series.
     pub fn release(&mut self, layout: &PageLayout, scroll: Point, pointer: Point) -> Released {
         let Mode::Dragging { start, .. } = self.mode else {
             return Released::Ignored;
         };
-        self.mode = Mode::Off;
+        self.after_drag();
         match region_from_drag(layout, scroll, start, pointer) {
             Some(region) if !region.is_too_small() => Released::Region(region),
             _ => Released::Cancelled,
@@ -765,9 +1015,10 @@ impl CaptureState {
         self.pending += 1;
     }
 
-    /// Takes the notice's PNG for saving and marks the save as running. `None` when there is
-    /// nothing to save, saving is not possible, the file is already saved or a save is running.
-    pub fn begin_save(&mut self) -> Option<(Png, String)> {
+    /// Takes what the notice's capture needs for saving and marks the save as running. `None`
+    /// when there is nothing to save, saving is not possible, the file is already saved or a
+    /// save is running.
+    pub fn begin_save(&mut self) -> Option<Shot> {
         let Some((Notice::Captured(shot), _)) = &mut self.notice else {
             return None;
         };
@@ -775,7 +1026,7 @@ impl CaptureState {
             return None;
         }
         shot.saving = true;
-        Some((shot.png.clone(), shot.stem.clone()))
+        Some(shot.clone())
     }
 
     /// Takes in what the threads reported and drops a notice that has run out. Returns how long
@@ -804,13 +1055,26 @@ impl CaptureState {
                 self.pending = self.pending.saturating_sub(1);
                 self.notice = Some((Notice::Failed(message), until));
             }
-            Event::Saved(result) => {
-                if let Some((Notice::Captured(shot), time)) = &mut self.notice {
+            Event::Saved { shot: id, result } => {
+                if let Some((Notice::Captured(shot), time)) = &mut self.notice
+                    && shot.id == id
+                {
                     shot.saving = false;
                     shot.saved = Some(result);
                     // Long enough to read where the file went.
                     *time = until;
                 }
+            }
+            Event::SeriesSaved(result) => {
+                self.pending = self.pending.saturating_sub(1);
+                let notice = match result {
+                    Ok(path) => {
+                        self.series_saved += 1;
+                        Notice::SeriesSaved(path)
+                    }
+                    Err(message) => Notice::SeriesFailed(message),
+                };
+                self.notice = Some((notice, until));
             }
         }
     }
@@ -820,6 +1084,14 @@ impl CaptureState {
 pub fn notice_text(notice: &Notice) -> String {
     match notice {
         Notice::Failed(message) => tr("shot.failed").replace("{}", message),
+        Notice::SeriesSaved(path) => {
+            let name = path.file_name().map_or_else(
+                || path.display().to_string(),
+                |n| n.to_string_lossy().into(),
+            );
+            tr("shot.saved").replace("{}", &name)
+        }
+        Notice::SeriesFailed(message) => tr("shot.save_failed").replace("{}", message),
         Notice::Captured(shot) => {
             let size = |text: &str| {
                 text.replace("{w}", &shot.width.to_string())
@@ -845,6 +1117,113 @@ pub fn notice_text(notice: &Notice) -> String {
     }
 }
 
+/// The band at the top of a view in a capture series: "Capture series · 3 saved · Esc to end".
+pub fn series_banner_text(saved: u32) -> String {
+    tr("shot.series_hint").replace("{n}", &saved.to_string())
+}
+
+// ------------------------------------------------------------------------------------------------
+// The app's part: the save line, the folder dialog, opening the folder
+// ------------------------------------------------------------------------------------------------
+
+/// What the capture menu asks of the desktop. Both block; they run on threads of their own.
+/// The app uses [`SystemDesktop`]; tests use a fake.
+pub trait CaptureDesktop: Send + Sync {
+    /// Shows a folder chooser starting in `start` and returns the folder picked.
+    fn pick_folder(&self, title: &str, start: &Path) -> Option<PathBuf>;
+    /// Shows `dir` in the file manager.
+    fn open_folder(&self, dir: &Path) -> Result<(), String>;
+}
+
+/// The folder chooser of `rfd` and the desktop's file manager.
+pub struct SystemDesktop;
+
+impl CaptureDesktop for SystemDesktop {
+    fn pick_folder(&self, title: &str, start: &Path) -> Option<PathBuf> {
+        let mut dialog = rfd::FileDialog::new().set_title(title);
+        if start.is_dir() {
+            dialog = dialog.set_directory(start);
+        }
+        dialog.pick_folder()
+    }
+
+    fn open_folder(&self, dir: &Path) -> Result<(), String> {
+        crate::platform::open_with_default(dir.as_os_str())
+    }
+}
+
+/// The capture parts of the app that are not one view's: the save line, the desktop, and the
+/// actions their threads leave for the next frame. Only `dispatch` changes it.
+pub struct CaptureApp {
+    /// Every capture file goes through here.
+    pub line: SaveLine,
+    desktop: Arc<dyn CaptureDesktop>,
+    /// Actions from the threads (a picked folder, a folder that would not open), taken by
+    /// [`take_actions`].
+    outbox: Arc<Mutex<Vec<Action>>>,
+    /// The folder chooser is open.
+    picking: Arc<AtomicBool>,
+}
+
+impl Default for CaptureApp {
+    fn default() -> CaptureApp {
+        CaptureApp::with_desktop(Arc::new(SystemDesktop))
+    }
+}
+
+impl CaptureApp {
+    /// A capture app that reaches the desktop through `desktop`.
+    pub fn with_desktop(desktop: Arc<dyn CaptureDesktop>) -> CaptureApp {
+        CaptureApp {
+            line: SaveLine::default(),
+            desktop,
+            outbox: Arc::default(),
+            picking: Arc::default(),
+        }
+    }
+
+    /// Runs `work` on a thread of its own; the actions it returns are dispatched in a coming
+    /// frame.
+    fn spawn(
+        &self,
+        name: &str,
+        ctx: &egui::Context,
+        work: impl FnOnce(&dyn CaptureDesktop) -> Vec<Action> + Send + 'static,
+    ) -> std::io::Result<()> {
+        let desktop = Arc::clone(&self.desktop);
+        let outbox = Arc::clone(&self.outbox);
+        let ctx = ctx.clone();
+        std::thread::Builder::new()
+            .name(name.to_string())
+            .spawn(move || {
+                let actions = work(desktop.as_ref());
+                outbox
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .extend(actions);
+                ctx.request_repaint();
+            })
+            .map(|_| ())
+    }
+}
+
+impl std::fmt::Debug for CaptureApp {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("CaptureApp")
+    }
+}
+
+/// Moves what the capture threads left (a picked folder, a status message) into the action
+/// queue. Called at the start of every dispatch of the queue.
+pub fn take_actions(state: &mut AppState) {
+    let mut outbox = state
+        .capture
+        .outbox
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    state.actions.extend(outbox.drain(..));
+}
+
 // ------------------------------------------------------------------------------------------------
 // Commands (called by `dispatch`)
 // ------------------------------------------------------------------------------------------------
@@ -857,6 +1236,26 @@ pub fn start(state: &mut AppState, tab: TabId) {
         pdf.ui.selection.clear();
         pdf.ui.capture.toggle(factor);
     }
+}
+
+/// "Capture series" (SHOT-7): turns the series of a PDF tab on, or off when it is on. Without a
+/// place to save, nothing happens (the command is off then).
+pub fn start_series(state: &mut AppState, tab: TabId) {
+    if state.paths.is_none() {
+        return;
+    }
+    let factor = state.config.capture.scale;
+    if let Some(Tab::Pdf(pdf)) = state.tabs.get_mut(tab) {
+        pdf.ui.selection.clear();
+        pdf.ui.capture.toggle_series(factor);
+    }
+}
+
+/// Whether the focused PDF view is in a capture series (the menu marks the command).
+pub fn series_on(state: &AppState) -> bool {
+    state
+        .focused_pdf()
+        .is_some_and(|(_, pdf)| pdf.ui.capture.is_series())
 }
 
 /// "Capture page": captures the whole page the view shows (SHOT-4).
@@ -886,16 +1285,22 @@ pub fn capture_page(state: &mut AppState, tab: TabId, ctx: &egui::Context) {
     launch(state, tab, page, region, scale_milli, ctx);
 }
 
-/// Captures a region the user dragged (SHOT-1). The rectangle is in page space.
+/// Captures a region the user dragged (SHOT-1). The rectangle is in page space. In a series the
+/// whole capture goes onto the save line (SHOT-7).
 pub fn capture_region(
     state: &mut AppState,
     tab: TabId,
     page: u32,
     rect: Rect,
     scale_milli: u32,
+    series: bool,
     ctx: &egui::Context,
 ) {
-    launch(state, tab, page, rect, scale_milli, ctx);
+    if series {
+        launch_series(state, tab, page, rect, scale_milli, ctx);
+    } else {
+        launch(state, tab, page, rect, scale_milli, ctx);
+    }
 }
 
 /// Starts the background thread of a capture.
@@ -907,6 +1312,8 @@ fn launch(
     scale_milli: u32,
     ctx: &egui::Context,
 ) {
+    let save = SaveSpec::of(state);
+    let line = state.capture.line.clone();
     let Some(Tab::Pdf(pdf)) = state.tabs.get_mut(tab) else {
         return;
     };
@@ -918,12 +1325,8 @@ fn launch(
         region,
         scale_milli,
         doc_name: document_name(doc.path()),
-        save_dir: state
-            .paths
-            .as_ref()
-            .map(|paths| state.config.capture_dir(paths)),
-        always_save: state.config.capture.always_save,
-        stamp: Stamp::now(),
+        can_save: save.is_some(),
+        always_save: save.filter(|_| state.config.capture.always_save),
     };
     let clipboard: Arc<dyn Clipboard> = match &state.capture_clipboard {
         Some(clipboard) => Arc::clone(clipboard),
@@ -941,7 +1344,14 @@ fn launch(
                 run_job(&doc, clipboard.as_ref(), &params)
             }))
             .unwrap_or_else(|_| Event::Failed("internal error".to_string()));
-            thread_inbox.post(event);
+            match (event, params.always_save) {
+                (Event::Captured(mut shot), Some(save)) => {
+                    shot.saving = true;
+                    thread_inbox.post(Event::Captured(shot.clone()));
+                    queue_save(&line, shot, save, thread_inbox, thread_ctx.clone());
+                }
+                (event, _) => thread_inbox.post(event),
+            }
             thread_ctx.request_repaint();
         });
     if let Err(e) = spawned {
@@ -950,32 +1360,183 @@ fn launch(
     }
 }
 
-/// The "Save" button of the notice: writes the PNG of the last capture in the background.
-pub fn save(state: &mut AppState, tab: TabId, ctx: &egui::Context) {
-    let Some(paths) = &state.paths else {
+/// Puts the save of `shot` on the save line; the outcome goes to `inbox` as [`Event::Saved`].
+fn queue_save(line: &SaveLine, shot: Shot, save: SaveSpec, inbox: Inbox, ctx: egui::Context) {
+    let id = shot.id;
+    let (failed, failed_ctx) = (inbox.clone(), ctx.clone());
+    let job: LineJob = Box::new(move || {
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let bytes = png_as(&shot.png.0, save.format, save.jpeg_quality)?;
+            save_capture(
+                &save.dir,
+                &shot.doc_name,
+                shot.page,
+                shot.line,
+                save.format,
+                &bytes,
+            )
+            .map_err(|e| e.to_string())
+        }))
+        .unwrap_or_else(|_| Err("internal error".to_string()));
+        inbox.post(Event::Saved { shot: id, result });
+        ctx.request_repaint();
+    });
+    if let Err(e) = line.submit(job) {
+        failed.post(Event::Saved {
+            shot: id,
+            result: Err(e),
+        });
+        failed_ctx.request_repaint();
+    }
+}
+
+/// Puts a capture of a series on the save line: rendering, encoding and saving together, so the
+/// sequence numbers follow the order of the drags (SHOT-7).
+fn launch_series(
+    state: &mut AppState,
+    tab: TabId,
+    page: u32,
+    region: Rect,
+    scale_milli: u32,
+    ctx: &egui::Context,
+) {
+    let Some(save) = SaveSpec::of(state) else {
         return;
     };
-    let dir = state.config.capture_dir(paths);
+    let line = state.capture.line.clone();
     let Some(Tab::Pdf(pdf)) = state.tabs.get_mut(tab) else {
         return;
     };
-    let Some((png, stem)) = pdf.ui.capture.begin_save() else {
+    let Some(doc) = state.docs.get(pdf.doc) else {
+        return;
+    };
+    let doc = doc.clone();
+    let doc_name = document_name(doc.path());
+    pdf.ui.capture.begin_job();
+    let inbox = pdf.ui.capture.inbox();
+    let failed = inbox.clone();
+    let thread_ctx = ctx.clone();
+    let job: LineJob = Box::new(move || {
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            run_series_job(&doc, page, region, scale_milli, &doc_name, &save)
+        }))
+        .unwrap_or_else(|_| Err("internal error".to_string()));
+        inbox.post(Event::SeriesSaved(result));
+        thread_ctx.request_repaint();
+    });
+    if let Err(e) = line.submit(job) {
+        failed.post(Event::SeriesSaved(Err(e)));
+        ctx.request_repaint();
+    }
+}
+
+/// The "Save" button of the notice: puts the last capture on the save line, in the format and
+/// folder in effect now.
+pub fn save(state: &mut AppState, tab: TabId, ctx: &egui::Context) {
+    let Some(save) = SaveSpec::of(state) else {
+        return;
+    };
+    let line = state.capture.line.clone();
+    let Some(Tab::Pdf(pdf)) = state.tabs.get_mut(tab) else {
+        return;
+    };
+    let Some(shot) = pdf.ui.capture.begin_save() else {
         return;
     };
     let inbox = pdf.ui.capture.inbox();
-    let ctx = ctx.clone();
-    let thread_inbox = inbox.clone();
-    let thread_ctx = ctx.clone();
-    let spawned = std::thread::Builder::new()
-        .name("capture-save".to_string())
-        .spawn(move || {
-            let result = save_png(&dir, &stem, &png.0).map_err(|e| e.to_string());
-            thread_inbox.post(Event::Saved(result));
-            thread_ctx.request_repaint();
-        });
+    queue_save(&line, shot, save, inbox, ctx.clone());
+    ctx.request_repaint();
+}
+
+/// "Capture Format ▸" (SHOT-8): remembers the format in `prefs.json` and says so in the status
+/// bar.
+pub fn set_format(state: &mut AppState, format: CaptureFormat, ctx: &egui::Context) {
+    state.prefs.capture_format = Some(format);
+    save_prefs(state);
+    let text = tr("status.capture_format").replace("{}", format_name(format));
+    crate::action::dispatch(state, Action::ShowNotice(text), ctx);
+}
+
+/// The name of a format in the menu.
+pub fn format_name(format: CaptureFormat) -> &'static str {
+    match format {
+        CaptureFormat::Png => "PNG",
+        CaptureFormat::Jpeg => "JPEG",
+    }
+}
+
+/// The capture folder in effect; `None` without a place to save.
+pub fn capture_dir(state: &AppState) -> Option<PathBuf> {
+    let paths = state.paths.as_ref()?;
+    Some(refdesk_core::effective_capture_dir(
+        &state.prefs,
+        &state.config,
+        paths,
+    ))
+}
+
+/// "Choose Capture Folder…" (SHOT-10): the folder chooser on a thread of its own (R-1),
+/// starting in the capture folder. The folder picked comes back as [`Action::SetCaptureDir`].
+pub fn pick_folder(state: &mut AppState, ctx: &egui::Context) {
+    let Some(start) = capture_dir(state) else {
+        return;
+    };
+    let picking = Arc::clone(&state.capture.picking);
+    if picking.swap(true, Ordering::SeqCst) {
+        return; // One chooser at a time.
+    }
+    let done = Arc::clone(&picking);
+    let spawned = state.capture.spawn("capture-folder", ctx, move |desktop| {
+        let picked = desktop.pick_folder(tr("dialog.capture_folder_title"), &start);
+        done.store(false, Ordering::SeqCst);
+        picked.map(Action::SetCaptureDir).into_iter().collect()
+    });
     if let Err(e) = spawned {
-        inbox.post(Event::Saved(Err(e.to_string())));
-        ctx.request_repaint();
+        picking.store(false, Ordering::SeqCst);
+        log::error!("could not start the folder dialog thread: {e}");
+    }
+}
+
+/// A capture folder was picked: remembered in `prefs.json`, said in the status bar.
+pub fn set_dir(state: &mut AppState, dir: PathBuf, ctx: &egui::Context) {
+    let text = tr("status.capture_folder").replace("{}", &dir.display().to_string());
+    state.prefs.capture_dir = Some(dir);
+    save_prefs(state);
+    crate::action::dispatch(state, Action::ShowNotice(text), ctx);
+}
+
+/// "Open Capture Folder" (SHOT-10): makes the folder when it is missing and shows it in the file
+/// manager, on a thread of its own. A failure is told in the status bar.
+pub fn open_folder(state: &mut AppState, ctx: &egui::Context) {
+    let Some(dir) = capture_dir(state) else {
+        return;
+    };
+    let spawned = state.capture.spawn("capture-open", ctx, move |desktop| {
+        let opened = std::fs::create_dir_all(&dir)
+            .map_err(|e| e.to_string())
+            .and_then(|()| desktop.open_folder(&dir));
+        match opened {
+            Ok(()) => Vec::new(),
+            Err(e) => {
+                log::warn!("could not open {}: {e}", dir.display());
+                vec![Action::ShowNotice(
+                    tr("status.capture_folder_failed").replace("{}", &e),
+                )]
+            }
+        }
+    });
+    if let Err(e) = spawned {
+        let text = tr("status.capture_folder_failed").replace("{}", &e.to_string());
+        crate::action::dispatch(state, Action::ShowNotice(text), ctx);
+    }
+}
+
+/// Writes `prefs.json` when there is a place for it; a failure is only logged.
+fn save_prefs(state: &AppState) {
+    if let Some(paths) = &state.paths
+        && let Err(err) = state.prefs.save(&paths.prefs_file())
+    {
+        log::warn!("could not save {}: {err}", paths.prefs_file().display());
     }
 }
 
@@ -1045,6 +1606,7 @@ impl CaptureState {
                     ..
                 } => {
                     let vp = viewport_pos(view_rect, pos);
+                    let series = self.series;
                     if let Released::Region(region) = self.release(layout, scroll, vp) {
                         let scale_milli = self.scale_milli(layout, screen_scale, &region);
                         queue.push(Action::CaptureRegion {
@@ -1052,6 +1614,7 @@ impl CaptureState {
                             page: region.page,
                             rect: region.rect,
                             scale_milli,
+                            series,
                         });
                     }
                 }
@@ -1070,8 +1633,9 @@ impl CaptureState {
                 self.drag(viewport_pos(view_rect, pos));
             }
             // The release happened where this view saw no event (another window had the pointer).
+            // The drag is lost; a series stays on.
             if !ui.input(|i| i.pointer.primary_down()) {
-                self.cancel();
+                self.after_drag();
             }
         }
         ui.input_mut(|i| {
@@ -1144,11 +1708,12 @@ impl CaptureState {
                 &label,
             );
         }
-        let hint = painter.layout_no_wrap(
-            tr("shot.hint").to_string(),
-            egui::FontId::proportional(14.0),
-            Color32::WHITE,
-        );
+        let hint = if self.series {
+            series_banner_text(self.series_saved)
+        } else {
+            tr("shot.hint").to_string()
+        };
+        let hint = painter.layout_no_wrap(hint, egui::FontId::proportional(14.0), Color32::WHITE);
         let pad = egui::vec2(12.0, 6.0);
         let size = hint.size() + pad * 2.0;
         let rect = egui::Rect::from_min_size(
@@ -1181,7 +1746,9 @@ impl CaptureState {
                         shot.can_save && !matches!(shot.saved, Some(Ok(_))),
                         shot.saving,
                     ),
-                    Notice::Failed(_) => (false, false),
+                    Notice::Failed(_) | Notice::SeriesSaved(_) | Notice::SeriesFailed(_) => {
+                        (false, false)
+                    }
                 };
                 (notice_text(notice), savable, saving)
             }
@@ -1585,6 +2152,116 @@ mod tests {
     }
 
     #[test]
+    fn a_series_stays_armed_after_each_drag_until_it_is_ended() {
+        let layout = layout(1.0, &[letter()]);
+        let scroll = Point::new(0.0, 0.0);
+        let start = Location::new(0, 100.0, 100.0);
+        let p0 = viewport_of(&layout, scroll, 0, 100.0, 100.0);
+        let p1 = viewport_of(&layout, scroll, 0, 250.0, 180.0);
+        let mut c = CaptureState::default();
+        c.toggle_series(2.0);
+        assert_eq!(c.mode(), Mode::Armed);
+        assert!(c.is_series());
+        for _ in 0..3 {
+            c.press(start, p0);
+            c.drag(p1);
+            assert!(matches!(
+                c.release(&layout, scroll, p1),
+                Released::Region(_)
+            ));
+            assert_eq!(c.mode(), Mode::Armed, "armed again for the next one");
+            assert!(c.is_series());
+        }
+        // A rectangle that is too small is no capture, but the series goes on.
+        c.press(start, p0);
+        assert_eq!(c.release(&layout, scroll, p0), Released::Cancelled);
+        assert_eq!(c.mode(), Mode::Armed);
+        assert!(c.is_series());
+        // Esc (or a right click, or the view losing the focus) ends it, also mid-drag.
+        c.press(start, p0);
+        c.cancel();
+        assert_eq!(c.mode(), Mode::Off);
+        assert!(!c.is_series());
+        assert_eq!(c.release(&layout, scroll, p1), Released::Ignored);
+        // The same command again ends it too; so does the plain capture command.
+        c.toggle_series(2.0);
+        c.toggle_series(2.0);
+        assert!(!c.is_active() && !c.is_series());
+        c.toggle_series(2.0);
+        c.toggle(2.0);
+        assert!(!c.is_active() && !c.is_series());
+        // The series command while armed for one capture turns that into the series.
+        c.toggle(2.0);
+        assert!(!c.is_series());
+        c.toggle_series(2.0);
+        assert!(c.is_series() && c.mode() == Mode::Armed);
+        // After a series the plain capture is a single one again.
+        c.cancel();
+        c.toggle(2.0);
+        c.press(start, p0);
+        assert!(matches!(
+            c.release(&layout, scroll, p1),
+            Released::Region(_)
+        ));
+        assert_eq!(c.mode(), Mode::Off);
+    }
+
+    #[test]
+    fn the_series_counts_what_it_saved_and_a_failure_keeps_it_on() {
+        let mut c = CaptureState::default();
+        c.toggle_series(2.0);
+        for n in 1..=2 {
+            c.begin_job();
+            c.inbox().post(Event::SeriesSaved(Ok(PathBuf::from(format!(
+                "doc_p1_L1_00{n}.png"
+            )))));
+            c.poll(f64::from(n));
+            assert_eq!(c.series_saved(), n);
+            let text = notice_text(c.notice().expect("notice"));
+            assert!(text.contains(&format!("doc_p1_L1_00{n}.png")), "{text}");
+        }
+        c.begin_job();
+        c.inbox()
+            .post(Event::SeriesSaved(Err("disk full".to_string())));
+        c.poll(3.0);
+        assert_eq!(c.series_saved(), 2);
+        assert_eq!(c.pending(), 0);
+        assert!(notice_text(c.notice().expect("notice")).contains("disk full"));
+        assert!(c.is_series(), "a failed save does not end the series");
+        // A new series counts from zero.
+        c.cancel();
+        c.toggle_series(2.0);
+        assert_eq!(c.series_saved(), 0);
+    }
+
+    #[test]
+    fn the_series_band_and_notice_say_what_happened() {
+        use crate::i18n::{Lang, lookup};
+        let ko = |key| lookup(Lang::Ko, key).expect("key");
+        let en = |key| lookup(Lang::En, key).expect("key");
+        assert_eq!(ko("shot.series_hint"), "연속 캡처 · {n}장 저장 · Esc 로 끝");
+        assert_eq!(
+            en("shot.series_hint"),
+            "Capture series · {n} saved · Esc to end"
+        );
+        assert_eq!(
+            series_banner_text(3),
+            tr("shot.series_hint").replace("{n}", "3")
+        );
+        // A saved capture of the series is told by its file name, not the whole path.
+        let saved = Notice::SeriesSaved(PathBuf::from("pics").join("doc_p2_L8_004.jpg"));
+        assert_eq!(
+            notice_text(&saved),
+            tr("shot.saved").replace("{}", "doc_p2_L8_004.jpg")
+        );
+        assert_eq!(
+            notice_text(&Notice::SeriesFailed("no space".to_string())),
+            tr("shot.save_failed").replace("{}", "no space")
+        );
+        assert_eq!(ko("shot.saved"), "저장함: {}");
+    }
+
+    #[test]
     fn a_copy_of_a_view_does_not_inherit_the_capture() {
         let mut c = CaptureState::default();
         c.toggle(2.0);
@@ -1599,10 +2276,13 @@ mod tests {
 
     fn shot(width: u32, height: u32) -> Shot {
         Shot {
+            id: next_shot_id(),
             width,
             height,
             png: Png(Arc::from(vec![1u8, 2, 3])),
-            stem: "doc-p1-20260102-030405".to_string(),
+            doc_name: "doc".to_string(),
+            page: 0,
+            line: 1,
             copy_error: None,
             can_save: true,
             saved: None,
@@ -1615,7 +2295,9 @@ mod tests {
         let mut c = CaptureState::default();
         c.begin_job();
         assert_eq!(c.pending(), 1);
-        c.inbox().post(Event::Captured(shot(1234, 567)));
+        let first = shot(1234, 567);
+        let id = first.id;
+        c.inbox().post(Event::Captured(first));
         let left = c.poll(10.0).expect("notice");
         assert!((left.as_secs_f64() - NOTICE_SECS).abs() < 1e-6);
         assert_eq!(c.pending(), 0);
@@ -1625,11 +2307,14 @@ mod tests {
         assert_eq!((s.width, s.height), (1234, 567));
         assert!(c.poll(15.9).is_some());
         // The Save button: one save at a time, with the PNG and the file name.
-        let (png, stem) = c.begin_save().expect("save");
-        assert_eq!(&*png.0, &[1, 2, 3]);
-        assert_eq!(stem, "doc-p1-20260102-030405");
+        let saving = c.begin_save().expect("save");
+        assert_eq!(&*saving.png.0, &[1, 2, 3]);
+        assert_eq!((saving.id, saving.doc_name.as_str()), (id, "doc"));
         assert!(c.begin_save().is_none(), "a save is running");
-        c.inbox().post(Event::Saved(Ok(PathBuf::from("/x/y.png"))));
+        c.inbox().post(Event::Saved {
+            shot: id,
+            result: Ok(PathBuf::from("/x/y.png")),
+        });
         let left = c.poll(15.95).expect("longer");
         assert!(left.as_secs_f64() > 5.9);
         assert!(c.begin_save().is_none(), "already saved");
@@ -1638,13 +2323,41 @@ mod tests {
     }
 
     #[test]
+    fn a_save_reports_to_its_own_capture_only() {
+        let mut c = CaptureState::default();
+        let older = shot(10, 10);
+        let older_id = older.id;
+        c.inbox().post(Event::Captured(older));
+        c.poll(0.0);
+        assert!(c.begin_save().is_some());
+        // A newer capture takes the notice before the older one's save is done.
+        let newer = shot(20, 20);
+        let newer_id = newer.id;
+        c.inbox().post(Event::Captured(newer));
+        c.inbox().post(Event::Saved {
+            shot: older_id,
+            result: Ok(PathBuf::from("old.png")),
+        });
+        c.poll(1.0);
+        let Some(Notice::Captured(s)) = c.notice() else {
+            panic!("no notice");
+        };
+        assert_eq!((s.id, &s.saved), (newer_id, &None));
+    }
+
+    #[test]
     fn a_failed_save_can_be_tried_again() {
         let mut c = CaptureState::default();
         c.begin_job();
-        c.inbox().post(Event::Captured(shot(10, 10)));
+        let s = shot(10, 10);
+        let id = s.id;
+        c.inbox().post(Event::Captured(s));
         c.poll(0.0);
         assert!(c.begin_save().is_some());
-        c.inbox().post(Event::Saved(Err("disk full".to_string())));
+        c.inbox().post(Event::Saved {
+            shot: id,
+            result: Err("disk full".to_string()),
+        });
         c.poll(1.0);
         let text = notice_text(c.notice().expect("notice"));
         assert!(text.contains("disk full"), "{text}");
@@ -1685,34 +2398,24 @@ mod tests {
 
     // ---- file names ----
 
-    const STAMP: Stamp = Stamp {
-        year: 2026,
-        month: 1,
-        day: 2,
-        hour: 3,
-        minute: 4,
-        second: 5,
-    };
-
     #[test]
-    fn the_file_name_has_the_document_the_page_from_one_and_the_time() {
+    fn the_file_name_has_the_document_page_line_and_sequence() {
+        let png = CaptureFormat::Png;
         assert_eq!(
-            capture_file_stem("manual", 0, STAMP),
-            "manual-p1-20260102-030405"
+            capture_file_name("process-manager", 11, 8, 1, png),
+            "process-manager_p12_L8_001.png"
         );
+        assert_eq!(capture_file_name("a", 0, 0, 42, png), "a_p1_L0_042.png");
         assert_eq!(
-            capture_file_stem("manual", 41, STAMP),
-            "manual-p42-20260102-030405"
+            capture_file_name("a", 0, 3, 999, CaptureFormat::Jpeg),
+            "a_p1_L3_999.jpg"
         );
-        let late = Stamp {
-            year: 2026,
-            month: 12,
-            day: 31,
-            hour: 23,
-            minute: 59,
-            second: 58,
-        };
-        assert_eq!(capture_file_stem("a", 2, late), "a-p3-20261231-235958");
+        // Past 999 the number just gets longer.
+        assert_eq!(capture_file_name("a", 0, 3, 1000, png), "a_p1_L3_1000.png");
+        assert_eq!(
+            capture_file_name("a", u32::MAX, 3, 1, png),
+            "a_p4294967296_L3_001.png"
+        );
     }
 
     #[test]
@@ -1725,9 +2428,21 @@ mod tests {
         assert_eq!(sanitize_file_name("한글 문서 (v2)"), "한글 문서 (v2)");
         assert_eq!(sanitize_file_name(""), "capture");
         assert_eq!(sanitize_file_name(".."), "capture");
-        assert_eq!(capture_file_stem("a/b", 0, STAMP), "a_b-p1-20260102-030405");
+        assert_eq!(
+            capture_file_name("a/b", 0, 2, 7, CaptureFormat::Png),
+            "a_b_p1_L2_007.png"
+        );
+        assert_eq!(
+            capture_file_name("", 0, 2, 7, CaptureFormat::Png),
+            "capture_p1_L2_007.png"
+        );
         let long = "x".repeat(500);
         assert_eq!(sanitize_file_name(&long).chars().count(), MAX_NAME_CHARS);
+        // Cleaning a clean name changes nothing (the saver cleans once, the name again).
+        for name in ["a/b", "CON", "report.", " x ", "..", "한글"] {
+            let once = sanitize_file_name(name);
+            assert_eq!(sanitize_file_name(&once), once, "{name}");
+        }
     }
 
     #[test]
@@ -1745,23 +2460,118 @@ mod tests {
         assert_eq!(sanitize_file_name("nul.txt"), expect("nul.txt", "nul_.txt"));
         assert_eq!(sanitize_file_name("report."), expect("report.", "report"));
         assert_eq!(sanitize_file_name(". ."), expect(". .", "capture"));
+        assert_eq!(
+            capture_file_name("CON", 0, 1, 1, CaptureFormat::Png),
+            expect("CON_p1_L1_001.png", "CON__p1_L1_001.png")
+        );
     }
 
     #[test]
     fn the_document_name_is_the_file_name_without_the_extension() {
         assert_eq!(document_name(Path::new("/docs/SWS_EM.pdf")), "SWS_EM");
         assert_eq!(document_name(Path::new("/docs/a.b.pdf")), "a.b");
+        assert_eq!(document_name(Path::new("/docs/notes.md")), "notes");
         assert_eq!(document_name(Path::new("/docs/noext")), "noext");
     }
 
     #[test]
-    fn a_name_that_is_taken_gets_a_number() {
-        let dir = Path::new("/pics");
-        let taken: Vec<PathBuf> = vec![dir.join("a.png"), dir.join("a-2.png"), dir.join("b.png")];
-        let exists = |p: &Path| taken.iter().any(|t| t == p);
-        assert_eq!(unique_path(dir, "c", exists), dir.join("c.png"));
-        assert_eq!(unique_path(dir, "b", exists), dir.join("b-2.png"));
-        assert_eq!(unique_path(dir, "a", exists), dir.join("a-3.png"));
+    fn the_first_capture_of_a_document_is_number_one() {
+        assert_eq!(next_sequence::<&str>("doc", []), 1);
+        assert_eq!(
+            next_sequence("doc", ["other_p1_L1_005.png", "notes.txt"]),
+            1
+        );
+    }
+
+    #[test]
+    fn the_next_number_is_one_past_the_highest_even_with_gaps() {
+        let names = [
+            "doc_p1_L1_001.png",
+            "doc_p3_L7_002.png",
+            "doc_p2_L0_007.png",
+        ];
+        assert_eq!(next_sequence("doc", names), 8);
+        // Deleting the highest gives its number again; deleting one in between does not.
+        assert_eq!(
+            next_sequence("doc", ["doc_p1_L1_001.png", "doc_p1_L1_002.png"]),
+            3
+        );
+        assert_eq!(next_sequence("doc", ["doc_p1_L1_003.png"]), 4);
+    }
+
+    #[test]
+    fn other_documents_old_names_and_other_files_do_not_count() {
+        let names = [
+            // Another document, also one whose name starts the same.
+            "doc2_p1_L1_050.png",
+            "my doc_p1_L1_051.png",
+            "doc_p1_L1_x_052.png",
+            // The old names, and names that are almost capture names.
+            "doc-p3-20260102-030405.png",
+            "doc-p3-20260102-030405-2.png",
+            "doc_p1_L1_.png",
+            "doc_p_L1_009.png",
+            "doc_p1_1_009.png",
+            "doc_1_L1_009.png",
+            "doc_p1_L1_009",
+            "doc_p1_L1_0a9.png",
+            "doc_p1_L1_+9.png",
+            "_p1_L1_009.png",
+            // Other extensions.
+            "doc_p1_L1_060.gif",
+            "doc_p1_L1_061.jpeg",
+            "doc_p1_L1_062.png.part",
+            // The one that counts.
+            "doc_p4_L2_003.png",
+        ];
+        assert_eq!(next_sequence("doc", names), 4);
+        // A document whose own name looks like a capture name.
+        let tricky = ["doc_p1_L1_001_p2_L3_004.png", "doc_p1_L1_009.png"];
+        assert_eq!(next_sequence("doc_p1_L1_001", tricky), 5);
+        assert_eq!(next_sequence("doc", tricky), 10);
+    }
+
+    #[test]
+    fn png_and_jpg_captures_share_the_numbers() {
+        let names = [
+            "doc_p1_L1_001.png",
+            "doc_p1_L1_002.jpg",
+            "doc_p1_L1_003.JPG",
+        ];
+        assert_eq!(next_sequence("doc", names), 4);
+        assert_eq!(next_sequence("doc", ["doc_p1_L1_004.PNG"]), 5);
+    }
+
+    #[test]
+    fn after_999_comes_1000_and_a_huge_number_does_not_overflow() {
+        assert_eq!(next_sequence("doc", ["doc_p1_L1_999.png"]), 1000);
+        assert_eq!(next_sequence("doc", ["doc_p1_L1_1000.png"]), 1001);
+        let max = format!("doc_p1_L1_{}.png", u32::MAX);
+        assert_eq!(next_sequence("doc", [max.as_str()]), u32::MAX);
+        // Past u32 it is not a number of ours.
+        assert_eq!(next_sequence("doc", ["doc_p1_L1_99999999999.png"]), 1);
+        // Leading zeros of any length.
+        assert_eq!(next_sequence("doc", ["doc_p1_L1_0000012.png"]), 13);
+    }
+
+    #[test]
+    fn document_names_compare_by_the_rules_of_each_system() {
+        use refdesk_core::platform::NameRules;
+        let by = |rules: NameRules| move |a: &str, b: &str| rules.name_key(a) == rules.name_key(b);
+        let names = [
+            "Manual_P1_l1_004.png",
+            "MANUAL_p2_L3_006.Jpg",
+            "manual_p1_L1_002.png",
+        ];
+        // Linux: names that differ in case are other files.
+        assert_eq!(next_sequence_by("manual", names, by(NameRules::Linux)), 3);
+        assert_eq!(next_sequence_by("Manual", names, by(NameRules::Linux)), 5);
+        // Windows: the same file name, whatever the case.
+        assert_eq!(next_sequence_by("manual", names, by(NameRules::Windows)), 7);
+        assert_eq!(next_sequence_by("MaNuAl", names, by(NameRules::Windows)), 7);
+        // And this system follows its own rules.
+        let windows = NameRules::CURRENT == NameRules::Windows;
+        assert_eq!(next_sequence("manual", names), if windows { 7 } else { 3 });
     }
 
     // ---- saving ----
@@ -1772,7 +2582,7 @@ mod tests {
     impl TempDir {
         fn new(name: &str) -> TempDir {
             let dir = std::env::temp_dir().join(format!(
-                "refdesk-wp54-{name}-{}-{:?}",
+                "refdesk-wp106-{name}-{}-{:?}",
                 std::process::id(),
                 std::thread::current().id()
             ));
@@ -1816,6 +2626,33 @@ mod tests {
         }
     }
 
+    /// The names of the files in `dir`, sorted.
+    fn names_in(dir: &Path) -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(dir)
+            .expect("dir")
+            .map(|e| e.expect("entry").file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
+    }
+
+    /// The width and height in a JPEG's start-of-frame segment.
+    fn jpeg_size(bytes: &[u8]) -> (u32, u32) {
+        let mut i = 2;
+        while i + 9 < bytes.len() {
+            assert_eq!(bytes[i], 0xFF, "a segment at {i}");
+            let marker = bytes[i + 1];
+            let len = usize::from(u16::from_be_bytes([bytes[i + 2], bytes[i + 3]]));
+            if (0xC0..=0xC2).contains(&marker) {
+                let h = u16::from_be_bytes([bytes[i + 5], bytes[i + 6]]);
+                let w = u16::from_be_bytes([bytes[i + 7], bytes[i + 8]]);
+                return (u32::from(w), u32::from(h));
+            }
+            i += 2 + len;
+        }
+        panic!("no frame header");
+    }
+
     #[test]
     fn a_saved_png_reads_back_with_the_same_size_and_pixels() {
         let tmp = TempDir::new("save");
@@ -1823,18 +2660,41 @@ mod tests {
         let png = encode_png(&image).expect("png");
         // The folder does not exist yet: it is made.
         let dir = tmp.path().join("deep").join("captures");
-        let path = save_png(&dir, "doc-p1-20260102-030405", &png).expect("saved");
-        assert_eq!(path, dir.join("doc-p1-20260102-030405.png"));
+        let path = save_capture(&dir, "doc", 4, 9, CaptureFormat::Png, &png).expect("saved");
+        assert_eq!(path, dir.join("doc_p5_L9_001.png"));
         let bytes = std::fs::read(&path).expect("file");
         let (w, h, rgb) = decode_png(&bytes);
         assert_eq!((w, h), (37, 21));
         assert_eq!(rgb, image.rgb);
-        // The same name again does not overwrite.
-        let second = save_png(&dir, "doc-p1-20260102-030405", &png).expect("saved");
-        assert_eq!(second, dir.join("doc-p1-20260102-030405-2.png"));
-        let third = save_png(&dir, "doc-p1-20260102-030405", &png).expect("saved");
-        assert_eq!(third, dir.join("doc-p1-20260102-030405-3.png"));
+        // The next ones get the next numbers, whatever their page and line; nothing is
+        // overwritten.
+        let second = save_capture(&dir, "doc", 4, 9, CaptureFormat::Png, &png).expect("saved");
+        assert_eq!(second, dir.join("doc_p5_L9_002.png"));
+        let third = save_capture(&dir, "doc", 0, 1, CaptureFormat::Jpeg, b"j").expect("saved");
+        assert_eq!(third, dir.join("doc_p1_L1_003.jpg"));
         assert_eq!(std::fs::read(&path).expect("file"), bytes);
+        // Another document counts from 1 in the same folder.
+        let other = save_capture(&dir, "other", 0, 0, CaptureFormat::Png, &png).expect("saved");
+        assert_eq!(other, dir.join("other_p1_L0_001.png"));
+    }
+
+    #[test]
+    fn the_numbers_go_on_after_a_restart_and_skip_names_taken_by_others() {
+        let tmp = TempDir::new("resume");
+        let dir = tmp.path();
+        // What an earlier run left, and an old name that does not count.
+        std::fs::write(dir.join("doc_p1_L1_041.png"), b"x").expect("file");
+        std::fs::write(dir.join("doc-p1-20260102-030405.png"), b"x").expect("file");
+        let path = save_capture(dir, "doc", 0, 1, CaptureFormat::Png, b"new").expect("saved");
+        assert_eq!(path, dir.join("doc_p1_L1_042.png"));
+        // A name taken under another page and line does not change the count.
+        std::fs::write(dir.join("doc_p9_L9_043.jpg"), b"x").expect("file");
+        let path = save_capture(dir, "doc", 0, 1, CaptureFormat::Png, b"new").expect("saved");
+        assert_eq!(path, dir.join("doc_p1_L1_044.png"));
+        assert_eq!(
+            std::fs::read(dir.join("doc_p9_L9_043.jpg")).expect("file"),
+            b"x"
+        );
     }
 
     #[test]
@@ -1842,7 +2702,91 @@ mod tests {
         let tmp = TempDir::new("save-error");
         let blocker = tmp.path().join("file");
         std::fs::write(&blocker, b"x").expect("file");
-        assert!(save_png(&blocker.join("sub"), "a", &[1]).is_err());
+        let dir = blocker.join("sub");
+        assert!(save_capture(&dir, "a", 0, 0, CaptureFormat::Png, &[1]).is_err());
+    }
+
+    #[test]
+    fn a_jpeg_is_a_jpeg_of_the_same_size() {
+        let image = gradient(37, 21);
+        let jpeg = encode_jpeg(&image, 90).expect("jpeg");
+        assert_eq!(&jpeg[..3], &[0xFF, 0xD8, 0xFF], "start of image");
+        assert_eq!(&jpeg[jpeg.len() - 2..], &[0xFF, 0xD9], "end of image");
+        assert_eq!(jpeg_size(&jpeg), (37, 21));
+        // The quality changes the file; anything outside 1..=100 is limited to it.
+        let low = encode_jpeg(&image, 10).expect("jpeg");
+        assert!(low.len() < jpeg.len(), "{} {}", low.len(), jpeg.len());
+        assert_eq!(
+            encode_jpeg(&image, 0).expect("jpeg"),
+            encode_jpeg(&image, 1).expect("jpeg")
+        );
+        // A capture held as PNG turns into the same JPEG.
+        let png = encode_png(&image).expect("png");
+        assert_eq!(png_as(&png, CaptureFormat::Jpeg, 90).expect("jpeg"), jpeg);
+        assert_eq!(png_as(&png, CaptureFormat::Png, 90).expect("png"), png);
+        assert_eq!(encode_as(&image, CaptureFormat::Png, 90).expect("png"), png);
+        // Sizes JPEG cannot hold are an error, not a panic.
+        let wide = RenderedImage {
+            width: 70_000,
+            height: 1,
+            rgb: vec![0; 210_000],
+        };
+        assert!(encode_jpeg(&wide, 90).is_err());
+        assert!(png_as(b"not a png", CaptureFormat::Jpeg, 90).is_err());
+    }
+
+    #[test]
+    fn the_save_line_keeps_the_order_the_saves_were_asked_in() {
+        let tmp = TempDir::new("line");
+        let dir = tmp.path().to_path_buf();
+        let line = SaveLine::default();
+        let (done_tx, done_rx) = mpsc::channel();
+        let (gate_tx, gate_rx) = mpsc::channel::<()>();
+        // The first save is held back until all the others are in the line.
+        let mut gate = Some(gate_rx);
+        for n in 1..=5u32 {
+            let (dir, done, wait) = (dir.clone(), done_tx.clone(), gate.take());
+            let job: LineJob = Box::new(move || {
+                if let Some(wait) = wait {
+                    wait.recv().expect("gate");
+                }
+                let path = save_capture(&dir, "doc", n, n, CaptureFormat::Png, b"x");
+                done.send((n, path.expect("saved"))).expect("report");
+            });
+            line.submit(job).expect("submitted");
+        }
+        // A clone of the line is the same line.
+        let clone = line.clone();
+        let (dir6, done6) = (dir.clone(), done_tx.clone());
+        clone
+            .submit(Box::new(move || {
+                let path = save_capture(&dir6, "doc", 6, 6, CaptureFormat::Jpeg, b"x");
+                done6.send((6, path.expect("saved"))).expect("report");
+            }))
+            .expect("submitted");
+        assert!(
+            done_rx.recv_timeout(Duration::from_millis(200)).is_err(),
+            "nothing passes the first save"
+        );
+        gate_tx.send(()).expect("open the gate");
+        let order: Vec<(u32, PathBuf)> = (0..6)
+            .map(|_| done_rx.recv_timeout(TIMEOUT).expect("a save"))
+            .collect();
+        for (i, (n, path)) in order.iter().enumerate() {
+            assert_eq!(*n, i as u32 + 1);
+            let ext = if *n == 6 { "jpg" } else { "png" };
+            let name = format!("doc_p{}_L{n}_{n:03}.{ext}", n + 1);
+            assert_eq!(path, &dir.join(name));
+        }
+        // A job that panics does not stop the line.
+        line.submit(Box::new(|| panic!("a broken save")))
+            .expect("submitted");
+        let done = done_tx.clone();
+        line.submit(Box::new(move || {
+            done.send((7, PathBuf::new())).expect("report")
+        }))
+        .expect("submitted");
+        assert_eq!(done_rx.recv_timeout(TIMEOUT).expect("after the panic").0, 7);
     }
 
     // ---- clipboard ----
@@ -2052,22 +2996,28 @@ mod tests {
         assert!(run_wl_copy(&missing, b"x", Duration::from_secs(1)).is_err());
     }
 
-    #[test]
-    fn the_local_time_is_a_valid_date() {
-        let now = Stamp::now();
-        assert!(now.year >= 2024);
-        assert!((1..=12).contains(&now.month) && (1..=31).contains(&now.day));
-        assert!(now.hour < 24 && now.minute < 60 && now.second < 61);
-    }
-
     // ---- commands ----
 
     #[test]
     fn the_capture_commands_are_in_the_edit_menu_with_a_free_shortcut() {
         use crate::commands::{self, MenuGroup};
         let edit: Vec<&str> = commands::in_menu(MenuGroup::Edit).map(|c| c.id).collect();
-        assert!(edit.contains(&"edit.capture_region"));
-        assert!(edit.contains(&"edit.capture_page"));
+        // In the order of the menu (SHOT-7, SHOT-10); the format submenu follows the series.
+        let at = |id: &str| edit.iter().position(|c| *c == id).expect(id);
+        let order = [
+            "edit.capture_region",
+            "edit.capture_page",
+            "edit.capture_series",
+            "edit.capture_folder_pick",
+            "edit.capture_folder_open",
+        ];
+        for pair in order.windows(2) {
+            assert_eq!(at(pair[0]) + 1, at(pair[1]), "{pair:?}");
+        }
+        // Only the area capture has a shortcut.
+        for id in &order[1..] {
+            assert_eq!(commands::command(id).expect(id).shortcut, None, "{id}");
+        }
         let region = commands::command("edit.capture_region").expect("command");
         assert_eq!(
             region.shortcut,
@@ -2088,7 +3038,7 @@ mod tests {
                 .iter()
                 .filter(|c| c.id.starts_with("edit.capture"))
                 .count(),
-            2
+            5
         );
     }
 
@@ -2096,12 +3046,66 @@ mod tests {
     fn the_capture_commands_are_off_unless_a_pdf_tab_has_the_focus() {
         use crate::commands;
         // A fresh state shows the start page.
-        let state = AppState::new();
-        for id in ["edit.capture_region", "edit.capture_page"] {
+        let mut state = AppState::new();
+        for id in [
+            "edit.capture_region",
+            "edit.capture_page",
+            "edit.capture_series",
+        ] {
             let command = commands::command(id).expect("command");
             assert!(!(command.enabled)(&state), "{id}");
             assert!(command.run(&state).is_none(), "{id}");
         }
+        // The folder commands need a place to save, not a document.
+        let pick = commands::command("edit.capture_folder_pick").expect("command");
+        let open = commands::command("edit.capture_folder_open").expect("command");
+        assert!(!(pick.enabled)(&state) && !(open.enabled)(&state));
+        let tmp = TempDir::new("commands");
+        state.paths = Some(refdesk_core::Paths::under(tmp.path()));
+        assert!((pick.enabled)(&state) && (open.enabled)(&state));
+        assert_eq!(pick.run(&state), Some(Action::PickCaptureFolder));
+        assert_eq!(open.run(&state), Some(Action::OpenCaptureFolder));
+    }
+
+    #[test]
+    fn the_series_needs_a_ready_document_and_a_place_to_save() {
+        use crate::commands;
+        let pdf = document("wp106-cmd");
+        let mut shell = Shell::new(FakeClipboard::egui_only());
+        let tab = shell.open(&pdf);
+        let series = commands::command("edit.capture_series").expect("command");
+        let region = commands::command("edit.capture_region").expect("command");
+        assert!((region.enabled)(&shell.state));
+        // No place to save: the series is off, and its action does nothing.
+        assert!(!(series.enabled)(&shell.state));
+        dispatch(
+            &mut shell.state,
+            Action::StartCaptureSeries(tab),
+            &shell.ctx,
+        );
+        assert!(!shell.tab(tab).ui.capture.is_active());
+        let tmp = TempDir::new("cmd-series");
+        shell.state.paths = Some(refdesk_core::Paths::under(tmp.path()));
+        assert!((series.enabled)(&shell.state));
+        assert_eq!(
+            series.run(&shell.state),
+            Some(Action::StartCaptureSeries(tab))
+        );
+        assert!(!series_on(&shell.state));
+        dispatch(
+            &mut shell.state,
+            Action::StartCaptureSeries(tab),
+            &shell.ctx,
+        );
+        assert!(series_on(&shell.state));
+        // The same command again ends it.
+        dispatch(
+            &mut shell.state,
+            Action::StartCaptureSeries(tab),
+            &shell.ctx,
+        );
+        assert!(!series_on(&shell.state));
+        assert!(!shell.tab(tab).ui.capture.is_active());
     }
 
     // ---- end to end: frames without a window, a fake clipboard, a temporary folder ----
@@ -2271,6 +3275,22 @@ mod tests {
                 s.tab(tab).ui.capture.notice().is_some()
             });
             self.tab(tab).ui.capture.notice().cloned().expect("notice")
+        }
+
+        /// Waits until the notice's capture is saved and returns where.
+        fn wait_saved(&mut self, tab: TabId) -> PathBuf {
+            self.frames_until("the save", |s| {
+                matches!(
+                    s.tab(tab).ui.capture.notice(),
+                    Some(Notice::Captured(Shot { saved: Some(_), .. }))
+                )
+            });
+            match self.tab(tab).ui.capture.notice() {
+                Some(Notice::Captured(shot)) => {
+                    shot.saved.clone().expect("saved").expect("save worked")
+                }
+                other => panic!("expected a capture, got {other:?}"),
+            }
         }
 
         fn shot(&mut self, tab: TabId) -> Shot {
@@ -2481,7 +3501,8 @@ mod tests {
         let image = shell.copied_image();
         assert_eq!((image.width, image.height), expected);
         assert!(!all_white(&image));
-        assert!(shot.stem.contains("-p1-"), "{}", shot.stem);
+        // Named after page 1 and its first line.
+        assert_eq!((shot.page, shot.line), (0, 1));
     }
 
     #[test]
@@ -2635,6 +3656,7 @@ mod tests {
                 page: 99,
                 rect: TEXT,
                 scale_milli: 1000,
+                series: false,
             },
             &shell.ctx,
         );
@@ -2691,10 +3713,7 @@ mod tests {
             .expect("name")
             .to_string_lossy()
             .into_owned();
-        assert!(
-            name.contains("wp54-save-p1-") && name.ends_with(".png"),
-            "{name}"
-        );
+        assert_eq!(name, format!("{}_p1_L1_001.png", document_name(pdf.path())));
         // The notice shows where the file went.
         assert!(notice_text(&Notice::Captured(shot)).contains(&path.display().to_string()));
         let (w, h, rgb) = decode_png(&std::fs::read(&path).expect("file"));
@@ -2717,12 +3736,18 @@ mod tests {
         let tab = shell.open(&pdf);
         shell.capture_rect(tab, 0, TEXT);
         let shot = shell.shot(tab);
-        let path = shot.saved.clone().expect("saved").expect("save worked");
+        // Saved on the save line: the notice says so until it is done.
+        assert!(shot.saving || shot.saved.is_some());
+        let path = shell.wait_saved(tab);
         assert!(path.starts_with(tmp.path().join("captures")));
         let (w, h, rgb) = decode_png(&std::fs::read(&path).expect("file"));
         let image = shell.copied_image();
         assert_eq!((w, h, rgb), (image.width, image.height, image.rgb));
-        // A second capture does not overwrite the first, even in the same second.
+        assert_eq!(
+            path.file_name().expect("name").to_string_lossy(),
+            format!("{}_p1_L1_001.png", document_name(pdf.path()))
+        );
+        // A second capture does not overwrite the first: it takes the next number.
         shell.time += 10.0;
         shell.capture_rect(tab, 0, TEXT);
         shell.frames_until("the second notice", |s| {
@@ -2731,11 +3756,13 @@ mod tests {
                 Some(Notice::Captured(Shot { saved: Some(Ok(p)), .. })) if *p != path
             )
         });
+        let name = document_name(pdf.path());
         assert_eq!(
-            std::fs::read_dir(tmp.path().join("captures"))
-                .expect("dir")
-                .count(),
-            2
+            names_in(&tmp.path().join("captures")),
+            vec![
+                format!("{name}_p1_L1_001.png"),
+                format!("{name}_p1_L1_002.png")
+            ]
         );
     }
 
@@ -2750,8 +3777,7 @@ mod tests {
         shell.state.config.capture.always_save = true;
         let tab = shell.open(&pdf);
         shell.capture_rect(tab, 0, TEXT);
-        let shot = shell.shot(tab);
-        let path = shot.saved.expect("saved").expect("save worked");
+        let path = shell.wait_saved(tab);
         assert_eq!(path.parent(), Some(custom.as_path()));
         assert!(!tmp.path().join("captures").exists());
     }
@@ -2792,5 +3818,347 @@ mod tests {
         let copy = shell.state.focus.expect("focus");
         assert_ne!(copy, tab);
         assert!(!shell.tab(copy).ui.capture.is_active());
+    }
+
+    // ---- WP-106: the capture series, the format and the folder ----
+
+    /// The rectangle around the line "Go to the next page" (line 2 of page 1).
+    const LINK_LINE: Rect = Rect {
+        x0: 60.0,
+        y0: 296.0,
+        x1: 300.0,
+        y1: 322.0,
+    };
+
+    impl Shell {
+        /// A shell whose captures go to `tmp` (`captures` under it).
+        fn saving_to(tmp: &TempDir) -> Shell {
+            let mut shell = Shell::new(FakeClipboard::egui_only());
+            shell.state.paths = Some(refdesk_core::Paths::under(tmp.path()));
+            shell
+        }
+
+        fn start_series(&mut self, tab: TabId) {
+            dispatch(&mut self.state, Action::StartCaptureSeries(tab), &self.ctx);
+            self.frame(Vec::new());
+            assert!(self.tab(tab).ui.capture.is_series());
+        }
+
+        /// Drags the page-space rectangle `r` of page `page` in the mode that is on.
+        fn drag_rect(&mut self, tab: TabId, page: u32, r: Rect) {
+            let from = self.screen_of(tab, page, r.x0, r.y0);
+            let to = self.screen_of(tab, page, r.x1, r.y1);
+            self.drag(from, to);
+        }
+
+        fn scroll_to_page(&mut self, tab: TabId, page: u32) {
+            let top = self
+                .tab(tab)
+                .ui
+                .layout()
+                .expect("layout")
+                .page_rect(page)
+                .y0;
+            if let Some(Tab::Pdf(pdf)) = self.state.tabs.get_mut(tab) {
+                pdf.ui.scroll_to(Point::new(0.0, top - 10.0));
+            }
+            self.frame(Vec::new());
+        }
+
+        fn scroll_y(&self, tab: TabId) -> f32 {
+            self.tab(tab).ui.scroll().y
+        }
+    }
+
+    #[test]
+    fn a_capture_series_saves_every_drag_in_the_order_dragged_on_two_pages() {
+        let tmp = TempDir::new("e2e-series");
+        let pdf = document("wp106-series");
+        let name = document_name(pdf.path());
+        let mut shell = Shell::saving_to(&tmp);
+        let tab = shell.open(&pdf);
+        shell.start_series(tab);
+        // Three drags back to back, without waiting for any capture: two on page 1 (its first
+        // and its second line), one on page 2.
+        shell.drag_rect(tab, 0, TEXT);
+        assert_eq!(shell.tab(tab).ui.capture.mode(), Mode::Armed);
+        shell.drag_rect(tab, 0, LINK_LINE);
+        assert_eq!(shell.tab(tab).ui.capture.mode(), Mode::Armed);
+        // The wheel and the keyboard still scroll while the series is on.
+        let before = shell.scroll_y(tab);
+        let middle = shell.screen_of(tab, 0, 300.0, 400.0);
+        shell.frame(vec![
+            egui::Event::PointerMoved(middle),
+            egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: egui::vec2(0.0, -120.0),
+                phase: egui::TouchPhase::Move,
+                source: egui::MouseWheelSource::Unknown,
+                modifiers: Modifiers::NONE,
+            },
+        ]);
+        for _ in 0..30 {
+            shell.frame(Vec::new());
+        }
+        let wheeled = shell.scroll_y(tab);
+        assert!(wheeled > before, "the wheel scrolls: {before} -> {wheeled}");
+        shell.frame(vec![key(Key::PageDown, Modifiers::NONE)]);
+        for _ in 0..30 {
+            shell.frame(Vec::new());
+        }
+        assert!(shell.scroll_y(tab) > wheeled, "Page Down scrolls");
+        assert!(shell.tab(tab).ui.capture.is_series());
+        shell.scroll_to_page(tab, 1);
+        shell.drag_rect(tab, 1, TEXT);
+        let captures = tmp.path().join("captures");
+        shell.frames_until("three saved captures", |s| {
+            s.tab(tab).ui.capture.pending() == 0 && s.tab(tab).ui.capture.series_saved() == 3
+        });
+        assert_eq!(
+            names_in(&captures),
+            vec![
+                format!("{name}_p1_L1_001.png"),
+                format!("{name}_p1_L2_002.png"),
+                format!("{name}_p2_L1_003.png"),
+            ]
+        );
+        // Each is the picture of its rectangle; nothing went to the clipboard.
+        let (w, h, rgb) = decode_png(
+            &std::fs::read(captures.join(format!("{name}_p1_L2_002.png"))).expect("file"),
+        );
+        assert_eq!((w, h), shell.expected_size(tab, LINK_LINE));
+        assert!(rgb.iter().any(|&b| b != 255));
+        assert!(shell.clipboard.calls().is_empty());
+        // The notice names the last file; the band counts three.
+        match shell.tab(tab).ui.capture.notice() {
+            Some(Notice::SeriesSaved(path)) => {
+                assert_eq!(path, &captures.join(format!("{name}_p2_L1_003.png")));
+            }
+            other => panic!("expected the series notice, got {other:?}"),
+        }
+        // Esc ends the series; the next drag selects text again instead of capturing.
+        shell.frame(vec![key(Key::Escape, Modifiers::NONE)]);
+        assert!(!shell.tab(tab).ui.capture.is_active());
+        assert!(!series_on(&shell.state));
+    }
+
+    #[test]
+    fn a_series_ends_with_a_right_click_the_command_or_the_focus_but_not_a_tiny_drag() {
+        let tmp = TempDir::new("e2e-series-end");
+        let pdf = document("wp106-end");
+        let mut shell = Shell::saving_to(&tmp);
+        let tab = shell.open(&pdf);
+        let from = shell.screen_of(tab, 0, 100.0, 300.0);
+        // A rectangle of 3 logical pixels is no capture, and the series goes on.
+        shell.start_series(tab);
+        shell.drag(from, from + egui::vec2(3.0, 60.0));
+        assert!(shell.tab(tab).ui.capture.is_series());
+        assert_eq!(shell.tab(tab).ui.capture.mode(), Mode::Armed);
+        // A right click ends it.
+        shell.frame(vec![
+            egui::Event::PointerMoved(from),
+            button(from, true, PointerButton::Secondary),
+        ]);
+        shell.frame(vec![button(from, false, PointerButton::Secondary)]);
+        assert!(!shell.tab(tab).ui.capture.is_active());
+        // The command again ends it.
+        shell.start_series(tab);
+        dispatch(
+            &mut shell.state,
+            Action::StartCaptureSeries(tab),
+            &shell.ctx,
+        );
+        shell.frame(Vec::new());
+        assert!(!shell.tab(tab).ui.capture.is_active());
+        // The view losing the focus ends it.
+        shell.start_series(tab);
+        shell.state.focus = None;
+        shell.frame(Vec::new());
+        assert!(!shell.tab(tab).ui.capture.is_active());
+        shell.state.focus = Some(tab);
+        shell.frame(Vec::new());
+        assert!(!shell.tab(tab).ui.capture.is_active());
+        // Nothing was saved by any of it.
+        assert!(!tmp.path().join("captures").exists());
+        assert_eq!(shell.tab(tab).ui.capture.pending(), 0);
+    }
+
+    #[test]
+    fn a_series_that_cannot_save_says_why_and_stays_on() {
+        let tmp = TempDir::new("e2e-series-fail");
+        let pdf = document("wp106-fail");
+        let mut shell = Shell::saving_to(&tmp);
+        // The capture folder is a file.
+        let blocker = tmp.path().join("blocker");
+        std::fs::write(&blocker, b"x").expect("file");
+        shell.state.prefs.capture_dir = Some(blocker.join("sub"));
+        let tab = shell.open(&pdf);
+        shell.start_series(tab);
+        shell.drag_rect(tab, 0, TEXT);
+        shell.frames_until("the failure", |s| {
+            matches!(
+                s.tab(tab).ui.capture.notice(),
+                Some(Notice::SeriesFailed(_))
+            )
+        });
+        let capture = &shell.tab(tab).ui.capture;
+        assert!(capture.is_series());
+        assert_eq!((capture.series_saved(), capture.pending()), (0, 0));
+    }
+
+    #[test]
+    fn the_picked_format_and_folder_win_over_the_config_for_the_save_button() {
+        let tmp = TempDir::new("e2e-jpeg");
+        let pdf = document("wp106-jpeg");
+        let mut shell = Shell::saving_to(&tmp);
+        let picked = tmp.path().join("picked");
+        shell.state.config.capture.dir = Some(tmp.path().join("configured"));
+        shell.state.config.capture.jpeg_quality = 80;
+        shell.state.prefs.capture_dir = Some(picked.clone());
+        let tab = shell.open(&pdf);
+        dispatch(
+            &mut shell.state,
+            Action::SetCaptureFormat(CaptureFormat::Jpeg),
+            &shell.ctx,
+        );
+        shell.capture_rect(tab, 0, TEXT);
+        let shot = shell.shot(tab);
+        dispatch(&mut shell.state, Action::SaveCapture(tab), &shell.ctx);
+        shell.frames_until("the save", |s| {
+            matches!(
+                s.tab(tab).ui.capture.notice(),
+                Some(Notice::Captured(Shot { saved: Some(_), .. }))
+            )
+        });
+        let Some(Notice::Captured(saved)) = shell.tab(tab).ui.capture.notice().cloned() else {
+            panic!("no notice");
+        };
+        let path = saved.saved.expect("saved").expect("save worked");
+        let name = document_name(pdf.path());
+        assert_eq!(path, picked.join(format!("{name}_p1_L1_001.jpg")));
+        let bytes = std::fs::read(&path).expect("file");
+        assert_eq!(&bytes[..2], &[0xFF, 0xD8]);
+        assert_eq!(jpeg_size(&bytes), (shot.width, shot.height));
+        assert!(!tmp.path().join("configured").exists());
+        // The clipboard still got the picture itself.
+        let image = shell.copied_image();
+        assert_eq!((image.width, image.height), (shot.width, shot.height));
+    }
+
+    #[test]
+    fn choosing_the_format_is_remembered_and_told() {
+        let tmp = TempDir::new("e2e-format");
+        let mut shell = Shell::saving_to(&tmp);
+        dispatch(
+            &mut shell.state,
+            Action::SetCaptureFormat(CaptureFormat::Jpeg),
+            &shell.ctx,
+        );
+        assert_eq!(shell.state.prefs.capture_format, Some(CaptureFormat::Jpeg));
+        let prefs = refdesk_core::Prefs::load(&refdesk_core::Paths::under(tmp.path()).prefs_file());
+        assert_eq!(prefs.capture_format, Some(CaptureFormat::Jpeg));
+        let notice = shell.state.status_notice.as_ref().expect("notice");
+        assert_eq!(
+            notice.text,
+            tr("status.capture_format").replace("{}", "JPEG")
+        );
+    }
+
+    /// The folder chooser and file manager of the tests: answers what it was told and remembers
+    /// what it was asked.
+    #[derive(Default)]
+    struct FakeDesktop {
+        answer: Mutex<Option<PathBuf>>,
+        asked_from: Mutex<Vec<PathBuf>>,
+        opened: Mutex<Vec<PathBuf>>,
+        open_error: Option<String>,
+    }
+
+    impl CaptureDesktop for FakeDesktop {
+        fn pick_folder(&self, title: &str, start: &Path) -> Option<PathBuf> {
+            assert_eq!(title, tr("dialog.capture_folder_title"));
+            self.asked_from
+                .lock()
+                .expect("lock")
+                .push(start.to_path_buf());
+            self.answer.lock().expect("lock").clone()
+        }
+
+        fn open_folder(&self, dir: &Path) -> Result<(), String> {
+            self.opened.lock().expect("lock").push(dir.to_path_buf());
+            match &self.open_error {
+                Some(e) => Err(e.clone()),
+                None => Ok(()),
+            }
+        }
+    }
+
+    #[test]
+    fn the_picked_folder_is_remembered_and_the_next_chooser_starts_there() {
+        let tmp = TempDir::new("e2e-pick");
+        let mut shell = Shell::saving_to(&tmp);
+        let chosen = tmp.path().join("chosen 폴더");
+        let desktop = Arc::new(FakeDesktop::default());
+        *desktop.answer.lock().expect("lock") = Some(chosen.clone());
+        shell.state.capture = CaptureApp::with_desktop(desktop.clone());
+        dispatch(&mut shell.state, Action::PickCaptureFolder, &shell.ctx);
+        shell.frames_until("the picked folder", |s| s.state.prefs.capture_dir.is_some());
+        assert_eq!(shell.state.prefs.capture_dir.as_ref(), Some(&chosen));
+        let paths = refdesk_core::Paths::under(tmp.path());
+        assert_eq!(
+            refdesk_core::Prefs::load(&paths.prefs_file()).capture_dir,
+            Some(chosen.clone())
+        );
+        let notice = shell.state.status_notice.as_ref().expect("notice");
+        assert_eq!(
+            notice.text,
+            tr("status.capture_folder").replace("{}", &chosen.display().to_string())
+        );
+        // The first chooser started in the default folder, the next one in the chosen folder.
+        // Cancelling it changes nothing.
+        *desktop.answer.lock().expect("lock") = None;
+        dispatch(&mut shell.state, Action::PickCaptureFolder, &shell.ctx);
+        shell.frames_until("the second chooser", |_| {
+            desktop.asked_from.lock().expect("lock").len() == 2
+        });
+        shell.frame(Vec::new());
+        assert_eq!(
+            *desktop.asked_from.lock().expect("lock"),
+            vec![paths.capture_dir.clone(), chosen.clone()]
+        );
+        assert_eq!(shell.state.prefs.capture_dir.as_ref(), Some(&chosen));
+        // Nothing is made or opened by choosing.
+        assert!(!chosen.exists());
+        assert!(desktop.opened.lock().expect("lock").is_empty());
+    }
+
+    #[test]
+    fn opening_the_folder_makes_it_first_and_a_failure_is_told() {
+        let tmp = TempDir::new("e2e-open");
+        let mut shell = Shell::saving_to(&tmp);
+        let desktop = Arc::new(FakeDesktop::default());
+        shell.state.capture = CaptureApp::with_desktop(desktop.clone());
+        let folder = tmp.path().join("captures");
+        assert!(!folder.exists());
+        dispatch(&mut shell.state, Action::OpenCaptureFolder, &shell.ctx);
+        shell.frames_until("the folder opened", |_| {
+            !desktop.opened.lock().expect("lock").is_empty()
+        });
+        assert_eq!(*desktop.opened.lock().expect("lock"), vec![folder.clone()]);
+        assert!(folder.is_dir());
+        assert!(shell.state.status_notice.is_none());
+        // A file manager that fails: the status bar says why.
+        let failing = Arc::new(FakeDesktop {
+            open_error: Some("no file manager".to_string()),
+            ..FakeDesktop::default()
+        });
+        shell.state.capture = CaptureApp::with_desktop(failing);
+        dispatch(&mut shell.state, Action::OpenCaptureFolder, &shell.ctx);
+        shell.frames_until("the failure", |s| s.state.status_notice.is_some());
+        let notice = shell.state.status_notice.as_ref().expect("notice");
+        assert_eq!(
+            notice.text,
+            tr("status.capture_folder_failed").replace("{}", "no file manager")
+        );
     }
 }

@@ -211,9 +211,22 @@ pub enum Action {
         rect: Rect,
         /// The render scale times 1000.
         scale_milli: u32,
+        /// Part of a capture series: saved straight away, not copied (SHOT-7).
+        series: bool,
     },
-    /// Save the last capture of a PDF tab as a PNG file (SHOT-3).
+    /// Save the last capture of a PDF tab as a file in the capture folder (SHOT-3).
     SaveCapture(TabId),
+    /// Turn the capture series of a PDF tab on, or off when it is on: every drag is saved until
+    /// it ends (SHOT-7).
+    StartCaptureSeries(TabId),
+    /// Save captures in this format from now on (SHOT-8). Remembered in `prefs.json`.
+    SetCaptureFormat(refdesk_core::CaptureFormat),
+    /// Show the folder chooser for the capture folder (SHOT-10).
+    PickCaptureFolder,
+    /// Save captures in this folder from now on (SHOT-10). Remembered in `prefs.json`.
+    SetCaptureDir(PathBuf),
+    /// Show the capture folder in the file manager, made first when missing (SHOT-10).
+    OpenCaptureFolder,
     /// Move a PDF tab to the next match of its search (FIND-1).
     FindNext(TabId),
     /// Move a PDF tab to the previous match of its search (FIND-1).
@@ -684,8 +697,14 @@ pub fn dispatch(state: &mut AppState, action: Action, ctx: &egui::Context) {
             page,
             rect,
             scale_milli,
-        } => capture::capture_region(state, tab, page, rect, scale_milli, ctx),
+            series,
+        } => capture::capture_region(state, tab, page, rect, scale_milli, series, ctx),
         Action::SaveCapture(tab) => capture::save(state, tab, ctx),
+        Action::StartCaptureSeries(tab) => capture::start_series(state, tab),
+        Action::SetCaptureFormat(format) => capture::set_format(state, format, ctx),
+        Action::PickCaptureFolder => capture::pick_folder(state, ctx),
+        Action::SetCaptureDir(dir) => capture::set_dir(state, dir, ctx),
+        Action::OpenCaptureFolder => capture::open_folder(state, ctx),
         Action::FindNext(tab) => search::step(state, tab, true, ctx),
         Action::FindPrev(tab) => search::step(state, tab, false, ctx),
         Action::ShowGlobalSearch => global_search::show(state, ctx),
@@ -879,6 +898,7 @@ fn quit(ctx: &egui::Context) {
 /// Dispatches everything in `state.actions`, in order.
 pub fn dispatch_queued(state: &mut AppState, ctx: &egui::Context) {
     copy_text::finish_pending(state, ctx);
+    capture::take_actions(state);
     let queue = std::mem::take(&mut state.actions);
     for action in queue {
         dispatch(state, action, ctx);

@@ -49,7 +49,7 @@ fontconfig at run time.
 
 ## Rust crates
 
-305 crates, from `cargo tree -p refdesk -e normal,no-proc-macro`. License texts and
+306 crates, from `cargo tree -p refdesk -e normal,no-proc-macro`. License texts and
 copyright notices are in each crate's source package.
 
 | Crate | Version | License | Repository |
@@ -177,6 +177,7 @@ copyright notices are in each crate's source package.
 | itoa | 1.0.19 | MIT OR Apache-2.0 | https://github.com/dtolnay/itoa |
 | jiff | 0.2.46 | Unlicense OR MIT | https://github.com/BurntSushi/jiff |
 | jiff-core | 0.1.8 | Unlicense OR MIT | https://github.com/BurntSushi/jiff |
+| jpeg-encoder | 0.7.1 | (MIT OR Apache-2.0) AND IJG | https://github.com/vstroebel/jpeg-encoder |
 | khronos-egl | 6.0.0 | MIT/Apache-2.0 | https://github.com/timothee-haudebourg/khronos-egl |
 | kurbo | 0.13.1 | Apache-2.0 OR MIT | https://github.com/linebender/kurbo |
 | lazy_static | 1.5.1 | MIT OR Apache-2.0 | https://github.com/rust-lang-nursery/lazy-static.rs |

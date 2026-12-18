@@ -237,6 +237,17 @@ fn has_ready_pdf_focus(state: &AppState) -> bool {
         .is_some_and(|doc| doc.info().is_some())
 }
 
+/// There is a place to save captures (SHOT-10). Without one (tests) saving is off.
+fn has_capture_folder(state: &AppState) -> bool {
+    state.paths.is_some()
+}
+
+/// A capture series can start or stop in the focused view: a ready PDF view and a place to save
+/// its captures (SHOT-7).
+fn can_capture_series(state: &AppState) -> bool {
+    has_ready_pdf_focus(state) && has_capture_folder(state)
+}
+
 /// The focused PDF view has a table of contents with places in it (copying the text of a section,
 /// searching in a chapter).
 fn has_sections_focus(state: &AppState) -> bool {
@@ -655,6 +666,33 @@ pub static COMMANDS: &[Command] = &[
         aliases: &[],
         enabled: has_ready_pdf_focus,
         action: |s| s.focus.map(Action::CapturePage),
+    },
+    Command {
+        id: "edit.capture_series",
+        name_key: "cmd.edit.capture_series",
+        menu: MenuGroup::Edit,
+        shortcut: None,
+        aliases: &[],
+        enabled: can_capture_series,
+        action: |s| s.focus.map(Action::StartCaptureSeries),
+    },
+    Command {
+        id: "edit.capture_folder_pick",
+        name_key: "cmd.edit.capture_folder_pick",
+        menu: MenuGroup::Edit,
+        shortcut: None,
+        aliases: &[],
+        enabled: has_capture_folder,
+        action: |_| Some(Action::PickCaptureFolder),
+    },
+    Command {
+        id: "edit.capture_folder_open",
+        name_key: "cmd.edit.capture_folder_open",
+        menu: MenuGroup::Edit,
+        shortcut: None,
+        aliases: &[],
+        enabled: has_capture_folder,
+        action: |_| Some(Action::OpenCaptureFolder),
     },
     Command {
         id: "view.zoom_in",

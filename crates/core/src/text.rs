@@ -362,6 +362,44 @@ impl PageText {
         out
     }
 
+    /// The number (from 1) of the line a capture of `rect` (page space) is named after (SHOT-9),
+    /// 0 when there is none.
+    ///
+    /// The first line in reading order ([`PageText::lines`], the engine's order: in two columns
+    /// the left column before the right one) that the rectangle covers: they overlap
+    /// horizontally by more than nothing, and vertically by at least half the height of the line.
+    /// When no line is covered (only a figure was picked), the nearest line above: of the lines
+    /// whose bottom is at or above the top of `rect`, the lowest one, looked for first among the
+    /// lines that overlap `rect` horizontally and then among all lines. The first of equally low
+    /// lines wins. A whole page gives the first line of the page.
+    pub fn line_number_in(&self, rect: Rect) -> u32 {
+        let overlap = |a0: f32, a1: f32, b0: f32, b1: f32| a1.min(b1) - a0.max(b0);
+        let across = |b: &Rect| overlap(b.x0, b.x1, rect.x0, rect.x1) > 0.0;
+        let covered = self.lines.iter().position(|line| {
+            let b = &line.bounds;
+            across(b) && overlap(b.y0, b.y1, rect.y0, rect.y1) >= b.height() / 2.0
+        });
+        if let Some(i) = covered {
+            return i as u32 + 1;
+        }
+        let lowest_above = |only_across: bool| {
+            let mut best: Option<(usize, f32)> = None;
+            for (i, line) in self.lines.iter().enumerate() {
+                let b = &line.bounds;
+                if b.y1 > rect.y0 || (only_across && !across(b)) {
+                    continue;
+                }
+                if best.is_none_or(|(_, y)| b.y1 > y) {
+                    best = Some((i, b.y1));
+                }
+            }
+            best.map(|(i, _)| i)
+        };
+        lowest_above(true)
+            .or_else(|| lowest_above(false))
+            .map_or(0, |i| i as u32 + 1)
+    }
+
     /// Whether `before` ends in "letter-" and `next` starts with a lowercase letter.
     fn hyphen_break(before: &str, next: &str) -> bool {
         let mut rev = before.chars().rev();
@@ -1068,6 +1106,95 @@ mod tests {
             selection_text(&sel, get, JOIN_DEHYPHEN),
             "the specification"
         );
+    }
+
+    // ---- line numbers of captures (SHOT-9) ----
+
+    #[test]
+    fn a_capture_is_named_after_the_first_line_it_covers() {
+        // Lines at y 72..84, 88..100, 104..116, x 72..(72 + 10 per character).
+        let pt = page(&[&["first line", "second line", "third line"]]);
+        assert_eq!(pt.line_number_in(rect(60.0, 70.0, 300.0, 200.0)), 1);
+        assert_eq!(pt.line_number_in(rect(60.0, 86.0, 300.0, 200.0)), 2);
+        // Only the middle line, and only part of its width.
+        assert_eq!(pt.line_number_in(rect(100.0, 87.0, 110.0, 101.0)), 2);
+        assert_eq!(pt.line_number_in(rect(100.0, 103.0, 110.0, 117.0)), 3);
+    }
+
+    #[test]
+    fn half_the_height_of_a_line_is_enough() {
+        let pt = page(&[&["first line", "second line"]]);
+        // Line 1 is 72..84 (12 high): 6 points of it count, 5.5 do not.
+        assert_eq!(pt.line_number_in(rect(72.0, 78.0, 200.0, 200.0)), 1);
+        assert_eq!(pt.line_number_in(rect(72.0, 78.5, 200.0, 200.0)), 2);
+        // The same at the bottom edge of the rectangle, for line 2 (88..100).
+        assert_eq!(pt.line_number_in(rect(72.0, 86.0, 200.0, 94.0)), 2);
+        assert_eq!(pt.line_number_in(rect(72.0, 86.0, 200.0, 93.5)), 1);
+        // Touching a line on its side is no horizontal overlap.
+        let right_of = pt.lines[0].bounds.x1;
+        assert_eq!(
+            pt.line_number_in(rect(right_of, 0.0, right_of + 50.0, 30.0)),
+            0
+        );
+    }
+
+    #[test]
+    fn two_columns_count_in_reading_order() {
+        let mut pt = PageText::default();
+        // Left column: lines 1 to 3 at y 72, 88, 104. Right column: lines 4 and 5 at y 100, 116,
+        // higher on the page than line 3 but after it in reading order.
+        add_block(&mut pt, 72.0, 72.0, &["left one", "left two", "left three"]);
+        add_block(&mut pt, 300.0, 100.0, &["right one", "right two"]);
+        assert_eq!(pt.lines.len(), 5);
+        let across_both = rect(60.0, 98.0, 400.0, 114.0);
+        assert_eq!(pt.line_number_in(across_both), 3);
+        // The right column alone.
+        assert_eq!(pt.line_number_in(rect(290.0, 98.0, 400.0, 130.0)), 4);
+        assert_eq!(pt.line_number_in(rect(290.0, 115.0, 400.0, 130.0)), 5);
+    }
+
+    #[test]
+    fn a_figure_is_named_after_the_nearest_line_above_it() {
+        let mut pt = PageText::default();
+        // Left column down to y 132 (four lines), right column down to y 100 (two lines).
+        add_block(&mut pt, 72.0, 72.0, &["l1", "l2", "l3", "l4"]);
+        add_block(&mut pt, 300.0, 72.0, &["r1", "r2"]);
+        let left_last = 4;
+        let right_last = 6;
+        // Under the left column.
+        assert_eq!(pt.line_number_in(rect(72.0, 300.0, 90.0, 400.0)), left_last);
+        // Under the right column: its last line, though the left column goes lower.
+        assert_eq!(
+            pt.line_number_in(rect(300.0, 300.0, 320.0, 400.0)),
+            right_last
+        );
+        // In the gutter or beside everything: the lowest line of all.
+        assert_eq!(
+            pt.line_number_in(rect(200.0, 300.0, 250.0, 400.0)),
+            left_last
+        );
+        // A bottom on the top edge of the rectangle counts as above it.
+        let bottom = pt.lines[0].bounds.y1;
+        assert_eq!(pt.line_number_in(rect(72.0, bottom, 90.0, bottom + 2.0)), 1);
+        // Equally low lines: the first in reading order.
+        let mut twins = PageText::default();
+        add_block(&mut twins, 72.0, 72.0, &["a"]);
+        add_block(&mut twins, 300.0, 72.0, &["b"]);
+        assert_eq!(twins.line_number_in(rect(150.0, 200.0, 250.0, 300.0)), 1);
+        // Above all text, nothing is above it.
+        assert_eq!(pt.line_number_in(rect(72.0, 10.0, 400.0, 60.0)), 0);
+    }
+
+    #[test]
+    fn a_page_without_lines_gives_zero_and_a_whole_page_its_first_line() {
+        let whole = rect(0.0, 0.0, 612.0, 792.0);
+        assert_eq!(PageText::default().line_number_in(whole), 0);
+        let pt = page(&[&["header"], &["body one", "body two"]]);
+        assert_eq!(pt.line_number_in(whole), 1);
+        let mut columns = PageText::default();
+        add_block(&mut columns, 300.0, 50.0, &["right first in order"]);
+        add_block(&mut columns, 72.0, 40.0, &["left, higher"]);
+        assert_eq!(columns.line_number_in(whole), 1);
     }
 
     #[test]

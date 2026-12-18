@@ -1088,6 +1088,13 @@ pub fn dispatch(state: &mut AppState, action: Action, ctx: &egui::Context);
 - **명령**: 편집 메뉴의 캡처 무리 — `edit.capture_region`(그대로), `edit.capture_page`(그대로), `edit.capture_series`(단축키 없음),
   "캡처 형식" 하위 메뉴(PNG / JPEG 라디오 — `windows/mod.rs` 의 Markdown 한 줄 길이 메뉴와 같은 모양, `Action::SetCaptureFormat`), `edit.capture_folder_pick`,
   `edit.capture_folder_open`. 명령 표의 줄은 팔레트에도 나온다.
+- **구현에서 정한 것(WP-106)**: 저장 줄·폴더 대화상자·폴더 열기는 `AppState.capture: CaptureApp`(`overlays/capture.rs`)이 든다 —
+  `SaveLine`(첫 일에서 스레드를 띄우는 `Sender<Box<dyn FnOnce() + Send>>`, 일 하나가 panic 해도 줄은 산다), 대화상자와 파일 관리자를 감싼
+  `CaptureDesktop` trait(앱은 `SystemDesktop` = `rfd` + `platform::open_with_default`, 테스트는 가짜), 스레드가 남긴 `Action` 의 우편함.
+  우편함은 `dispatch_queued` 의 처음에 큐로 옮긴다(`app.rs` 는 바뀌지 않는다). 뷰가 놓을 때 내는 `Action::CaptureRegion` 에 `series: bool` 이 붙는다
+  (놓는 순간의 모드가 정한다). 알림의 "저장"과 `always_save` 는 캡처 스레드가 만든 PNG 를 줄에 넣고(JPEG 이면 줄에서 디코드해 다시 인코딩),
+  결과 `Event::Saved { shot, result }` 는 캡처 번호(`Shot::id`)가 같은 알림에만 붙는다. 줄 번호는 보통 캡처는 캡처 스레드에서, 연속 캡처는 줄에서 구한다.
+  JPEG 의 `jpeg-encoder` 는 0.7.1(라이선스 `(MIT OR Apache-2.0) AND IJG` — 고지의 IJG 문구는 MuPDF 의 libjpeg 때문에 이미 있다).
 
 ### 5.9 사이드바와 파일 탐색기
 

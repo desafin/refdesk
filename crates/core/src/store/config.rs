@@ -121,17 +121,49 @@ impl<'de> Deserialize<'de> for DefaultZoom {
     }
 }
 
+/// The file format of saved captures (SHOT-8). The clipboard always gets the image itself.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CaptureFormat {
+    /// PNG, `.png`: lossless.
+    #[default]
+    Png,
+    /// JPEG, `.jpg`, at `[capture] jpeg_quality`.
+    Jpeg,
+}
+
+impl CaptureFormat {
+    /// Both formats, in menu order.
+    pub const ALL: [CaptureFormat; 2] = [CaptureFormat::Png, CaptureFormat::Jpeg];
+
+    /// The file name extension, without the dot.
+    pub fn extension(self) -> &'static str {
+        match self {
+            CaptureFormat::Png => "png",
+            CaptureFormat::Jpeg => "jpg",
+        }
+    }
+}
+
+/// The JPEG quality of captures when `[capture] jpeg_quality` is not set or not usable.
+pub const DEFAULT_JPEG_QUALITY: u8 = 90;
+
 /// Settings of the screen capture feature (`[capture]`).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct CaptureConfig {
     /// Render scale relative to the screen scale (must be positive).
     pub scale: f32,
-    /// Save every capture as a PNG file, not only copy it.
+    /// Save every capture as a file, not only copy it.
     pub always_save: bool,
-    /// Folder for saved captures; `None` means [`Paths::capture_dir`].
+    /// Folder for saved captures; `None` means [`Paths::capture_dir`]. A folder picked in the
+    /// app (`prefs.json`) wins over this one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub dir: Option<PathBuf>,
+    /// The format of saved captures. A format picked in the app (`prefs.json`) wins.
+    pub format: CaptureFormat,
+    /// JPEG quality, 1 to 100.
+    pub jpeg_quality: u8,
 }
 
 impl Default for CaptureConfig {
@@ -140,6 +172,8 @@ impl Default for CaptureConfig {
             scale: 2.0,
             always_save: false,
             dir: None,
+            format: CaptureFormat::Png,
+            jpeg_quality: DEFAULT_JPEG_QUALITY,
         }
     }
 }
@@ -596,6 +630,8 @@ impl Config {
                     scale: take(t, "scale", c.scale, notes),
                     always_save: take(t, "always_save", c.always_save, notes),
                     dir: take(t, "dir", c.dir, notes),
+                    format: take(t, "format", c.format, notes),
+                    jpeg_quality: jpeg_quality_from(t, notes),
                 };
                 if !(config.capture.scale.is_finite() && config.capture.scale > 0.0) {
                     notes.push(format!(
@@ -627,6 +663,22 @@ impl Config {
             Some(_) => notes.push("keys: expected a table".to_string()),
         }
         config
+    }
+}
+
+/// `capture.jpeg_quality`: a whole number from 1 to 100, else [`DEFAULT_JPEG_QUALITY`].
+fn jpeg_quality_from(table: &toml::Table, notes: &mut Vec<String>) -> u8 {
+    match table.get("jpeg_quality") {
+        None => DEFAULT_JPEG_QUALITY,
+        Some(toml::Value::Integer(q)) if (1..=100).contains(q) => {
+            u8::try_from(*q).unwrap_or(DEFAULT_JPEG_QUALITY)
+        }
+        Some(value) => {
+            notes.push(format!(
+                "capture.jpeg_quality: {value} is not a whole number from 1 to 100"
+            ));
+            DEFAULT_JPEG_QUALITY
+        }
     }
 }
 
@@ -711,6 +763,8 @@ mod tests {
             scale: 3.0,
             always_save: true,
             dir: Some(PathBuf::from("/tmp/shots")),
+            format: CaptureFormat::Jpeg,
+            jpeg_quality: 75,
         };
         c.keys.insert("find".into(), "Ctrl+F".into());
         c.keys.insert("quick_open".into(), "Ctrl+P".into());
@@ -865,6 +919,46 @@ mod tests {
         assert_eq!(c.capture_dir(&paths), PathBuf::from("/r/captures"));
         c.capture.dir = Some(PathBuf::from("/custom"));
         assert_eq!(c.capture_dir(&paths), PathBuf::from("/custom"));
+    }
+
+    fn capture_notes(text: &str) -> (CaptureConfig, Vec<String>) {
+        let table: toml::Table = toml::from_str(text).unwrap();
+        let mut notes = Vec::new();
+        let config = Config::from_table(&table, &mut notes);
+        (config.capture, notes)
+    }
+
+    #[test]
+    fn the_capture_format_and_jpeg_quality_are_read() {
+        let (c, notes) = capture_notes("");
+        assert_eq!((c.format, c.jpeg_quality), (CaptureFormat::Png, 90));
+        assert!(notes.is_empty());
+        let (c, notes) = capture_notes("[capture]\nformat = \"jpeg\"\njpeg_quality = 70\n");
+        assert_eq!((c.format, c.jpeg_quality), (CaptureFormat::Jpeg, 70));
+        assert!(notes.is_empty(), "{notes:?}");
+        for edge in [1, 100] {
+            let (c, _) = capture_notes(&format!("[capture]\njpeg_quality = {edge}\n"));
+            assert_eq!(c.jpeg_quality, edge);
+        }
+        assert_eq!(CaptureFormat::Png.extension(), "png");
+        assert_eq!(CaptureFormat::Jpeg.extension(), "jpg");
+    }
+
+    #[test]
+    fn a_jpeg_quality_out_of_range_gives_ninety_and_one_note() {
+        for bad in ["0", "101", "-5", "90.5", "\"high\"", "1000000000000"] {
+            let text = format!("[capture]\nformat = \"jpeg\"\njpeg_quality = {bad}\nscale = 3\n");
+            let (c, notes) = capture_notes(&text);
+            assert_eq!(c.jpeg_quality, DEFAULT_JPEG_QUALITY, "{bad}");
+            assert_eq!(notes.len(), 1, "{bad}: {notes:?}");
+            assert!(notes[0].contains("jpeg_quality"), "{notes:?}");
+            // The rest of the table is kept.
+            assert_eq!((c.format, c.scale), (CaptureFormat::Jpeg, 3.0));
+        }
+        // An unknown format takes the default, with its own note.
+        let (c, notes) = capture_notes("[capture]\nformat = \"gif\"\n");
+        assert_eq!(c.format, CaptureFormat::Png);
+        assert_eq!(notes.len(), 1, "{notes:?}");
     }
 
     #[test]

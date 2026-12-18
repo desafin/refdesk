@@ -5,7 +5,7 @@
 ## 메뉴가 기억하는 것
 
 메뉴에서 고른 값 — **보기 ▸ 테마**, **쪽 색**, **스크롤 속도**, **Markdown 한 줄 길이**, **번역 모드**,
-**번역 모델** — 은 바로
+**번역 모델**, **편집 ▸ 캡처 형식**, **캡처 폴더 선택…** — 은 바로
 저장되고 설정 파일보다 우선한다. 설정 파일의 값으로 돌아가려면 **스크롤 속도** 의 **기본값으로** 나
 **번역 모델** 의 **설정 파일의 모델로** 를 누른다.
 
@@ -26,8 +26,10 @@ markdown_line_length = "normal" # Markdown 문서의 쪽 폭: "narrow", "normal"
 
 [capture]
 scale = 2.0                # 캡처를 화면 배율의 몇 배로 그릴지
-always_save = false        # 캡처할 때마다 PNG 파일로도 저장
+always_save = false        # 캡처할 때마다 파일로도 저장
 # dir = "/경로/폴더"        # 캡처를 저장할 곳(기본 ~/Pictures/refdesk)
+format = "png"             # "png" 또는 "jpeg"(.jpg 파일)
+jpeg_quality = 90          # 1 ~ 100
 
 [translate]
 # 번역 안내 참고
@@ -43,7 +45,7 @@ always_save = false        # 캡처할 때마다 PNG 파일로도 저장
 | 설정 | `~/.config/refdesk/config.toml` | `%APPDATA%\refdesk\config.toml` |
 | 창·탭·자리(`session.json`), 문서마다 읽던 자리(`documents.json`), 메뉴에서 고른 값(`prefs.json`), 검색 기록, 책갈피·마크·하이라이트(`annotations.json`), 번역 캐시(`translations.json`) | `~/.local/state/refdesk/` | `%LOCALAPPDATA%\refdesk\` |
 | 내장 번역 엔진의 모델 파일 | `~/.local/share/refdesk/models/` | `%LOCALAPPDATA%\refdesk\models\` |
-| 저장한 캡처 | `~/Pictures/refdesk/` | `사진\refdesk\` |
+| 저장한 캡처(**편집 ▸ 캡처 폴더 선택…** 으로 고른 폴더가 있으면 그곳) | `~/Pictures/refdesk/` | `사진\refdesk\` |
 | 새 프로젝트 | `~/Documents/refdesk/<이름>/`(데스크톱의 문서 폴더) | `문서\refdesk\<이름>\` |
 | 프로젝트 자체의 자료: 이름(`refdesk-project.toml`), 백그라운드 번역과 휴지통(`.refdesk/`) | 프로젝트 폴더 안 | 프로젝트 폴더 안 |
 
