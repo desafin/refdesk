@@ -11,12 +11,17 @@ on:
 permissions:
   contents: read
 
+# A newer push to a pull request cancels the run of the older one. Runs on main always finish: the
+# release workflow waits for the run of the tagged commit (scripts/wait-for-ci.sh).
 concurrency:
   group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   CARGO_TERM_COLOR: always
+  # No debug info: most of the Windows gate was compiling and linking, and the cached build folders
+  # are smaller. A failing test still names its file and line.
+  CARGO_PROFILE_DEV_DEBUG: "0"
 
 jobs:
   check:
@@ -29,8 +34,12 @@ jobs:
       - name: Install build dependencies and the Rust toolchain
         run: packaging/setup-build-env.sh
 
+      # Only main saves the cache; pull requests restore main's. A pull request's own cache would be
+      # seen by no other branch and push main's out of the repository's 10 GB.
       - name: Cache cargo registry and target
         uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: scripts/check.sh
         run: scripts/check.sh
@@ -48,8 +57,6 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 90
     env:
-      # MSBuild (mupdf-sys builds MuPDF with it) fails on long paths: keep the build folder short.
-      CARGO_TARGET_DIR: C:\t
       # mupdf-sys picks v142 for any Visual Studio but 2022; ask for 2022's toolset, as in the VM.
       MUPDF_MSVC_PLATFORM_TOOLSET: v143
     defaults:
@@ -62,6 +69,18 @@ jobs:
         run: git config --global core.autocrlf false
 
       - uses: actions/checkout@v7
+
+      # MSBuild (mupdf-sys builds MuPDF with it) fails on long paths: keep the build folder short, at
+      # the root of the checkout's drive (D:\t, the checkout being D:\a\refdesk\refdesk). The cache
+      # step is given the same folder relative to the checkout: rust-cache joins the target of
+      # `workspaces` onto the workspace even when it is absolute ('. -> C:\t' cached
+      # D:\a\refdesk\refdesk\C:\t, so the build folder was never kept).
+      - name: Short build folder
+        run: |
+          $dir = [IO.Path]::GetFullPath((Join-Path $env:GITHUB_WORKSPACE '..\..\..\t'))
+          "CARGO_TARGET_DIR=$dir" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "CARGO_TARGET_DIR=$dir"
+          Get-PSDrive ($dir.Substring(0, 1)) | Format-Table Name, Used, Free
 
       - name: Point bindgen at LLVM's libclang
         run: |
@@ -81,7 +100,8 @@ jobs:
       - name: Cache cargo registry and target
         uses: Swatinem/rust-cache@v2
         with:
-          workspaces: '. -> C:\t'
+          workspaces: '. -> ../../../t'
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: cargo fmt
         run: cargo fmt --all --check
@@ -105,7 +125,6 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 90
     env:
-      CARGO_TARGET_DIR: C:\t
       MUPDF_MSVC_PLATFORM_TOOLSET: v143
       CMAKE_GENERATOR: Ninja
       VULKAN_VERSION: 1.4.363.0
@@ -119,6 +138,14 @@ jobs:
         run: git config --global core.autocrlf false
 
       - uses: actions/checkout@v7
+
+      # The short build folder and its cache as in check-windows.
+      - name: Short build folder
+        run: |
+          $dir = [IO.Path]::GetFullPath((Join-Path $env:GITHUB_WORKSPACE '..\..\..\t'))
+          "CARGO_TARGET_DIR=$dir" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "CARGO_TARGET_DIR=$dir"
+          Get-PSDrive ($dir.Substring(0, 1)) | Format-Table Name, Used, Free
 
       - name: Point bindgen at LLVM's libclang
         run: |
@@ -148,7 +175,8 @@ jobs:
       - name: Cache cargo registry and target
         uses: Swatinem/rust-cache@v2
         with:
-          workspaces: '. -> C:\t'
+          workspaces: '. -> ../../../t'
+          save-if: ${{ github.ref == 'refs/heads/main' }}
           key: embedded-vulkan
 
       - name: cargo build --features embedded-vulkan
@@ -158,7 +186,7 @@ jobs:
         run: |
           $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath
           $dumpbin = Get-ChildItem "$vs\VC\Tools\MSVC\*\bin\Hostx64\x64\dumpbin.exe" | Select-Object -Last 1
-          $deps = & $dumpbin.FullName /nologo /dependents C:\t\debug\refdesk.exe | Out-String
+          $deps = & $dumpbin.FullName /nologo /dependents "$env:CARGO_TARGET_DIR\debug\refdesk.exe" | Out-String
           $deps
           $delayed = $deps.IndexOf('delay load dependencies')
           if ($delayed -lt 0 -or $deps.IndexOf('vulkan-1.dll') -lt $delayed) {
