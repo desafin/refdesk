@@ -4,6 +4,11 @@ refdesk 의 릴리스는 GitHub Actions 가 만든다. 태그 `v<버전>` 을 �
 빌드하고, 묶음을 GitHub Releases 에 올린다. 워크플로는 아래의 스크립트를 부르기만 하므로, 로컬과 컨테이너에서
 같은 스크립트를 돌려 보는 것이 곧 워크플로의 확인이다.
 
+릴리스 워크플로는 게이트(fmt, clippy, 테스트)를 다시 돌리지 않는다. 그것은 main 에 들어간 커밋마다 CI(`ci.yml`)가
+돌리고, 릴리스의 `ci-passed` 작업(`scripts/wait-for-ci.sh`)이 태그된 커밋의 main CI 실행을 기다려 통과했을 때만
+`publish` 가 돈다. 그래서 태그는 **main 에 있는 커밋**에 붙인다(PR 을 squash 로 병합했다면 병합으로 생긴 커밋).
+PR 브랜치의 커밋에는 main CI 실행이 없어 `ci-passed` 가 10분 뒤 멈춘다.
+
 ## 1. 받는 파일과 지원 범위
 
 | 파일 | 내용 |
@@ -52,24 +57,33 @@ GNOME 데스크톱이 깔린 Ubuntu 에는 모두 이미 있다.
 3. **고지 갱신**: 의존성이 바뀌었으면 `scripts/third-party-notices.sh` 로 `THIRD-PARTY-NOTICES.md` 와
    `THIRD-PARTY-NOTICES-windows.md` 를 다시 만든다(둘 다 Linux 에서 만든다). CI 가 `--check` 로 확인한다.
 4. **게이트와 컨테이너 확인**: `scripts/check.sh`, 그리고 `scripts/verify-in-container.sh`(§4).
-5. **커밋, 태그, push**:
+5. **main 에 넣기**: 릴리스 커밋을 PR 로 병합한다(또는 main 에 push 한다). main 의 CI 가 그 커밋에서 돈다.
+6. **태그**: main 의 그 커밋에 태그를 붙여 올린다. CI 가 끝나기를 기다리지 않아도 된다 — 묶음은 CI 와 함께
+   만들어지고, `publish` 는 `ci-passed` 가 CI 의 통과를 확인한 뒤에 돈다.
 
    ```sh
-   git commit -am "Release 0.1.0"
+   git switch main && git pull
    git tag -a v0.1.0 -m "refdesk 0.1.0"
-   git push origin main v0.1.0
+   git push origin v0.1.0
    ```
 
-6. **워크플로 확인**: GitHub 의 Actions 탭에서 "Release" 가 `build`·`check-windows`·`build-windows` → `publish` 까지
+7. **워크플로 확인**: GitHub 의 Actions 탭에서 "Release" 가 `build`·`build-windows`·`ci-passed` → `publish` 까지
    통과했는지, Releases 에 다섯 파일이 붙었는지 본다. 버전에 `-` 가 들어 있으면(`0.2.0-rc.1`) 시험판(prerelease)으로 올라간다.
 
 태그와 `Cargo.toml` 의 버전이 다르거나, CHANGELOG 에 그 버전의 절이 없거나 날짜가 없으면 `build` 와 `build-windows` 가 처음에 멈춘다.
 잘못 올린 태그는 지우고(`git push origin :refs/tags/v0.1.0`, 릴리스가 생겼으면 그것도) 고친 커밋에 다시 붙인다.
 
+main CI 가 실패하면 `ci-passed` 가 실패하고 릴리스는 만들어지지 않는다. 불안정한 테스트처럼 코드와 상관없는
+실패면 CI 실행에서 "Re-run failed jobs" 로 다시 돌리고, 통과하면 Release 실행에서도 "Re-run failed jobs" 를
+누른다(`ci-passed` 와 `publish` 만 다시 돈다). 코드를 고쳐야 하면 태그를 지우고 고친 main 커밋에 다시 붙인다.
+태그된 커밋의 CI 통과 여부는 로컬에서도 볼 수 있다: `scripts/wait-for-ci.sh v0.1.0`.
+
 ### 손으로 돌리기
 
 Actions 탭의 "Release" → "Run workflow"(`workflow_dispatch`)는 같은 빌드를 하되 릴리스를 만들지 않고, 묶음을
 워크플로 산출물(`refdesk-<버전>-linux` 의 `dist/` 와 `notes/`, `refdesk-<버전>-windows`)로만 남긴다. 날짜 없는 CHANGELOG 도 받는다.
+`ci-passed` 는 돌지 않는다. 태그 전에 이것으로 시험해 보는 것은 묶음 만들기(`scripts/package.sh`,
+`scripts/package-windows.ps1`, `packaging/`, `release.yml`)를 바꾼 릴리스에서만 하면 된다 — 나머지는 main CI 가 확인한다.
 
 ## 3. 로컬에서 묶음 만들기
 

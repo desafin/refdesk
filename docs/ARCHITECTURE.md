@@ -1162,11 +1162,15 @@ pub fn dispatch(state: &mut AppState, action: Action, ctx: &egui::Context);
 
 **도구**(가상 머신과 GitHub 러너 같음): Visual Studio 2022 빌드 도구(MSVC, MSBuild — `mupdf-sys` 가 MuPDF 를 `msbuild` 로 빌드한다),
 Rust 1.95 `x86_64-pc-windows-msvc`, Git, 내장 엔진용 CMake·LLVM(`LIBCLANG_PATH`, bindgen)·Vulkan SDK(`VULKAN_SDK`), 설치 프로그램용 Inno Setup 6.
-MSBuild 의 경로 길이 제한 때문에 빌드 폴더는 짧게 둔다(`CARGO_TARGET_DIR=C:\t`).
+MSBuild 의 경로 길이 제한 때문에 빌드 폴더는 짧게 둔다(`CARGO_TARGET_DIR=C:\t`, GitHub 러너의 CI 는 `D:\t`).
 
 **CI**(`.github/workflows/ci.yml`): `windows-latest` 작업(WP-100) — Linux 와 같은 게이트(fmt, clippy `--features embedded -D warnings`,
-test `--features embedded`)를 `CARGO_TARGET_DIR=C:\t`, `LIBCLANG_PATH`(러너의 LLVM), `MUPDF_MSVC_PLATFORM_TOOLSET=v143`(러너는 Visual Studio 2026 이라
-mupdf-sys 가 v142 를 고른다), cargo 캐시로 돈다. `build-windows-vulkan` 작업(WP-104) — 러너에 Vulkan SDK 가 없어 llama.cpp 의 릴리스 워크플로처럼 LunarG 설치 프로그램을 무인으로 돌리고(`VULKAN_SDK`),
+test `--features embedded`)를 `LIBCLANG_PATH`(러너의 LLVM), `MUPDF_MSVC_PLATFORM_TOOLSET=v143`(러너는 Visual Studio 2026 이라
+mupdf-sys 가 v142 를 고른다), cargo 캐시로 돈다. 빌드 폴더는 체크아웃(`D:\a\refdesk\refdesk`)에서 `..\..\..\t`, 즉 `D:\t` 를 단계에서 정하고
+rust-cache 에도 같은 상대 경로(`workspaces: '. -> ../../../t'`)로 준다 — rust-cache 는 대상 폴더를 절대 경로여도 작업 공간 뒤에 붙여,
+`C:\t` 로 적었던 동안(0.5.1 까지)은 빌드 폴더가 캐시되지 않아 Windows 게이트가 매번 MuPDF·llama.cpp 부터 빌드했다(약 50분).
+캐시는 main 의 실행만 저장하고 PR 은 main 의 것을 받는다(저장소의 10GB 를 PR 캐시가 밀어내지 않게). CI 는 디버그 정보를 끈다
+(`CARGO_PROFILE_DEV_DEBUG=0`: 링크 시간과 캐시 크기). main 의 실행은 새 push 가 와도 취소하지 않는다(릴리스가 그 결과를 기다린다). `build-windows-vulkan` 작업(WP-104) — 러너에 Vulkan SDK 가 없어 llama.cpp 의 릴리스 워크플로처럼 LunarG 설치 프로그램을 무인으로 돌리고(`VULKAN_SDK`),
 `CMAKE_GENERATOR=Ninja`(러너 이미지의 Ninja)로 `cargo build -p refdesk --features embedded-vulkan` 만 한다(GPU 가 없어 테스트는 게이트의 `embedded` 로 충분).
 끝에 `dumpbin /dependents` 로 `vulkan-1.dll` 이 지연 로드인지 확인한다. 게이트와 따로 돌아 90분 제한을 나눠 쓰지 않는다. 릴리스 워크플로는 Windows 묶음(설치 프로그램 exe, zip)을 만들어 같은 릴리스에 붙인다(§9.1).
 서드파티 고지는 대상마다 의존성이 달라(`windows-sys`, `dwrote` …) 대상마다 따로 만든다(§9.1).
@@ -1243,8 +1247,9 @@ GitHub Releases 에 Linux 묶음과 함께 `refdesk-<버전>-x86_64-windows-setu
 MuPDF 의 Visual Studio 프로젝트가 함께 넣는 Tesseract·Leptonica(refdesk.exe 의 문자열로 확인. MuJS·Brotli·extract·zxing·zint 는 들어가지 않는다),
 llama.cpp/ggml 과 Vulkan 헤더, Microsoft Visual C++ 런타임의 재배포 문구.
 
-**릴리스 워크플로**(`.github/workflows/release.yml`): `build`(Linux, 그대로. 산출물 이름 `refdesk-<버전>-linux`),
-`check-windows`(ci.yml 의 게이트, 캐시 없음), `build-windows`(ci.yml 의 `build-windows-vulkan` 과 같은 Vulkan SDK·Ninja·libclang,
+**릴리스 워크플로**(`.github/workflows/release.yml`): `build`(Linux, 고지 확인과 묶음. 산출물 이름 `refdesk-<버전>-linux`),
+`ci-passed`(게이트를 다시 돌리지 않고 `scripts/wait-for-ci.sh` 로 태그된 커밋의 main CI 실행을 기다려 통과를 확인한다. 태그 push 에서만.
+0.5.1 까지는 릴리스가 Linux·Windows 게이트를 캐시 없이 다시 돌려 65분 걸렸다), `build-windows`(ci.yml 의 `build-windows-vulkan` 과 같은 Vulkan SDK·Ninja·libclang,
 `core.autocrlf false` 로 꺼내 Linux 와 같은 bash 스크립트로 버전·태그·CHANGELOG 확인, `scripts/package-windows.ps1` 을 Windows PowerShell 5.1 로,
 산출물 `refdesk-<버전>-windows`). `publish` 는 셋이 다 끝나야 돌고, 산출물마다 `sha256sum -c` 한 뒤 모든 파일을 모아 하나의 `SHA256SUMS` 를
 다시 만들어 올린다. `workflow_dispatch` 는 산출물만 남긴다. 러너의 도구는 runner-images 의 `Windows2025-VS2026-Readme.md`(20261207.335.1)를

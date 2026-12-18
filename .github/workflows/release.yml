@@ -1,12 +1,13 @@
 # Builds the release bundles for Linux and Windows. On a pushed tag v<version> every build job
 # checks that the tag matches the version in Cargo.toml and that CHANGELOG.md has a dated section
-# for it; the jobs run the gate of their system and package; `publish` then makes one GitHub
-# release with all the files and one SHA256SUMS. Run by hand (workflow_dispatch) it only builds
-# and keeps the bundles as workflow artifacts.
-# Linux: the scripts that scripts/verify-in-container.sh runs in ubuntu:24.04.
-# Windows (docs/ARCHITECTURE.md §9): the gate of ci.yml's check-windows job, and
-# scripts/package-windows.ps1 with the environment of ci.yml's build-windows-vulkan job. What the
-# windows-latest runner has is read from actions/runner-images
+# for it, and `ci-passed` waits for the CI run (ci.yml) of the tagged commit on main and fails
+# unless it passed: the gates (fmt, clippy, test on Linux and Windows) are not run again here
+# (docs/RELEASING.md). `publish` then makes one GitHub release with all the files and one
+# SHA256SUMS. Run by hand (workflow_dispatch) it only builds and keeps the bundles as workflow
+# artifacts.
+# Linux: the packaging that scripts/verify-in-container.sh runs in ubuntu:24.04.
+# Windows (docs/ARCHITECTURE.md §9): scripts/package-windows.ps1 with the environment of ci.yml's
+# build-windows-vulkan job. What the windows-latest runner has is read from actions/runner-images
 # (images/windows/Windows2025-VS2026-Readme.md, image 20261207.335.1): Visual Studio 2026 with the
 # v143 (14.44) toolset, its VC.Redist.14.Latest component and vswhere, LLVM 20.1.8, CMake 4.5,
 # Ninja 1.13.2, Inno Setup 6.7.1, Git, Windows PowerShell 5.1; no Vulkan SDK.
@@ -51,9 +52,6 @@ jobs:
           fi
           cat notes/release-notes.md
 
-      - name: scripts/check.sh
-        run: scripts/check.sh
-
       - name: THIRD-PARTY-NOTICES.md is up to date
         run: scripts/third-party-notices.sh --check
 
@@ -69,50 +67,23 @@ jobs:
             notes/
           if-no-files-found: error
 
-  # The gate of ci.yml's check-windows job, without its cache (release builds start clean).
-  check-windows:
-    name: fmt, clippy, test (Windows)
-    runs-on: windows-latest
-    timeout-minutes: 90
-    env:
-      # MSBuild (mupdf-sys builds MuPDF with it) fails on long paths: keep the build folder short.
-      CARGO_TARGET_DIR: C:\t
-      # mupdf-sys picks v142 for any Visual Studio but 2022; ask for 2022's toolset, as in the VM.
-      MUPDF_MSVC_PLATFORM_TOOLSET: v143
-    defaults:
-      run:
-        shell: pwsh
+  # The gates ran in ci.yml on the commit when it was pushed to main; a release does not run them
+  # again. Tag a commit of main: this job waits for its CI run and fails unless it passed.
+  ci-passed:
+    name: CI passed on the tagged commit
+    if: github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    permissions:
+      actions: read
+      contents: read
     steps:
-      # The same LF files as the VM gate (scripts/win-vm.sh copies them from Linux); Git for
-      # Windows would check them out with CRLF line ends.
-      - name: Check out with LF line ends
-        run: git config --global core.autocrlf false
-
       - uses: actions/checkout@v7
 
-      - name: Point bindgen at LLVM's libclang
-        run: |
-          $dir = 'C:\Program Files\LLVM\bin'
-          if (-not (Test-Path (Join-Path $dir 'libclang.dll'))) {
-            $dir = Split-Path (Get-Command clang.exe -ErrorAction Stop).Source
-          }
-          if (-not (Test-Path (Join-Path $dir 'libclang.dll'))) { throw "libclang.dll not found" }
-          "LIBCLANG_PATH=$dir" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-
-      - name: Rust toolchain from rust-toolchain.toml
-        run: |
-          rustup toolchain install
-          cargo --version
-
-      - name: cargo fmt
-        run: cargo fmt --all --check
-
-      - name: cargo clippy
-        run: cargo clippy --workspace --all-targets --features embedded -- -D warnings
-
-      # Every test binary runs, so one failing binary does not hide the failures of the others.
-      - name: cargo test
-        run: cargo test --workspace --features embedded --no-fail-fast
+      - name: scripts/wait-for-ci.sh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/wait-for-ci.sh "$GITHUB_SHA"
 
   # The Windows bundles: refdesk.exe with embedded-vulkan, the installer and the zip
   # (scripts/package-windows.ps1). The Vulkan SDK and Ninja as in ci.yml's build-windows-vulkan job.
@@ -192,7 +163,7 @@ jobs:
 
   publish:
     name: Publish the GitHub release
-    needs: [build, check-windows, build-windows]
+    needs: [build, build-windows, ci-passed]
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-24.04
     timeout-minutes: 15
