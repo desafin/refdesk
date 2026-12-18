@@ -115,9 +115,9 @@ Right-click a tab for the same commands: **Close Other Tabs**, **Keep Tab Open**
    two columns side by side). For a figure without text it is the nearest line above, and 0 when
    there is none. The number counts the captures of that document
    in the folder from 001 and goes on after a restart; an existing file is never overwritten.
-7. **Edit ▸ Capture Format** chooses PNG (the default) or JPEG (`.jpg`). The clipboard always gets
-   the image itself. **Choose Capture Folder…** picks where captures go; **Open Capture Folder**
-   shows it in the file manager.
+7. **Edit ▸ Capture Settings** chooses the format, PNG (the default) or JPEG (`.jpg`). The clipboard
+   always gets the image itself. In the same menu, **Choose Capture Folder…** picks where captures
+   go; **Open Capture Folder** shows it in the file manager.
 
 ## Markdown documents
 

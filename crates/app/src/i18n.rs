@@ -275,6 +275,7 @@ pub const TABLE: &[Row] = &[
         "Open Capture Folder",
     ),
     ("menu.capture_format", "캡처 형식", "Capture Format"),
+    ("menu.capture_settings", "캡처 설정", "Capture Settings"),
     (
         "shot.series_hint",
         "연속 캡처 · {n}장 저장 · Esc 로 끝",
