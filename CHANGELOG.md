@@ -6,6 +6,8 @@ All notable changes to refdesk are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-18
+
 ### Capture
 
 - **Edit ▸ Capture Series**: every rectangle you drag is saved straight into the capture folder,
@@ -14,12 +16,12 @@ All notable changes to refdesk are listed here. The format follows
 - Saved captures are now named `document_p12_L8_001.png`: the page, the line (the topmost text
   line the rectangle covers, counted as you see the lines from the top of the page: a table row
   or two columns side by side are one line) and a number that counts the captures of that
-  document in the folder and goes on after a restart. Existing files are never overwritten. Captures saved
-  under the old names (`document-p12-20260102-030405.png`) are left as they are.
-- **Edit ▸ Capture Format** saves captures as PNG or JPEG (`[capture] format`, `jpeg_quality` in
-  the settings file); the clipboard still gets the image itself.
-- **Edit ▸ Choose Capture Folder…** and **Open Capture Folder**. The folder chosen in the menu wins
-  over `[capture] dir`.
+  document in the folder and goes on after a restart. Existing files are never overwritten.
+  Captures saved under the old names (`document-p12-20260102-030405.png`) are left as they are.
+- **Edit ▸ Capture Settings** saves captures as PNG or JPEG (`[capture] format`, `jpeg_quality` in
+  the settings file); the clipboard still gets the image itself. The same menu has **Choose
+  Capture Folder…** and **Open Capture Folder**. The folder chosen in the menu wins over
+  `[capture] dir`.
 
 ## [0.5.1] - 2026-12-17
 
@@ -260,3 +262,4 @@ once, for Linux x86_64 (GNOME on Wayland; built on Ubuntu 24.04).
 [0.4.1]: https://github.com/desafin/refdesk/releases/tag/v0.4.1
 [0.5.0]: https://github.com/desafin/refdesk/releases/tag/v0.5.0
 [0.5.1]: https://github.com/desafin/refdesk/releases/tag/v0.5.1
+[0.6.0]: https://github.com/desafin/refdesk/releases/tag/v0.6.0

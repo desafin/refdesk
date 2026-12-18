@@ -223,6 +223,10 @@ fn menu_bar(ui: &mut Ui, state: &AppState, index: usize, queue: &mut Vec<Action>
         for group in MenuGroup::ALL {
             ui.menu_button(tr(group.name_key()), |ui| {
                 for command in commands::in_menu(group) {
+                    // Drawn in "Capture Settings ▸" below.
+                    if CAPTURE_SETTINGS.contains(&command.id) {
+                        continue;
+                    }
                     let mut button = egui::Button::new(tr(command.name_key));
                     if let Some(shortcut) = command.shortcut {
                         button = button.shortcut_text(commands::shortcut_label(&shortcut));
@@ -249,9 +253,9 @@ fn menu_bar(ui: &mut Ui, state: &AppState, index: usize, queue: &mut Vec<Action>
                         crate::theme::theme_menus(ui, state, queue);
                         markdown_line_length_menu(ui, state, queue);
                     }
-                    // The capture formats sit after the capture commands (SHOT-8).
+                    // The capture format and folder sit after the capture commands (SHOT-8, 10).
                     if command.id == "edit.capture_series" {
-                        capture_format_menu(ui, state, queue);
+                        capture_settings_menu(ui, state, queue);
                     }
                     // The model list sits under translation mode (TR-12).
                     if command.id == "view.translate_mode" {
@@ -326,9 +330,20 @@ fn markdown_line_length_menu(ui: &mut Ui, state: &AppState, queue: &mut Vec<Acti
     });
 }
 
-/// "Capture Format ▸": PNG or JPEG, the one in effect checked (SHOT-8).
-fn capture_format_menu(ui: &mut Ui, state: &AppState, queue: &mut Vec<Action>) {
-    ui.menu_button(tr("menu.capture_format"), |ui| {
+/// The rows of the command table that the Edit menu draws in "Capture Settings ▸" instead of in
+/// itself: with all its rows the Edit menu was taller than a window on a 768-pixel-high screen,
+/// and its last row was cut off.
+const CAPTURE_SETTINGS: &[&str] = &["edit.capture_folder_pick", "edit.capture_folder_open"];
+
+/// "Capture Settings ▸": the file format, PNG or JPEG with the one in effect checked (SHOT-8), then
+/// choosing and opening the capture folder (SHOT-10).
+fn capture_settings_menu(ui: &mut Ui, state: &AppState, queue: &mut Vec<Action>) {
+    ui.menu_button(tr("menu.capture_settings"), |ui| {
+        ui.label(
+            egui::RichText::new(tr("menu.capture_format"))
+                .weak()
+                .small(),
+        );
         let current = refdesk_core::effective_capture_format(&state.prefs, &state.config);
         for format in refdesk_core::CaptureFormat::ALL {
             let checked = format == current;
@@ -338,6 +353,17 @@ fn capture_format_menu(ui: &mut Ui, state: &AppState, queue: &mut Vec<Action>) {
                 if !checked {
                     queue.push(Action::SetCaptureFormat(format));
                 }
+                ui.close();
+            }
+        }
+        ui.separator();
+        for command in CAPTURE_SETTINGS
+            .iter()
+            .filter_map(|id| commands::command(id))
+        {
+            let button = egui::Button::new(tr(command.name_key));
+            if ui.add_enabled((command.enabled)(state), button).clicked() {
+                queue.extend(command.run(state));
                 ui.close();
             }
         }
@@ -961,12 +987,13 @@ mod tests {
     }
 
     /// One frame of the menu bar of window 0 with `events`: the texts painted and the buttons of
-    /// the accessibility tree with their rectangles.
+    /// the accessibility tree with their rectangles. The actions the menus ask for go to `queued`.
     fn menu_frame(
         ctx: &egui::Context,
         state: &AppState,
         time: f64,
         events: Vec<egui::Event>,
+        queued: &mut Vec<Action>,
     ) -> (Vec<String>, Vec<(String, Rect)>) {
         fn texts(shape: &egui::Shape, out: &mut Vec<String>) {
             match shape {
@@ -982,10 +1009,8 @@ mod tests {
             events,
             ..Default::default()
         };
-        let mut queue = Vec::new();
         let output = ctx.run_ui(input, |ui| {
-            Panel::top(Id::unique("menu_bar_test"))
-                .show(ui, |ui| menu_bar(ui, state, 0, &mut queue));
+            Panel::top(Id::unique("menu_bar_test")).show(ui, |ui| menu_bar(ui, state, 0, queued));
         });
         let mut painted = Vec::new();
         for clipped in &output.shapes {
@@ -1015,14 +1040,14 @@ mod tests {
     }
 
     #[test]
-    fn the_edit_menu_has_the_capture_commands_and_the_format_submenu() {
+    fn the_edit_menu_has_the_capture_commands_and_the_capture_settings_submenu() {
         let ctx = egui::Context::default();
         let mut state = AppState::new();
         state.prefs.capture_format = Some(refdesk_core::CaptureFormat::Jpeg);
         let mut time = 0.0;
         let mut frame = |events: Vec<egui::Event>| {
             time += 0.1;
-            menu_frame(&ctx, &state, time, events)
+            menu_frame(&ctx, &state, time, events, &mut Vec::new())
         };
         let click = |at: Pos2| {
             let press = |pressed| egui::Event::PointerButton {
@@ -1050,24 +1075,97 @@ mod tests {
             frame(events);
         }
         let (painted, buttons) = frame(Vec::new());
+        let shows = |painted: &[String], key: &str| painted.iter().any(|t| t == tr(key));
         for key in [
             "cmd.edit.capture_region",
             "cmd.edit.capture_page",
             "cmd.edit.capture_series",
+            "menu.capture_settings",
+        ] {
+            assert!(shows(&painted, key), "{key}: {painted:?}");
+        }
+        // The format and the folder commands are in the submenu only, so that the Edit menu
+        // fits a window on a 768-pixel-high screen.
+        for key in [
             "menu.capture_format",
             "cmd.edit.capture_folder_pick",
             "cmd.edit.capture_folder_open",
         ] {
-            assert!(painted.iter().any(|t| t == tr(key)), "{key}: {painted:?}");
+            assert!(!shows(&painted, key), "{key}: {painted:?}");
         }
-        // The submenu opens on hover and checks the format in effect.
-        let at = find(&buttons, tr("menu.capture_format"));
+        // The submenu opens on hover, checks the format in effect and has the folder commands.
+        let at = find(&buttons, tr("menu.capture_settings"));
         frame(vec![egui::Event::PointerMoved(at)]);
         frame(Vec::new());
         let (painted, _) = frame(Vec::new());
         assert!(
             painted.contains(&crate::theme::row_text("JPEG", true))
                 && painted.contains(&crate::theme::row_text("PNG", false)),
+            "{painted:?}"
+        );
+        for key in [
+            "menu.capture_format",
+            "cmd.edit.capture_folder_pick",
+            "cmd.edit.capture_folder_open",
+        ] {
+            assert!(shows(&painted, key), "{key}: {painted:?}");
+        }
+    }
+
+    #[test]
+    fn the_capture_settings_submenu_runs_its_folder_commands() {
+        let ctx = egui::Context::default();
+        let mut state = AppState::new();
+        // A place to save captures enables the folder commands; nothing is written there.
+        state.paths = Some(refdesk_core::Paths::under(
+            &std::env::temp_dir().join("refdesk-menu-test-unused"),
+        ));
+        let mut queued = Vec::new();
+        let mut time = 0.0;
+        let mut frame = |events: Vec<egui::Event>, queued: &mut Vec<Action>| {
+            time += 0.1;
+            menu_frame(&ctx, &state, time, events, queued)
+        };
+        let press = |at: Pos2, pressed| egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let find = |buttons: &[(String, Rect)], label: &str| {
+            buttons
+                .iter()
+                .find(|(l, _)| l == label)
+                .unwrap_or_else(|| panic!("no {label} in {buttons:?}"))
+                .1
+                .center()
+        };
+        let (_, buttons) = frame(Vec::new(), &mut queued);
+        let edit = find(&buttons, tr("menu.edit"));
+        frame(vec![egui::Event::PointerMoved(edit)], &mut queued);
+        frame(vec![press(edit, true)], &mut queued);
+        frame(vec![press(edit, false)], &mut queued);
+        let (_, buttons) = frame(Vec::new(), &mut queued);
+        let settings = find(&buttons, tr("menu.capture_settings"));
+        frame(vec![egui::Event::PointerMoved(settings)], &mut queued);
+        frame(Vec::new(), &mut queued);
+        let (_, buttons) = frame(Vec::new(), &mut queued);
+        let open = find(&buttons, tr("cmd.edit.capture_folder_open"));
+        frame(vec![egui::Event::PointerMoved(open)], &mut queued);
+        frame(Vec::new(), &mut queued);
+        assert!(queued.is_empty(), "{queued:?}");
+        frame(vec![press(open, true)], &mut queued);
+        frame(vec![press(open, false)], &mut queued);
+        assert!(
+            matches!(queued.as_slice(), [Action::OpenCaptureFolder]),
+            "{queued:?}"
+        );
+        // The click closed the menus.
+        let (painted, _) = frame(Vec::new(), &mut queued);
+        assert!(
+            !painted
+                .iter()
+                .any(|t| t == tr("cmd.edit.capture_folder_open")),
             "{painted:?}"
         );
     }
@@ -1079,7 +1177,7 @@ mod tests {
         let mut time = 0.0;
         let mut frame = |events| {
             time += 0.1;
-            menu_frame(&ctx, &state, time, events)
+            menu_frame(&ctx, &state, time, events, &mut Vec::new())
         };
         for group in MenuGroup::ALL {
             let (_, buttons) = frame(Vec::new());

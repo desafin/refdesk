@@ -1088,8 +1088,9 @@ pub fn dispatch(state: &mut AppState, action: Action, ctx: &egui::Context);
   Esc, 오른쪽 클릭, 같은 명령, 뷰가 포커스를 잃는 것으로 끝난다. 휠·키보드 스크롤과 쪽 이동은 막지 않는다. 켜져 있는 동안 뷰 위쪽에 "연속 캡처 · N장 저장 · Esc 로 끝"
   띠를 보이고, 저장마다 알림(파일 이름)을 띄운다. 저장이 실패하면 알림에 이유를 보이고 모드는 그대로 둔다.
 - **명령**: 편집 메뉴의 캡처 무리 — `edit.capture_region`(그대로), `edit.capture_page`(그대로), `edit.capture_series`(단축키 없음),
-  "캡처 형식" 하위 메뉴(PNG / JPEG 라디오 — `windows/mod.rs` 의 Markdown 한 줄 길이 메뉴와 같은 모양, `Action::SetCaptureFormat`), `edit.capture_folder_pick`,
-  `edit.capture_folder_open`. 명령 표의 줄은 팔레트에도 나온다.
+  "캡처 설정" 하위 메뉴 — 흐린 머리글 "캡처 형식" 아래 PNG / JPEG 라디오(`Action::SetCaptureFormat`), 구분선, `edit.capture_folder_pick`,
+  `edit.capture_folder_open`. 두 폴더 명령은 명령 표의 편집 줄 그대로지만 메뉴 막대는 편집 메뉴에 바로 그리지 않고 이 하위 메뉴에 그린다
+  (`windows/mod.rs` 의 `CAPTURE_SETTINGS`): 편집 메뉴가 높이 768 화면의 창보다 길어 마지막 줄이 잘렸다(가상 머신에서 확인). 명령 표의 줄은 팔레트에도 나온다.
 - **구현에서 정한 것(WP-106)**: 저장 줄·폴더 대화상자·폴더 열기는 `AppState.capture: CaptureApp`(`overlays/capture.rs`)이 든다 —
   `SaveLine`(첫 일에서 스레드를 띄우는 `Sender<Box<dyn FnOnce() + Send>>`, 일 하나가 panic 해도 줄은 산다), 대화상자와 파일 관리자를 감싼
   `CaptureDesktop` trait(앱은 `SystemDesktop` = `rfd` + `platform::open_with_default`, 테스트는 가짜), 스레드가 남긴 `Action` 의 우편함.
