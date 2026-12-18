@@ -56,7 +56,7 @@ font-kit  = { version = "0.14", features = ["source-fontconfig-dlopen"] }
 
 번역(WP-80): `ureq` 3.x — 로컬 Ollama 에 붙는 블로킹 HTTP 클라이언트. TLS 기능은 켜지 않는다(로컬 `http://` 전용).
 
-캡처(WP-106, §5.7): `jpeg-encoder` — 캡처를 JPEG 로 저장한다(순수 Rust, MIT OR Apache-2.0). 버전은 WP 가 고정하며 빌드로 확인한다.
+캡처(WP-106, §5.7): `jpeg-encoder` — 캡처를 JPEG 로 저장한다(0.7.1, 순수 Rust, `(MIT OR Apache-2.0) AND IJG` — IJG 가 요구하는 "based in part on the work of the Independent JPEG Group" 문구는 MuPDF 의 libjpeg 때문에 고지에 이미 있다).
 
 Markdown(WP-98, §4.17): `mupdf` 에 기능 `html`, `svg` 를 더한다(MuPDF 의 HTML 엔진과 SVG 그림 — 둘 다 MuPDF 소스에
 들어 있어 시스템 패키지가 늘지 않는다. `html` 은 MuPDF 에 HarfBuzz 와 Gumbo 를 함께 컴파일해 넣으므로 고지에 둘이 더해진다).
