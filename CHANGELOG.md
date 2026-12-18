@@ -6,6 +6,8 @@ All notable changes to refdesk are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-18
+
 ### Capture
 
 - **Edit ▸ Capture Series**: every rectangle you drag is saved straight into the capture folder,
@@ -260,3 +262,4 @@ once, for Linux x86_64 (GNOME on Wayland; built on Ubuntu 24.04).
 [0.4.1]: https://github.com/desafin/refdesk/releases/tag/v0.4.1
 [0.5.0]: https://github.com/desafin/refdesk/releases/tag/v0.5.0
 [0.5.1]: https://github.com/desafin/refdesk/releases/tag/v0.5.1
+[0.6.0]: https://github.com/desafin/refdesk/releases/tag/v0.6.0
