@@ -987,12 +987,13 @@ mod tests {
     }
 
     /// One frame of the menu bar of window 0 with `events`: the texts painted and the buttons of
-    /// the accessibility tree with their rectangles.
+    /// the accessibility tree with their rectangles. The actions the menus ask for go to `queued`.
     fn menu_frame(
         ctx: &egui::Context,
         state: &AppState,
         time: f64,
         events: Vec<egui::Event>,
+        queued: &mut Vec<Action>,
     ) -> (Vec<String>, Vec<(String, Rect)>) {
         fn texts(shape: &egui::Shape, out: &mut Vec<String>) {
             match shape {
@@ -1008,10 +1009,8 @@ mod tests {
             events,
             ..Default::default()
         };
-        let mut queue = Vec::new();
         let output = ctx.run_ui(input, |ui| {
-            Panel::top(Id::unique("menu_bar_test"))
-                .show(ui, |ui| menu_bar(ui, state, 0, &mut queue));
+            Panel::top(Id::unique("menu_bar_test")).show(ui, |ui| menu_bar(ui, state, 0, queued));
         });
         let mut painted = Vec::new();
         for clipped in &output.shapes {
@@ -1048,7 +1047,7 @@ mod tests {
         let mut time = 0.0;
         let mut frame = |events: Vec<egui::Event>| {
             time += 0.1;
-            menu_frame(&ctx, &state, time, events)
+            menu_frame(&ctx, &state, time, events, &mut Vec::new())
         };
         let click = |at: Pos2| {
             let press = |pressed| egui::Event::PointerButton {
@@ -1114,13 +1113,71 @@ mod tests {
     }
 
     #[test]
+    fn the_capture_settings_submenu_runs_its_folder_commands() {
+        let ctx = egui::Context::default();
+        let mut state = AppState::new();
+        // A place to save captures enables the folder commands; nothing is written there.
+        state.paths = Some(refdesk_core::Paths::under(
+            &std::env::temp_dir().join("refdesk-menu-test-unused"),
+        ));
+        let mut queued = Vec::new();
+        let mut time = 0.0;
+        let mut frame = |events: Vec<egui::Event>, queued: &mut Vec<Action>| {
+            time += 0.1;
+            menu_frame(&ctx, &state, time, events, queued)
+        };
+        let press = |at: Pos2, pressed| egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let find = |buttons: &[(String, Rect)], label: &str| {
+            buttons
+                .iter()
+                .find(|(l, _)| l == label)
+                .unwrap_or_else(|| panic!("no {label} in {buttons:?}"))
+                .1
+                .center()
+        };
+        let (_, buttons) = frame(Vec::new(), &mut queued);
+        let edit = find(&buttons, tr("menu.edit"));
+        frame(vec![egui::Event::PointerMoved(edit)], &mut queued);
+        frame(vec![press(edit, true)], &mut queued);
+        frame(vec![press(edit, false)], &mut queued);
+        let (_, buttons) = frame(Vec::new(), &mut queued);
+        let settings = find(&buttons, tr("menu.capture_settings"));
+        frame(vec![egui::Event::PointerMoved(settings)], &mut queued);
+        frame(Vec::new(), &mut queued);
+        let (_, buttons) = frame(Vec::new(), &mut queued);
+        let open = find(&buttons, tr("cmd.edit.capture_folder_open"));
+        frame(vec![egui::Event::PointerMoved(open)], &mut queued);
+        frame(Vec::new(), &mut queued);
+        assert!(queued.is_empty(), "{queued:?}");
+        frame(vec![press(open, true)], &mut queued);
+        frame(vec![press(open, false)], &mut queued);
+        assert!(
+            matches!(queued.as_slice(), [Action::OpenCaptureFolder]),
+            "{queued:?}"
+        );
+        // The click closed the menus.
+        let (painted, _) = frame(Vec::new(), &mut queued);
+        assert!(
+            !painted
+                .iter()
+                .any(|t| t == tr("cmd.edit.capture_folder_open")),
+            "{painted:?}"
+        );
+    }
+
+    #[test]
     fn menus_show_shortcuts_as_the_shortcut_list_writes_them() {
         let ctx = egui::Context::default();
         let state = AppState::new();
         let mut time = 0.0;
         let mut frame = |events| {
             time += 0.1;
-            menu_frame(&ctx, &state, time, events)
+            menu_frame(&ctx, &state, time, events, &mut Vec::new())
         };
         for group in MenuGroup::ALL {
             let (_, buttons) = frame(Vec::new());
