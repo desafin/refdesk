@@ -24,6 +24,7 @@
 | R-9 | 깨진 PDF, 없는 파일, 깨진 설정으로 panic 하지 않는다. `Result` 로 올려 화면에 표시한다. `unwrap`/`expect` 는 테스트 코드와, 불가능함을 주석으로 설명한 곳에만 쓴다 |
 | R-10 | 판단 로직(히스토리 규칙, 목적지 해석, 배치 계산, 검색 정규화, diff)은 core 에 두고 단위 테스트한다. app 은 그리기와 입력 연결만 한다 |
 | R-11 | 운영체제마다 다른 코드(`#[cfg(unix)]`·`#[cfg(windows)]`·`#[cfg(target_os = …)]`, `std::os::unix`·`std::os::windows`, `windows-sys`)는 `crates/core/src/platform/` 과 `crates/app/src/platform/` 안에만 둔다. 다른 모듈은 그 함수를 부른다(§4.18). 예외: 테스트 코드, `Cargo.toml` 의 대상별 의존성, 크레이트 속성이라 `main.rs` 에만 둘 수 있는 `#![cfg_attr(not(test), windows_subsystem = "windows")]`(PORT-10), 실행 파일 리소스를 넣는 `crates/app/build.rs`(WP-103) |
+| R-12 | 인터넷 주소에 접속하는 코드는 `crates/core/src/models/http.rs` 하나뿐이고, 사용자가 동의한 모델 받기(TR-21)에서만 부른다. 번역 백엔드의 HTTP(`translate/http.rs`)는 사용자가 정한 번역 서버에만 간다(TR-24) |
 
 ## 2. 작업 공간
 
@@ -54,7 +55,7 @@ font-kit  = { version = "0.14", features = ["source-fontconfig-dlopen"] }
 쓰기로 한 것(WP-00 이 버전을 고정하며 빌드로 확인): `similar` 3.2, `serde`, `serde_json`, `toml`, `thiserror`, `log`,
 `rfd`, `notify`, `directories`, `xxhash-rust`, `unicode-normalization`, `png`, 개발 의존성 `egui_kittest` 0.37.
 
-번역(WP-80): `ureq` 3.x — 로컬 Ollama 에 붙는 블로킹 HTTP 클라이언트. TLS 기능은 켜지 않는다(로컬 `http://` 전용).
+번역(WP-80): `ureq` 3.x — 번역 서버에 붙는 블로킹 HTTP 클라이언트. `rustls` 기능(`rustls`·`ring`·`webpki-roots`)을 켠다: HTTPS 로 닿는 OpenAI 호환 서버, 그리고 모델 받기(WP-107). 모델 받기의 SHA-256 은 그 `ring` 의 `digest` 를 쓴다(core 가 직접 의존하지만 새 크레이트는 아니다).
 
 캡처(WP-106, §5.7): `jpeg-encoder` — 캡처를 JPEG 로 저장한다(0.7.1, 순수 Rust, `(MIT OR Apache-2.0) AND IJG` — IJG 가 요구하는 "based in part on the work of the Independent JPEG Group" 문구는 MuPDF 의 libjpeg 때문에 고지에 이미 있다).
 
@@ -551,7 +552,7 @@ impl DocStateDb {
 `Ok(false)`, 다른 손님을 받는 중이면 1초 기다렸다 한 번 더 열어 보고 안 되면 `Ok(false)`. 이미 있는 이름에 `listen` 하면 `AddrInUse`.
 
 ```rust
-pub enum IpcRequest { Open { targets: Vec<OpenTarget> }, Diff { left: PathBuf, right: PathBuf } }
+pub enum IpcRequest { Open { targets: Vec<OpenTarget> }, Diff { left: PathBuf, right: PathBuf }, InstallModel }   // InstallModel: WP-107
 pub struct OpenTarget { pub path: PathBuf, pub page: Option<u32> }       // path 는 절대 경로
 pub fn send(socket: &Path, req: &IpcRequest) -> io::Result<bool>;        // 받은 인스턴스가 있으면 true
 pub fn listen(socket: &Path, on_request: impl Fn(IpcRequest) + Send + 'static) -> io::Result<IpcListener>;
@@ -561,6 +562,7 @@ pub fn listen(socket: &Path, on_request: impl Fn(IpcRequest) + Send + 'static) -
 시작 시 `send` 가 `true` 면 그대로 종료. 연결이 안 되는 낡은 소켓 파일은 지우고 새로 연다.
 소켓 경로는 인자로 받는다(`Paths::from_env().socket_path`). `OpenTarget` 은 여기(`core::ipc`)에 있고 app 이 가져다 쓴다.
 명령줄 해석은 app 의 `cli.rs` 에 있다: `refdesk [파일[#page=N]]...`, `--diff A B`, `--no-single-instance`, `--help`, `--version`.
+`--install-model`(WP-107, TR-23)은 혼자만 온다(다른 인자와 함께면 오류). 이 요청을 모르는 예전 인스턴스가 받으면 어떻게 되는지(답 없음 → 보낸 쪽이 스스로 뜨는지)는 구현할 때 확인해 여기에 적는다. 실행 중인 인스턴스가 있으면 `IpcRequest::InstallModel` 을 보내고 끝나며, 받은 쪽은 창을 앞으로 올리고 모델 받기 화면을 연다. 없으면 자기가 뜬 뒤 그 화면을 연다.
 
 ### 4.13 workspace — 작업 폴더
 
@@ -645,7 +647,7 @@ impl TranslationCache { pub fn get(&mut self, identity: &str, req: &TranslateReq
   - 그 밖의 방법을 고르지 않은 까닭: ggml 의 동적 백엔드(`GGML_BACKEND_DL`, llama-cpp-2 의 `dynamic-backends`)는 llama.dll·ggml*.dll 과 백엔드 DLL 여럿을 함께 배포하고 불러올 폴더를 관리해야 한다. Vulkan 없는 기본 배포 + 별도 Vulkan 배포는 사용자가 골라야 한다. 지연 로드는 실행 파일 하나로 둘 다 된다.
   - 빌드: Vulkan SDK(`VULKAN_SDK`, `glslc`; SPIRV-Headers 는 SDK 의 `Lib\cmake` 에 있어 따로 필요 없다)와 **`CMAKE_GENERATOR=Ninja`**(Visual Studio 빌드 도구의 `Common7\IDE\CommonExtensions\Microsoft\CMake\Ninja` 를 `PATH` 에). Visual Studio 생성기로는 llama.cpp 의 `vulkan-shaders-gen` 하위 빌드(ExternalProject)의 configure·build·install 단계가 MSBuild 에서 동시에 돌아 실패한다(CMake 4.4, MSBuild 17.14 에서 두 번 재현).
   - 배포(WP-105): Windows zip·설치 프로그램은 `embedded-vulkan` 으로 만든다(GPU 가 있으면 Vulkan, 없으면 CPU — 실행 파일 하나). 실행 파일은 MSVC 런타임을 동적으로 쓴다(`MSVCP140.dll`, `VCRUNTIME140.dll`, `VCRUNTIME140_1.dll` 를 가져온다 — llama.cpp 가 C++). 정적 런타임은 `mupdf-sys` 의 vcxproj 가 `/MD` 로 고정되어 있어 쓰지 않는다. 그래서 이 세 DLL 을 `refdesk.exe` 옆에 둔다(Visual Studio 의 `VC\Redist\MSVC\<버전>\x64\Microsoft.VC143.CRT`, 재배포 허용 파일). `api-ms-win-crt-*`(UCRT)는 Windows 10 부터 운영체제에 있다. `vulkan-1.dll` 은 넣지 않는다(GPU 드라이버가 설치한다).
-  - 기본 모델은 `scripts/install-model.ps1`(`install-model.sh` 와 같은 주소·revision·sha256, 약관 동의, `curl.exe --continue-at -` 로 이어받기, 확인 뒤 이름 바꾸기). 실행 정책 때문에 `powershell -ExecutionPolicy Bypass -File install-model.ps1` 로 돌린다. 모델이 없을 때의 안내 문구는 `platform::model_installer()` 로 운영체제에 맞는 설치 방법을 말한다.
+  - 기본 모델은 앱 안의 모델 받기(§4.19, WP-107)로 받는다. 예전의 `scripts/install-model.ps1` 은 없앴고 `install-model.sh` 는 `refdesk --install-model` 을 부르기만 한다. 모델이 없을 때의 안내 문구는 운영체제와 관계없이 "보기 ▸ 번역 모델 ▸ 모델 받기…" 를 말한다.
   - 실측(2026-12-15, 가상 머신 `refdesk-win11`: CPU 8개 중 4스레드, GPU 없음, 디버그 빌드 — llama.cpp 는 `/O2`): `refdesk --translate` 로 두 문장(`translategemma-4b-it.Q4_K_M.gguf`): 파일이 캐시에 없을 때 올리기 12초·전체 27초, 있을 때 올리기 2초·전체 7초(`embedded`)와 9초(`embedded-vulkan`, Vulkan 없이 CPU). Vulkan 의 실제 속도는 실제 PC 에서 본다.
 - 테스트는 실제 Ollama 를 쓰지 않는다. 테스트가 직접 띄운 가짜 서버(`127.0.0.1:0`)에만 붙는다.
 
@@ -787,8 +789,7 @@ pub fn attributes_are_hidden(attributes: u32) -> bool;            // FILE_ATTRIB
 // 내장 번역 엔진 (WP-104)
 pub fn model_name_is_a_file_name(model: &str) -> bool;            // model_name_fits_file_names(model, 이 운영체제)
 pub fn model_name_fits_file_names(model: &str, windows: bool) -> bool;   // 순수. Windows 규칙: `:` `* ? " < > |`·제어 문자 없음
-pub enum ModelInstaller { Shell, PowerShell }
-pub fn model_installer() -> ModelInstaller;                       // 모델이 없을 때의 안내 문구를 고른다
+pub fn free_space(dir: &Path) -> io::Result<u64>;                // 모델 받기(WP-107): dir 이 든 볼륨에서 이 사용자가 쓸 수 있는 바이트
 pub fn prepare_gpu_library() -> Option<&'static str>;             // llama.cpp 를 처음 부르기 전에. Some 은 로그에 남길 말
 // 링크 (WP-102, PORT-7)
 pub enum PathStyle { Unix, Windows }  // PathStyle::CURRENT — 링크 주소의 판단을 양쪽 규칙으로 테스트하려고 (WP-102)
@@ -824,7 +825,7 @@ pub(crate) fn ipc_remove_endpoint(endpoint: &Path);
 | `move_entry` | `rename`(지금처럼. 호출자가 먼저 있는지 본다) | `MoveFileExW`(덮어쓰기 없음 — 대상이 있으면 `AlreadyExists`, 대소문자만 다른 자기 자신은 된다). 공유 위반·접근 거부·잠금 위반이면 `replace_file` 처럼 50ms 간격 20번까지. 248자가 넘으면 `\\?\` 를 붙여 부른다 |
 | 이름 규칙(`NameRules::CURRENT`) | `Linux`: `/`·제어 문자만 안 된다(지금 그대로). `.`·`..` 도 안 된다 | `Windows`: `\ / : * ? " < > \|`·제어 문자, 끝의 점·공백, 장치 이름(`CON` `PRN` `AUX` `NUL` `CONIN$` `CONOUT$` `COM0`~`9` `LPT0`~`9` `COM¹²³` `LPT¹²³`, 확장자가 붙어도), 255 UTF-16 단위 초과. `sanitize` 는 `_` 로 바꾸고 끝의 점·공백을 떼고 장치 이름 뒤에 `_`(`CON` → `CON_`, `nul.txt` → `nul_.txt`). `name_key` 는 `:` 뒤(대체 데이터 스트림)와 끝의 점·공백을 떼고 대문자로 |
 | `model_name_is_a_file_name` (WP-104) | 늘 `true` (정확한 이름 → `.gguf` 붙인 이름 → 첫 `.gguf`, 그대로) | `:` 나 Windows 이름에 없는 글자가 있으면 `false` — 폴더에 잇지 않고 첫 `.gguf` 로 (`translategemma:4b` 가 NTFS 스트림을 가리키지 않게) |
-| `model_installer` (WP-104) | `Shell`: `refdesk-install-model`(.deb), `./install-model.sh`(tar) | `PowerShell`: refdesk 폴더의 `install-model.ps1` |
+| `free_space` (WP-107) | `statvfs` 의 `f_bavail × f_frsize`(가장 가까운 있는 조상 폴더에서) | `GetDiskFreeSpaceExW` 의 호출자가 쓸 수 있는 바이트(가장 가까운 있는 조상 폴더에서) |
 | `prepare_gpu_library` (WP-104) | 아무것도 안 함(`None`) | `embedded-vulkan` 이면 `vulkan-1.dll` 을 System32 에서 올린다. 없으면 `_putenv_s("GGML_DISABLE_VULKAN", "1")` 하고 CPU 로 돈다는 말을 돌려준다. 엔진 스레드에서 llama.cpp 를 처음 부르기 직전에 한 번(`OnceLock`) 부른다. refdesk.exe 는 `vulkan-1.dll` 을 지연 로드한다(`crates/app/build.rs`) |
 | `fonts::named_font` / `fonts::cjk_font` — MuPDF 가 이름으로 찾는 글꼴(CSS `font-family`, 내장되지 않은 PDF 글꼴) | `None` — mupdf 의 `system-fonts`(font-kit + fontconfig)가 답한다 | mupdf 의 `system-fonts` 는 끈다(없는 이름마다 설치된 글꼴 파일을 전부 읽었다 — Markdown 하나에 2분 반). DirectWrite(`dwrote`)의 가족 이름 조회 → PostScript 이름 표(처음 필요할 때 한 번, 글꼴의 정보 문자열로) → `name_guesses`(`ArialMT`, `Arial,Bold`, 부분 집합 접두사). 찾은 것·못 찾은 것 모두 (이름, 굵기, 기울임)별로 프로세스 동안 캐시. CJK 는 `cjk_names` 표(Batang, Gulim, MS-Mincho … 뒤에 Malgun Gothic, Yu Gothic 등) (WP-103) |
 | `fonts::fallback_font` — 글리프가 없을 때(MuPDF 의 fallback 요청) | font-kit `select_best_match`: Noto CJK KR, Noto Sans KR, NanumGothic, UnDotum, Malgun Gothic / Noto Sans CJK JP … / Noto Sans Symbols2 … | DirectWrite: 한글·한자 Malgun Gothic, 가나 Yu Gothic·Meiryo·MS Gothic, 기호 Segoe UI Symbol·Segoe UI Emoji. 양쪽 모두 (문자 체계, 굵기)별 캐시 (WP-103) |
@@ -880,6 +881,56 @@ winit 의 호출은 이미 정해진 값을 만나 아무것도 바꾸지 않는
 끌어다 놓기(PORT-11, OPEN-8)는 `windows::draw_window` 가 그 창의 `raw.dropped_files` 를 `windows::dropped_actions` 로 바꾼다:
 폴더는 `OpenFolder`(작업 폴더), 파일은 한 번의 `OpenFiles` — 명령줄로 받은 것과 같다. 놓은 창이 초점을 받아 그 창에 열린다.
 운영체제와 무관한 코드다(Wayland 에서는 그 이벤트가 오지 않을 뿐).
+
+### 4.19 models — 모델 목록과 받기 (WP-107, TR-20 ~ 24)
+
+받을 수 있는 모델과 받는 방법이 **앱 안 한 곳**에만 있다. Linux 스크립트, Windows 설치 프로그램과 시작 메뉴는 `refdesk --install-model` 을 부르기만 한다.
+모델이나 엔진이 바뀌면 목록의 줄을 고친다.
+
+```rust
+// core::models (models/mod.rs, catalog.rs, download.rs, http.rs)
+pub struct ModelFile { pub name: &'static str, pub url: &'static str, pub size: u64, pub sha256: &'static str }
+pub struct CatalogModel {
+    pub id: &'static str,             // "translategemma-4b-it-q4_k_m"
+    pub title: &'static str,          // "TranslateGemma 4B (Q4_K_M)" — 화면에 그대로
+    pub files: &'static [ModelFile],  // 지금은 하나. 여러 파일을 쓰는 엔진이 오면 늘린다
+    pub source: &'static str,         // 모델 페이지(https)
+    pub license: &'static str,        // "Gemma Terms of Use"
+    pub license_url: &'static str,    // https://ai.google.dev/gemma/terms
+}
+pub const CATALOG: &[CatalogModel];
+pub fn default_model() -> &'static CatalogModel;          // CATALOG[0]. `[translate] fallback_model` 의 기본값도 이것의 파일 이름
+pub enum Installed { Missing, Partial { bytes: u64 }, Present(PathBuf), Unverified(PathBuf) }
+pub fn installed(model: &CatalogModel, models_dir: &Path) -> Installed;   // 파일 크기만 본다(싸다). 해시는 받을 때만
+
+pub enum DownloadEvent { Checking, Started { total: u64, from: u64 }, Progress { done: u64, total: u64 }, Verifying, Done(PathBuf) }
+pub enum DownloadError { AlreadyInstalled(PathBuf), Unverified(PathBuf), NoSpace { need: u64, free: u64 },
+                         Network(String), Http(u16), WrongSize { expected: u64, got: u64 }, WrongHash, Io(String), Cancelled }
+pub trait Fetch: Send + Sync {                            // 테스트는 가짜를 넣는다
+    /// GET url. from > 0 이면 `Range: bytes=from-`. 리디렉션은 따라간다.
+    fn get(&self, url: &str, from: u64) -> Result<FetchResponse, DownloadError>;
+}
+pub struct FetchResponse { pub status: u16, pub length: Option<u64>, pub body: Box<dyn Read + Send> }
+pub struct HttpFetch;                                      // ureq (models/http.rs, R-12)
+pub fn download(model: &CatalogModel, models_dir: &Path, env: &DownloadEnv, cancel: &AtomicBool,
+                on_event: &mut dyn FnMut(DownloadEvent)) -> Result<PathBuf, DownloadError>;
+pub struct DownloadEnv { pub fetch: Arc<dyn Fetch>, pub free_space: fn(&Path) -> io::Result<u64> }   // 기본: HttpFetch, platform::free_space
+pub struct DownloadJob;                                    // TranslateJob 처럼: 작업 스레드 하나, snapshot(), cancel(). drop 하면 취소
+```
+
+- **받기 순서**(`download`, 파일마다): 대상 이름이 있으면 크기가 맞으면 `AlreadyInstalled`, 다르면 `Unverified`(덮어쓰지 않는다 — 사용자가 둔 파일일 수 있다).
+  받는 중의 파일은 모델 폴더의 `.<이름>.part`(점으로 시작해 모델 목록에 나오지 않는다. 예전 `install-model.ps1` 과 같은 이름이라 그것이 받다 만 것도 이어진다).
+  필요한 공간(전체 − 이미 받은 것 + 여유 64MB)이 `free_space` 보다 크면 요청 전에 `NoSpace`.
+  `.part` 가 있으면 그 길이부터 `Range` 로 묻는다: 206 이면 뒤에 붙이고, 200 이면(범위를 무시한 서버) 처음부터 다시 쓰고, 416 이면 받은 것이 다 됐다고 보고 확인으로 간다.
+  1MiB 씩 쓰며 조각마다 `cancel` 을 보고, 진행은 0.1초나 1% 마다 한 번만 알린다. 끝나면 길이(`WrongSize`)와 SHA-256(`WrongHash`, 파일 전체를 다시 읽는다)을 확인하고,
+  틀리면 `.part` 를 지운다. 맞으면 `.part` 를 대상 이름으로 rename(R-8 과 같은 생각). 연결이 끊기거나 취소되면 `.part` 는 남는다(다음에 이어 받는다).
+- **HTTP**(`HttpFetch`): 목록의 주소는 모두 `https://`(테스트가 본다). Hugging Face 는 CDN 으로 리디렉션하므로 따라간다(최대 10). 연결 제한 15초, 읽기는 조각마다 60초,
+  전체 제한은 없다(2.5GB). `User-Agent: refdesk/<버전>`. TLS 는 rustls + `webpki-roots`(이미 빌드에 있다). 프록시는 ureq 의 환경 변수 읽기(`HTTPS_PROXY`·`ALL_PROXY`·`NO_PROXY`).
+  Windows 의 시스템 프록시 설정(인터넷 옵션)은 읽지 않는다 — 안내서에 적는다. ureq API 는 기억으로 쓰지 않고 `~/.cargo/registry` 의 `ureq-3.5.x` 소스를 읽는다.
+- **목록의 지금 한 줄**: TranslateGemma 4B Q4_K_M(`mradermacher/translategemma-4b-it-GGUF`, revision `d37868f759d2f817a43d28dd80cf9f982ffa62fd`,
+  `translategemma-4b-it.Q4_K_M.gguf`, SHA-256 `81200d03e843d2ec1ece6eeafe7d13cb6e5211e1fcd336ade55790b683a08330`) — 예전 두 스크립트의 값 그대로. 크기는 그 파일의 바이트 수(구현할 때 HTTP `HEAD` 로 한 번 재서 적는다, 약 2.5GB).
+- **라이선스**: refdesk 는 모델을 배포하지 않는다(사용자의 PC 가 Hugging Face 에서 직접 받는다). 그래서 받기 전 동의(TR-21)와 약관 링크가 필요하고, 모델을 묶음·릴리스에 넣지 않는다.
+- 테스트는 인터넷을 쓰지 않는다. `download` 는 가짜 `Fetch` 와 가짜 `free_space` 로, `HttpFetch` 는 테스트가 직접 띄운 가짜 서버(`127.0.0.1:0`, `http://`)로 본다(Range, 206/200/416, 리디렉션).
 
 ### 4.12 testutil — 테스트용 PDF
 
@@ -1133,6 +1184,11 @@ pub fn dispatch(state: &mut AppState, action: Action, ctx: &egui::Context);
 - 링크 위에서는 링크 미리보기(§5.5)가 우선이고 단어 팝업은 뜨지 않는다. 끄는 중, 메뉴·검색 입력·명령 팔레트가 열려 있을 때도 뜨지 않는다.
 - 캐시에 있으면 작업을 만들지 않고 바로 보인다. 끝난 번역은 캐시에 넣고, 캐시는 바뀐 뒤 몇 초 묶어서 저장한다.
 - 비교 탭의 뷰에서는 동작하지 않는다(P2).
+- **모델 받기**(WP-107, TR-20 ~ 23, `overlays/model_download.rs`): 상태는 앱 전체에 하나(`AppState.translate.download`), 한 번에 하나만 받는다. 명령 `view.translate_model_download`("모델 받기…") — "보기 ▸ 번역 모델" 하위 메뉴의 모델 목록 아래(구분선 뒤), 팔레트. 내장 엔진이 없는 빌드에서는 보이지 않는다. 모델이 없다는 안내(팝업·상태 표시줄 단추의 설명)는 이 명령을 말하고, 번역 팝업의 그 안내에는 "모델 받기…" 단추가 있다.
+  - 받기 화면(egui 창 하나, 모달): 모델 이름·크기·출처 링크·라이선스 링크(브라우저로)·"refdesk 에 포함되지 않은 제3자 모델이며 받으면 그 약관에 동의하는 것"·모델 폴더와 남은 공간, "동의하고 받기"/"취소". 이미 있으면 "이미 받았습니다"와 "폴더 열기"/"닫기", 받다 만 것이 있으면 "이어서 받습니다(N GB 받음)". 받는 중에 다시 열면 진행을 보인다.
+  - 받는 동안: 상태 표시줄에 "번역 모델 받는 중 37% · 0.9 / 2.5 GB" 와 "멈추기", 확인 중이면 "받은 파일 확인 중…". 창은 닫아도 받기는 계속된다. 앱이 끝나면 취소(`.part` 는 남는다).
+  - 끝나면: 알림 "번역 모델을 받았습니다", 모델 목록을 다시 읽고, 번역 모드가 켜져 있고 모델이 없어 실패한 상태였으면 모델 올리기를 다시 시작한다. 실패는 알림에 이유(연결이면 "다시 받으면 이어서 받습니다").
+  - 시험을 위해 `DownloadEnv` 를 `AppState` 에 둔다(기본 `HttpFetch`, 테스트는 가짜).
 
 ### 5.13 키를 가져가는 모드
 
@@ -1253,7 +1309,7 @@ GitHub Releases 에 Linux 묶음과 함께 `refdesk-<버전>-x86_64-windows-setu
 3. `dumpbin /dependents`: `vulkan-1.dll` 은 지연 로드 쪽에만 있어야 한다. 가져오는 DLL 마다 재배포 폴더에 있으면 묶음에 넣고
    (그 DLL 이 가져오는 것도 같은 규칙으로), `api-ms-win-*`·System32 에 있는 것은 Windows 의 것, 그 밖은 멈춘다.
    지금 들어가는 것: `msvcp140.dll`, `vcruntime140.dll`, `vcruntime140_1.dll`. 정적 런타임은 쓰지 않는다(mupdf-sys 의 MSBuild 가 `/MD`).
-4. 폴더 `refdesk-<버전>\`: `refdesk.exe`, 위 DLL, `install-model.ps1`, `LICENSE.txt`, `THIRD-PARTY-NOTICES.md`
+4. 폴더 `refdesk-<버전>\`: `refdesk.exe`, 위 DLL, `LICENSE.txt`, `THIRD-PARTY-NOTICES.md`
    (= 저장소의 `THIRD-PARTY-NOTICES-windows.md`), `README.txt`(`packaging/windows/README.txt`, 영어·한국어, `@VERSION@` 을 바꾼다).
    글 파일은 git 이 어떻게 꺼냈든 CRLF·UTF-8(BOM 없음)로 쓴다. 모든 파일 시각은 `SOURCE_DATE_EPOCH`(기본: 마지막 커밋 시각).
    묶은 `refdesk.exe --version` 이 `refdesk <버전>` 인지 본다.
@@ -1270,7 +1326,8 @@ GitHub Releases 에 Linux 묶음과 함께 `refdesk-<버전>-x86_64-windows-setu
 | 권한·위치 | `PrivilegesRequired=lowest`, `{autopf}\refdesk` = `%LOCALAPPDATA%\Programs\refdesk`. x64 만, Windows 10 이상 |
 | AppId | `{0D719C2E-3DD2-466F-B7FC-28C0AB055060}`(바꾸지 않는다). 제거 항목 `HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\{AppId}_is1` |
 | 언어 | 영어, 한국어(Inno 의 `Languages\Korean.isl`. 없으면 컴파일을 멈춘다). Windows 표시 언어로 고르고 처음에 묻는다 |
-| 시작 메뉴 | `refdesk\refdesk.lnk`(AppUserModelID `desafin.refdesk` = `app::platform::APP_USER_MODEL_ID`, 테스트가 비교), `refdesk\번역 모델 설치.lnk`·`Install the translation model.lnk`(`powershell -NoExit -NoLogo -NoProfile -ExecutionPolicy Bypass -File "{app}\install-model.ps1"`) |
+| 시작 메뉴 | `refdesk\refdesk.lnk`(AppUserModelID `desafin.refdesk` = `app::platform::APP_USER_MODEL_ID`, 테스트가 비교), `refdesk\번역 모델 설치.lnk`·`Install the translation model.lnk`(`"{app}\refdesk.exe" --install-model` — 앱의 모델 받기 화면, WP-107) |
+| 마지막 화면 | "refdesk 실행"(기본 켜짐), "번역 모델 받기 (약 2.5GB, 인터넷 필요)"(기본 꺼짐, `--install-model`, `skipifsilent`). 모델 폴더 `{localappdata}\refdesk\models` 에 `*.gguf` 가 하나라도 있으면 보이지 않는다(`Check`, 파일 이름을 설치 스크립트에 적지 않는다). 둘 다 고르면 나중에 뜬 쪽이 단일 인스턴스로 넘긴다 |
 | 바탕 화면 | 선택 작업, 기본 꺼짐 |
 | ProgID | `HKCU\Software\Classes\refdesk.pdf`, `refdesk.markdown`: 이름(설치 언어의 "PDF 문서"/"Markdown 문서"), `DefaultIcon` `"…\refdesk.exe",0`, `shell\open\command` `"…\refdesk.exe" "%1"` |
 | 연결 프로그램 | `HKCU\Software\Classes\.pdf\OpenWithProgids` 에 `refdesk.pdf`, `.md`·`.markdown` 에 `refdesk.markdown`(빈 REG_SZ — Inno 의 `ValueType: none` 은 값을 만들지 않는다) |
