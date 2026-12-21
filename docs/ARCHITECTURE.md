@@ -1300,6 +1300,25 @@ pub fn dispatch(state: &mut AppState, action: Action, ctx: &egui::Context);
   Windows 에서 절대 경로가 아니다). 한쪽에서만 뜻이 있는 테스트(실행 비트, 셸 스크립트, 이름 있는 파이프)는 `#[cfg(unix)]`·`#[cfg(windows)]` 로 가르고,
   `platform` 의 판단 로직(위험한 형식, 이름 규칙, 경로 키)은 운영체제와 상관없이 돌 수 있게 순수 함수로 만들어 양쪽 규칙을 다 테스트한다.
 
+**일하는 스레드를 기다리는 테스트**(WP-108). 창 없는 테스트는 sleep 이나 늘린 제한 시간으로 기다리지 않고, 앱이 요청한 다시 그리기마다
+프레임을 하나 돌리고 조건을 본다(`views::test_support::Repaints` 의 `wait_one`·`wait_until`, 각 셸의 `frames_until`·`until`).
+
+- `Repaints` 는 eframe 이 다음 프레임을 돌릴 때에만 깨운다. 지금 그리라는 요청은 바로 깨우고, `request_repaint_after`(알림 타이머,
+  입력 지연, 폴링)는 그 시간이 실제로 지난 뒤에 깨운다. 두 패스 전에 한 요청은 eframe 처럼 버린다(`run.rs` 의 `RequestRepaint`).
+  그래서 결과를 놓고도 다시 그리기를 요청하지 않는 작업자는, 앱의 다른 타이머가 실제 앱도 깨웠을 경우가 아니면 테스트에서 시간 초과로 드러난다.
+  나중 요청을 지금 요청처럼 받으면 기다리는 동안 프레임이 쉬지 않고 돌고, 프레임마다 가는 테스트 시계가 앱의 타이머를 다 써 버린다 —
+  Windows 러너에서 캡처 저장 알림(6초)이 테스트 시계로 몇십 ms 만에 사라져 "timed out waiting for the save" 로 실패한 원인이다.
+- 테스트 시계(`RawInput::time`)는 테스트가 직접 옮긴다(`time += …`, `pass_input_delay`). 프레임 수로 시간을 흘려보내지 않는다.
+- 작업자는 결과를 먼저 놓고(inbox, 스냅숏) 그다음 다시 그리기를 요청한다. egui 는 다음 패스 전의 두 번째 요청을 콜백 없이 합치지만
+  그 패스 시작에 다시 알리고(`outstanding`), eframe 은 한 패스 늦은 요청까지 받으므로 이 순서면 깨우기를 잃지 않는다.
+  이 계약은 `views::test_support` 의 테스트가 고정한다.
+- 작업 스레드와 겨루지 않는다. 프레임 사이에 지나가 버릴 수 있는 잠깐의 상태(예: "작업이 b.pdf 에 있다")를 기다리려면 가짜 백엔드로
+  작업을 그 상태에 붙잡아 둔다(`fake::Log` 의 `manual`, 필요한 만큼만 `feed`). 일시정지처럼 프레임에서 작업에 전해지는 것은 작업을
+  풀어 주기 전에 프레임을 한 번 돌려 전한다.
+- 불안정이 의심되면 부하를 주고 반복한다: 코어 수의 두 배쯤 되는 바쁜 프로세스를 띄우고 테스트 바이너리를 여러 번(다른
+  `--test-threads` 로도) 돌린다. 원인을 찾으려고 넣은 지연·로그는 고친 뒤 뺀다. 벽시계로 재는 시간 예산 테스트(`panels::toc`·`overlays::palette` 의
+  "cheap"·"quickly")는 이런 과부하에서 실패할 수 있다(평소 부하·CI 에서는 실패한 적 없음).
+
 ## 9. Windows 빌드와 확인
 
 **도구**(가상 머신과 GitHub 러너 같음): Visual Studio 2022 빌드 도구(MSVC, MSBuild — `mupdf-sys` 가 MuPDF 를 `msbuild` 로 빌드한다),
