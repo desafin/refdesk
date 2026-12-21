@@ -63,6 +63,9 @@ The popup and the status bar explain what is wrong, for example:
 - **The model … is not installed. Get it in a terminal: ollama pull …** — download the model.
 - **The translation server is unavailable and the local fallback failed** — see
   [The local fallback model](#the-local-fallback-model).
+- **No model file** — download the model file the built-in engine or the local fallback uses
+  ([Downloading the model](#downloading-the-model)). The popup's **Download a Model…** button opens
+  the download dialog.
 
 ## Setting up a translation engine
 
@@ -112,8 +115,9 @@ gpu_layers = "all"                     # GPU builds only; 0 = processor only
 ```
 
 Put model files in `~/.local/share/refdesk/models/` (on Windows `%LOCALAPPDATA%\refdesk\models\`),
-or set `models_dir`. The model is unloaded when translation mode is turned off or not used for a
-while.
+or set `models_dir`. The default model is downloaded inside refdesk
+([Downloading the model](#downloading-the-model)). The model is unloaded when translation mode is
+turned off or not used for a while.
 
 The engine in the release downloads needs a processor with AVX2 (most PCs from 2013 on). On an
 older processor, and on some Atom and Celeron models, refdesk may close when it starts translating
@@ -123,23 +127,40 @@ with the built-in engine; use Ollama or another server instead.
 
 With `backend = "ollama"` or `"openai"`, refdesk switches to a local model file when the server
 cannot be reached; the status bar then shows **Using the local fallback model**. The model file is
-not included in the download. To install it, first read and accept Google's
-[Gemma Terms](https://ai.google.dev/gemma/terms), then run `./install-model.sh` in the unpacked
-release folder, or `refdesk-install-model` after installing the `.deb`. It downloads about 2.5 GB
-to `~/.local/share/refdesk/models/` and checks the file.
-
-On Windows choose **refdesk ▸ Install the translation model** in the Start menu, or, with the zip
-download, run this in the refdesk folder:
-
-```text
-powershell -ExecutionPolicy Bypass -File install-model.ps1
-```
-
-It asks you to type `AGREE`, downloads the model to `%LOCALAPPDATA%\refdesk\models\` and checks
-it; an interrupted download continues the next time. The window stays open so you can read the
-result.
+not included in the download; get it with [Downloading the model](#downloading-the-model).
 
 Set `offline_fallback = false` to turn the fallback off.
+
+### Downloading the model
+
+The default model of the built-in engine and the local fallback (TranslateGemma 4B, about 2.5 GB)
+is downloaded inside refdesk. Choose **View ▸ Translation Model ▸ Download a Model…**, or
+**Download a Model…** in the command palette, to open the download dialog. These open the same
+dialog (in the refdesk that is already running, if there is one):
+
+- Windows: **refdesk ▸ Install the translation model** in the Start menu, and **Download the
+  translation model** on the installer's last page
+- Linux: `refdesk-install-model` after installing the `.deb`, `./install-model.sh` in the unpacked
+  release folder
+- Anywhere: `refdesk --install-model`
+
+The dialog shows the model's name, size, source and license (the
+[Gemma Terms](https://ai.google.dev/gemma/terms); click to open them in the browser). The model is
+a third-party model that is not part of refdesk; clicking **Accept and Download** means that you
+accept its terms. The consent is not remembered: refdesk asks every time.
+
+refdesk stays usable while it downloads. The status bar shows the progress (percent, downloaded
+and total size) and **Stop**; closing the dialog does not stop the download. When you stop it,
+close refdesk or lose the connection, what was downloaded stays and the next download continues
+it. A finished file goes into the models folder only after its size and SHA-256 were checked (a
+wrong one is removed and reported), and is used right away, without a restart. Another file of
+the same name in the models folder is never overwritten, and too little disk space is reported
+before the download starts.
+
+This download is the only time refdesk connects to the internet. Your PC downloads the model from
+Hugging Face over HTTPS. If you need a proxy, set `HTTPS_PROXY` (or `ALL_PROXY`) to its address
+and list the hosts to reach directly in `NO_PROXY`. Windows' own proxy setting (Internet Options)
+is not read.
 
 ### All `[translate]` settings
 

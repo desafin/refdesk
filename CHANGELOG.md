@@ -6,6 +6,22 @@ All notable changes to refdesk are listed here. The format follows
 
 ## [Unreleased]
 
+### Translation
+
+- refdesk now downloads the translation model itself. **View ▸ Translation Model ▸ Download a
+  Model…** (also in the command palette, and as a button where a translation fails for want of
+  the model) shows the model, its size, its source and its license, and downloads it (about
+  2.5 GB) only after you click **Accept and Download**. The status bar shows the progress with
+  **Stop**, refdesk stays usable meanwhile, and a stopped or broken download continues the next
+  time. The file is checked (size and SHA-256) before it is used, and is used right away.
+- `refdesk --install-model` opens the same dialog, in the refdesk that is already running if there
+  is one. The Start menu's **Install the translation model**, the new **Download the translation
+  model** choice on the last page of the Windows installer (off by default, not shown when a model
+  is there), `refdesk-install-model` (.deb) and `install-model.sh` (tar.gz) all run it.
+  `install-model.ps1` is gone from the Windows downloads.
+- This download is the only time refdesk connects to the internet. A proxy is taken from
+  `HTTPS_PROXY`, `ALL_PROXY` and `NO_PROXY`.
+
 ## [0.6.0] - 2026-12-18
 
 ### Capture

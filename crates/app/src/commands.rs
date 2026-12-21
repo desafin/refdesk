@@ -941,6 +941,19 @@ pub static COMMANDS: &[Command] = &[
         action: |_| Some(Action::ClearPretranslations { confirmed: false }),
     },
     Command {
+        id: MODEL_DOWNLOAD_COMMAND,
+        name_key: "cmd.view.translate_model_download",
+        menu: MenuGroup::View,
+        shortcut: None,
+        aliases: &[],
+        enabled: always,
+        action: |_| {
+            Some(Action::ModelDownload(
+                crate::overlays::model_download::DownloadAction::Show,
+            ))
+        },
+    },
+    Command {
         id: "view.toggle_breadcrumb",
         name_key: "cmd.view.toggle_breadcrumb",
         menu: MenuGroup::View,
@@ -1321,6 +1334,20 @@ pub static VIEW_MENU: &[SelectionMenuEntry] = &[SelectionMenuEntry {
     enabled: |_| true,
     action: Action::CopyLocation,
 }];
+
+/// "Download a Model…" (WP-107, TR-20). Its row is drawn in "View ▸ Translation Model ▸", not in
+/// the View menu itself, and is hidden without the embedded engine ([`hidden`]).
+pub const MODEL_DOWNLOAD_COMMAND: &str = "view.translate_model_download";
+
+/// Whether the command `id` is left out of the menus and the palette in this executable.
+pub fn hidden(id: &str) -> bool {
+    hidden_in(id, crate::overlays::model_download::offered())
+}
+
+/// [`hidden`] for an executable with (`embedded`) or without the embedded translation engine.
+pub fn hidden_in(id: &str, embedded: bool) -> bool {
+    id == MODEL_DOWNLOAD_COMMAND && !embedded
+}
 
 /// The command with this identifier.
 pub fn command(id: &str) -> Option<&'static Command> {

@@ -13,6 +13,7 @@ pub mod layout;
 pub mod link;
 pub mod markdown;
 pub mod model;
+pub mod models;
 pub mod nav;
 pub mod outline;
 pub mod platform;

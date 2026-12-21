@@ -223,8 +223,12 @@ fn menu_bar(ui: &mut Ui, state: &AppState, index: usize, queue: &mut Vec<Action>
         for group in MenuGroup::ALL {
             ui.menu_button(tr(group.name_key()), |ui| {
                 for command in commands::in_menu(group) {
-                    // Drawn in "Capture Settings ▸" below.
-                    if CAPTURE_SETTINGS.contains(&command.id) {
+                    // Drawn in "Capture Settings ▸" below; "Download a Model…" in "Translation
+                    // Model ▸" (or nowhere without the embedded engine).
+                    if CAPTURE_SETTINGS.contains(&command.id)
+                        || command.id == commands::MODEL_DOWNLOAD_COMMAND
+                        || commands::hidden(command.id)
+                    {
                         continue;
                     }
                     let mut button = egui::Button::new(tr(command.name_key));
@@ -413,6 +417,7 @@ pub fn show_window(
         crate::overlays::pretranslate::show_confirm(ui.ctx(), state, queue);
         crate::views::links::show_open_confirm(ui.ctx(), state, queue);
         help::show_about(ui.ctx(), state, queue);
+        crate::overlays::model_download::show_dialog(ui.ctx(), state, queue);
     }
     let Some(window) = state.windows.get(window_index) else {
         return;
@@ -466,6 +471,7 @@ pub fn show_window(
     });
     show_status_notice(ui, state, bar.response.rect);
     crate::panels::project::show_status(ui, state, bar.response.rect, queue);
+    crate::overlays::model_download::show_status(ui, state, bar.response.rect, queue);
 
     if toc_open {
         // The sidebar: the explorer above, the contents of this window's focused tab below

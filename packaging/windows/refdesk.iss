@@ -80,8 +80,10 @@ Name: "korean"; MessagesFile: "compiler:Languages\Korean.isl"
 [CustomMessages]
 english.InstallModel=Install the translation model
 korean.InstallModel=번역 모델 설치
-english.InstallModelComment=Download the model of refdesk's built-in translation engine (about 2.5 GB)
-korean.InstallModelComment=refdesk 내장 번역 엔진의 모델을 받는다(약 2.5GB)
+english.InstallModelComment=Open refdesk to download the model of its built-in translation engine (about 2.5 GB)
+korean.InstallModelComment=refdesk 를 열어 내장 번역 엔진의 모델을 받는다(약 2.5GB)
+english.DownloadModel=Download the translation model (about 2.5 GB, needs the internet)
+korean.DownloadModel=번역 모델 받기 (약 2.5GB, 인터넷 필요)
 english.AppComment=Read and compare technical PDF and Markdown documents
 korean.AppComment=기술 PDF·Markdown 문서를 나란히 읽고 비교한다
 english.PdfType=PDF document
@@ -97,10 +99,15 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 [Files]
 Source: "{#StageDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs
 
+[InstallDelete]
+; Earlier versions had a PowerShell script for the model; refdesk downloads it itself now
+; (refdesk --install-model, WP-107).
+Type: files; Name: "{app}\install-model.ps1"
+
 [Icons]
 Name: "{group}\refdesk"; Filename: "{app}\{#AppExe}"; WorkingDir: "{app}"; Comment: "{cm:AppComment}"; AppUserModelID: "{#AppUserModelID}"
-; -NoExit: the window stays open after the script, so its last message can be read.
-Name: "{group}\{cm:InstallModel}"; Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoExit -NoLogo -NoProfile -ExecutionPolicy Bypass -File ""{app}\install-model.ps1"""; WorkingDir: "{app}"; IconFilename: "{app}\{#AppExe}"; Comment: "{cm:InstallModelComment}"
+; refdesk's own dialog that downloads the model (in the running refdesk if there is one).
+Name: "{group}\{cm:InstallModel}"; Filename: "{app}\{#AppExe}"; Parameters: "--install-model"; WorkingDir: "{app}"; Comment: "{cm:InstallModelComment}"; AppUserModelID: "{#AppUserModelID}"
 Name: "{autodesktop}\refdesk"; Filename: "{app}\{#AppExe}"; WorkingDir: "{app}"; Comment: "{cm:AppComment}"; AppUserModelID: "{#AppUserModelID}"; Tasks: desktopicon
 
 [Registry]
@@ -145,8 +152,25 @@ Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\App Paths\{#AppEx
 
 [Run]
 Filename: "{app}\{#AppExe}"; Description: "{cm:LaunchProgram,refdesk}"; Flags: nowait postinstall skipifsilent
+; Off unless chosen, and not offered when a model is there already (NoModelYet). With both
+; chosen, the later refdesk hands its request to the one already running.
+Filename: "{app}\{#AppExe}"; Parameters: "--install-model"; Description: "{cm:DownloadModel}"; Flags: nowait postinstall skipifsilent unchecked; Check: NoModelYet
 
 [Code]
+// Whether refdesk's models folder has no model file (*.gguf) yet. File names are not written
+// here: the list of models is in refdesk (docs/ARCHITECTURE.md §4.19).
+function NoModelYet(): Boolean;
+var
+  FindRec: TFindRec;
+begin
+  Result := True;
+  if FindFirst(ExpandConstant('{localappdata}\refdesk\models\*.gguf'), FindRec) then
+  begin
+    Result := False;
+    FindClose(FindRec);
+  end;
+end;
+
 // Runs PowerShell on the refdesk processes started from this installation's refdesk.exe ($p) and
 // returns its exit code.
 function OnRunningRefdesk(Action: String): Integer;

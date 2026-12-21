@@ -10,9 +10,13 @@ Starting
   Click "More info", then "Run anyway".
 
 Translation model (optional, about 2.5 GB)
-  The built-in translation engine needs a model file. Download it with:
-    powershell -ExecutionPolicy Bypass -File install-model.ps1
-  It goes to %LOCALAPPDATA%\refdesk\models. Ollama or an OpenAI-compatible server also work.
+  The built-in translation engine needs a model file. Download it in refdesk with
+  View > Translation Model > Download a Model..., the Start menu's "Install the translation
+  model", or:
+    refdesk.exe --install-model
+  It goes to %LOCALAPPDATA%\refdesk\models. refdesk connects to the internet only for this
+  download, after you accept the model's license. A proxy is taken from HTTPS_PROXY (Windows'
+  own proxy setting is not read). Ollama or an OpenAI-compatible server also work.
 
 Your data
   Settings: %APPDATA%\refdesk. Sessions, history, marks, translations and models:
@@ -35,9 +39,12 @@ refdesk @VERSION@ Windows 판 (x86_64)
   "추가 정보"를 누르고 "실행"을 누른다.
 
 번역 모델 (선택, 약 2.5GB)
-  내장 번역 엔진은 모델 파일이 있어야 한다. 이렇게 받는다:
-    powershell -ExecutionPolicy Bypass -File install-model.ps1
-  %LOCALAPPDATA%\refdesk\models 에 들어간다. Ollama 나 OpenAI 호환 서버도 쓸 수 있다.
+  내장 번역 엔진은 모델 파일이 있어야 한다. refdesk 의 보기 > 번역 모델 > 모델 받기...,
+  시작 메뉴의 "번역 모델 설치", 또는 이렇게 받는다:
+    refdesk.exe --install-model
+  %LOCALAPPDATA%\refdesk\models 에 들어간다. refdesk 가 인터넷에 접속하는 것은 모델의
+  라이선스에 동의한 뒤의 이 받기뿐이다. 프록시는 HTTPS_PROXY 를 따른다(Windows 의 프록시
+  설정은 읽지 않는다). Ollama 나 OpenAI 호환 서버도 쓸 수 있다.
 
 사용자 자료
   설정은 %APPDATA%\refdesk, 세션·기록·표시·번역·모델은 %LOCALAPPDATA%\refdesk 에 있다.

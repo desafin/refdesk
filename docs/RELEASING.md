@@ -13,10 +13,10 @@ PR 브랜치의 커밋에는 main CI 실행이 없어 `ci-passed` 가 10분 뒤 
 
 | 파일 | 내용 |
 |---|---|
-| `refdesk-<버전>-x86_64-linux.tar.gz` | `refdesk-<버전>/` 아래 `bin/refdesk`(strip), `share/applications/refdesk.desktop`, `share/icons/hicolor/scalable/apps/refdesk.svg`, `install.sh`, `uninstall.sh`, `LICENSE`, `README.md`, `THIRD-PARTY-NOTICES.md` |
-| `refdesk_<버전>_amd64.deb` | `/usr/bin/refdesk`, `.desktop`, 아이콘, `/usr/share/doc/refdesk/`(copyright, 고지, changelog) |
+| `refdesk-<버전>-x86_64-linux.tar.gz` | `refdesk-<버전>/` 아래 `bin/refdesk`(strip), `share/applications/refdesk.desktop`, `share/icons/hicolor/scalable/apps/refdesk.svg`, `install.sh`, `uninstall.sh`, `install-model.sh`(`bin/refdesk --install-model` 을 부른다), `LICENSE`, `README.md`, `THIRD-PARTY-NOTICES.md` |
+| `refdesk_<버전>_amd64.deb` | `/usr/bin/refdesk`, `/usr/bin/refdesk-install-model`(`refdesk --install-model` 을 부른다), `.desktop`, 아이콘, `/usr/share/doc/refdesk/`(copyright, 고지, changelog) |
 | `refdesk-<버전>-x86_64-windows-setup.exe` | Windows 설치 프로그램(Inno Setup, 사용자 단위, 관리자 권한 없음). `docs/ARCHITECTURE.md` §9.1 |
-| `refdesk-<버전>-x86_64-windows.zip` | `refdesk-<버전>/` 아래 `refdesk.exe`, Visual C++ 런타임 DLL 셋, `install-model.ps1`, `LICENSE.txt`, `THIRD-PARTY-NOTICES.md`(Windows 판), `README.txt` |
+| `refdesk-<버전>-x86_64-windows.zip` | `refdesk-<버전>/` 아래 `refdesk.exe`, Visual C++ 런타임 DLL 셋, `LICENSE.txt`, `THIRD-PARTY-NOTICES.md`(Windows 판), `README.txt` |
 | `SHA256SUMS` | 위 네 파일의 SHA-256(`publish` 작업이 모아 만든다) |
 
 - **Windows x86_64**: Windows 11, Windows 10 22H2. GitHub 의 `windows-latest` 러너에서 `embedded-vulkan` 으로 빌드한다.

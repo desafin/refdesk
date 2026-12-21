@@ -760,14 +760,9 @@ pub const TABLE: &[Row] = &[
         "The translation server is unavailable and the local fallback failed.\nServer: {server}\nLocal model: {local}\n{install}",
     ),
     (
-        "translate.install_model.shell",
-        "기본 모델은 .deb 설치 후 refdesk-install-model, tar 압축 해제 후 ./install-model.sh 로 설치할 수 있습니다. 내장 엔진도 빌드에 포함되어야 합니다.",
-        "Install the default model with refdesk-install-model (.deb) or ./install-model.sh (release tarball); the executable must also include the embedded engine.",
-    ),
-    (
-        "translate.install_model.powershell",
-        "기본 모델은 refdesk 폴더의 install-model.ps1 로 설치할 수 있습니다(PowerShell 에서: powershell -ExecutionPolicy Bypass -File install-model.ps1). 내장 엔진도 빌드에 포함되어야 합니다.",
-        "Install the default model with install-model.ps1 in the refdesk folder (in PowerShell: powershell -ExecutionPolicy Bypass -File install-model.ps1); the executable must also include the embedded engine.",
+        "translate.install_model",
+        "기본 모델은 보기 ▸ 번역 모델 ▸ 모델 받기… 에서 받을 수 있습니다.",
+        "Download the default model with View ▸ Translation Model ▸ Download a Model….",
     ),
     (
         "translate.err.http",
@@ -782,8 +777,8 @@ pub const TABLE: &[Row] = &[
     ("translate.err.cancelled", "취소됨", "Cancelled"),
     (
         "translate.err.model_missing_embedded",
-        "모델 파일이 없습니다({model}). 모델 파일(.gguf)을 {endpoint} 에 두세요",
-        "No model file ({model}). Put a model file (.gguf) in {endpoint}",
+        "모델 파일이 없습니다({model}). 보기 ▸ 번역 모델 ▸ 모델 받기… 로 받거나, 모델 파일(.gguf)을 {endpoint} 에 두세요",
+        "No model file ({model}). Download one with View ▸ Translation Model ▸ Download a Model…, or put a model file (.gguf) in {endpoint}",
     ),
     (
         "translate.err.not_built",
@@ -801,6 +796,136 @@ pub const TABLE: &[Row] = &[
         "Model file: {model}\nEngine: embedded (llama.cpp)\nModels folder: {dir}",
     ),
     ("translate.pretranslated", "미리 번역됨", "Translated ahead"),
+    (
+        "translate.download_model",
+        "모델 받기…",
+        "Download a Model…",
+    ),
+    // The model download (WP-107, TR-20 ~ 23).
+    (
+        "cmd.view.translate_model_download",
+        "모델 받기…",
+        "Download a Model…",
+    ),
+    (
+        "download.title",
+        "번역 모델 받기",
+        "Download a Translation Model",
+    ),
+    ("download.size", "크기: {size}", "Size: {size}"),
+    ("download.source", "출처:", "Source:"),
+    ("download.license", "라이선스:", "License:"),
+    (
+        "download.third_party",
+        "refdesk 에 포함되지 않은 제3자 모델입니다. 받으면 위 라이선스(약관)에 동의하는 것입니다. 모델은 이 PC 가 출처에서 직접 받습니다.",
+        "This is a third-party model that is not part of refdesk. Downloading it means that you accept its license above. Your PC downloads it directly from the source.",
+    ),
+    (
+        "download.folder",
+        "모델 폴더: {dir}",
+        "Models folder: {dir}",
+    ),
+    ("download.free", "남은 공간: {free}", "Free space: {free}"),
+    (
+        "download.no_folder",
+        "모델 폴더를 정할 수 없습니다",
+        "There is no models folder",
+    ),
+    (
+        "download.not_built",
+        "이 실행 파일에는 내장 번역 엔진이 없어 받은 모델을 쓰지 못합니다.",
+        "This executable has no embedded translation engine, so it cannot use the model.",
+    ),
+    (
+        "download.no_space",
+        "디스크 공간이 모자랍니다: {need} 이 필요하고 {free} 남았습니다.",
+        "Not enough disk space: {need} needed, {free} free.",
+    ),
+    (
+        "download.resume",
+        "이어서 받습니다({done} 받음).",
+        "The download continues ({done} already there).",
+    ),
+    (
+        "download.present",
+        "이미 받았습니다.",
+        "Already downloaded.",
+    ),
+    (
+        "download.unverified",
+        "모델 폴더에 같은 이름의 다른 파일이 있습니다: {path}. 그 파일을 옮기거나 지운 뒤 다시 받으세요.",
+        "Another file of the same name is in the models folder: {path}. Move or delete it, then download again.",
+    ),
+    ("download.agree", "동의하고 받기", "Accept and Download"),
+    ("download.cancel", "취소", "Cancel"),
+    ("download.close", "닫기", "Close"),
+    ("download.open_folder", "폴더 열기", "Open Folder"),
+    ("download.stop", "멈추기", "Stop"),
+    (
+        "download.keeps_going",
+        "창을 닫아도 받기는 계속됩니다.",
+        "The download goes on when this window is closed.",
+    ),
+    (
+        "download.status.checking",
+        "번역 모델 받기 준비 중…",
+        "Preparing the model download…",
+    ),
+    (
+        "download.status.running",
+        "번역 모델 받는 중 {percent}% · {done} / {total}",
+        "Downloading the translation model {percent}% · {done} / {total}",
+    ),
+    (
+        "download.status.verifying",
+        "받은 파일 확인 중…",
+        "Checking the downloaded file…",
+    ),
+    (
+        "download.done",
+        "번역 모델을 받았습니다",
+        "The translation model was downloaded",
+    ),
+    (
+        "download.stopped",
+        "모델 받기를 멈췄습니다. 다시 받으면 이어서 받습니다",
+        "The model download stopped. Downloading again continues it",
+    ),
+    (
+        "download.failed",
+        "번역 모델을 받지 못했습니다: {reason}",
+        "Could not download the translation model: {reason}",
+    ),
+    (
+        "download.again_resumes",
+        "다시 받으면 이어서 받습니다.",
+        "Downloading again continues where it stopped.",
+    ),
+    (
+        "download.err.network",
+        "연결 문제({message})",
+        "a connection problem ({message})",
+    ),
+    (
+        "download.err.http",
+        "서버가 HTTP {status} 로 답했습니다",
+        "the server answered HTTP {status}",
+    ),
+    (
+        "download.err.size",
+        "받은 파일의 크기가 다릅니다({got} 바이트, {expected} 바이트여야 함). 받은 파일은 지웠습니다",
+        "the file has the wrong size ({got} bytes instead of {expected}); it was removed",
+    ),
+    (
+        "download.err.hash",
+        "받은 파일의 SHA-256 이 맞지 않습니다. 받은 파일은 지웠습니다",
+        "the file does not match its SHA-256 checksum; it was removed",
+    ),
+    (
+        "download.err.io",
+        "모델 폴더에 쓸 수 없습니다({message})",
+        "cannot write the models folder ({message})",
+    ),
     (
         "cmd.view.pretranslate",
         "백그라운드 번역",
@@ -1516,11 +1641,13 @@ pub const TABLE: &[Row] = &[
   refdesk --find 글 [폴더] [파일...]
   refdesk --diff 이전.pdf 이후.pdf
   refdesk --translate 글
+  refdesk --install-model
 
 옵션:
   --find 글              연 뒤 열린 모든 문서에서 그 글을 찾는다
   --diff A B             두 문서를 비교한다
   --translate 글         설정된 모델로 번역해 출력하고 끝낸다 (창을 띄우지 않는다)
+  --install-model        번역 모델 받기 화면을 연다 (실행 중이면 그 창에서, 혼자만 쓴다)
   --no-single-instance   실행 중인 인스턴스를 찾지 않고 새로 띄운다 (개발용)
   --no-restore           마지막 세션을 복원하지 않는다
   -h, --help             이 도움말을 보인다
@@ -1534,11 +1661,14 @@ pub const TABLE: &[Row] = &[
   refdesk --find text [folder] [file...]
   refdesk --diff old.pdf new.pdf
   refdesk --translate text
+  refdesk --install-model
 
 Options:
   --find text            search all open documents for the text once they are open
   --diff A B             compare two documents
   --translate text       translate the text with the configured model, print it and exit (no window)
+  --install-model        open the dialog that downloads the translation model (in the running
+                         refdesk if there is one; takes no other argument)
   --no-single-instance   start a new instance without looking for a running one (for development)
   --no-restore           do not restore the last session
   -h, --help             show this help
@@ -1587,6 +1717,11 @@ If refdesk is already running, the files open as tabs in its window instead of a
         "cli.translate_alone",
         "--translate 는 다른 인자와 함께 쓸 수 없습니다",
         "--translate cannot be combined with other arguments",
+    ),
+    (
+        "cli.install_model_alone",
+        "--install-model 은 다른 인자와 함께 쓸 수 없습니다",
+        "--install-model cannot be combined with other arguments",
     ),
     (
         "cli.find_with_diff",

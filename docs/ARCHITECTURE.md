@@ -562,7 +562,8 @@ pub fn listen(socket: &Path, on_request: impl Fn(IpcRequest) + Send + 'static) -
 시작 시 `send` 가 `true` 면 그대로 종료. 연결이 안 되는 낡은 소켓 파일은 지우고 새로 연다.
 소켓 경로는 인자로 받는다(`Paths::from_env().socket_path`). `OpenTarget` 은 여기(`core::ipc`)에 있고 app 이 가져다 쓴다.
 명령줄 해석은 app 의 `cli.rs` 에 있다: `refdesk [파일[#page=N]]...`, `--diff A B`, `--no-single-instance`, `--help`, `--version`.
-`--install-model`(WP-107, TR-23)은 혼자만 온다(다른 인자와 함께면 오류). 이 요청을 모르는 예전 인스턴스가 받으면 어떻게 되는지(답 없음 → 보낸 쪽이 스스로 뜨는지)는 구현할 때 확인해 여기에 적는다. 실행 중인 인스턴스가 있으면 `IpcRequest::InstallModel` 을 보내고 끝나며, 받은 쪽은 창을 앞으로 올리고 모델 받기 화면을 연다. 없으면 자기가 뜬 뒤 그 화면을 연다.
+`--install-model`(WP-107, TR-23)은 혼자만 온다(다른 인자와 함께면 오류, `--no-single-instance` 도 안 된다. `--` 뒤면 파일 이름). 실행 중인 인스턴스가 있으면 `IpcRequest::InstallModel`(줄 `{"type":"install_model"}`)을 보내고 끝나며, 받은 쪽은 창을 앞으로 올리고 모델 받기 화면을 연다. 없으면 자기가 뜬 뒤 그 화면을 연다(세션 복원은 평소대로).
+이 요청을 모르는 예전 인스턴스(확인: 0.4.0 릴리스 실행 파일, Xvfb, 2026-12-21)는 `error: unknown variant `install_model`…` 로 답하고 아무것도 하지 않는다. 보낸 쪽의 `send` 는 `false` 라 스스로 뜨고, 소켓은 예전 인스턴스가 잡고 있어 `listen` 이 실패한다(경고만, 요청은 받지 못하는 인스턴스). 그래서 창이 둘이 되고 새 창에 받기 화면이 뜬다. 테스트 `ipc::tests::a_request_type_the_listener_does_not_know_is_refused` 가 그 답을 본다.
 
 ### 4.13 workspace — 작업 폴더
 
@@ -825,7 +826,7 @@ pub(crate) fn ipc_remove_endpoint(endpoint: &Path);
 | `move_entry` | `rename`(지금처럼. 호출자가 먼저 있는지 본다) | `MoveFileExW`(덮어쓰기 없음 — 대상이 있으면 `AlreadyExists`, 대소문자만 다른 자기 자신은 된다). 공유 위반·접근 거부·잠금 위반이면 `replace_file` 처럼 50ms 간격 20번까지. 248자가 넘으면 `\\?\` 를 붙여 부른다 |
 | 이름 규칙(`NameRules::CURRENT`) | `Linux`: `/`·제어 문자만 안 된다(지금 그대로). `.`·`..` 도 안 된다 | `Windows`: `\ / : * ? " < > \|`·제어 문자, 끝의 점·공백, 장치 이름(`CON` `PRN` `AUX` `NUL` `CONIN$` `CONOUT$` `COM0`~`9` `LPT0`~`9` `COM¹²³` `LPT¹²³`, 확장자가 붙어도), 255 UTF-16 단위 초과. `sanitize` 는 `_` 로 바꾸고 끝의 점·공백을 떼고 장치 이름 뒤에 `_`(`CON` → `CON_`, `nul.txt` → `nul_.txt`). `name_key` 는 `:` 뒤(대체 데이터 스트림)와 끝의 점·공백을 떼고 대문자로 |
 | `model_name_is_a_file_name` (WP-104) | 늘 `true` (정확한 이름 → `.gguf` 붙인 이름 → 첫 `.gguf`, 그대로) | `:` 나 Windows 이름에 없는 글자가 있으면 `false` — 폴더에 잇지 않고 첫 `.gguf` 로 (`translategemma:4b` 가 NTFS 스트림을 가리키지 않게) |
-| `free_space` (WP-107) | `statvfs` 의 `f_bavail × f_frsize`(가장 가까운 있는 조상 폴더에서) | `GetDiskFreeSpaceExW` 의 호출자가 쓸 수 있는 바이트(가장 가까운 있는 조상 폴더에서) |
+| `free_space` (WP-107) | `statvfs` 의 `f_bavail × f_frsize`(가장 가까운 있는 조상 폴더에서) | `GetDiskFreeSpaceExW` 의 호출자가 쓸 수 있는 바이트(가장 가까운 있는 조상 폴더에서, 긴 경로는 `\\?\`) |
 | `prepare_gpu_library` (WP-104) | 아무것도 안 함(`None`) | `embedded-vulkan` 이면 `vulkan-1.dll` 을 System32 에서 올린다. 없으면 `_putenv_s("GGML_DISABLE_VULKAN", "1")` 하고 CPU 로 돈다는 말을 돌려준다. 엔진 스레드에서 llama.cpp 를 처음 부르기 직전에 한 번(`OnceLock`) 부른다. refdesk.exe 는 `vulkan-1.dll` 을 지연 로드한다(`crates/app/build.rs`) |
 | `fonts::named_font` / `fonts::cjk_font` — MuPDF 가 이름으로 찾는 글꼴(CSS `font-family`, 내장되지 않은 PDF 글꼴) | `None` — mupdf 의 `system-fonts`(font-kit + fontconfig)가 답한다 | mupdf 의 `system-fonts` 는 끈다(없는 이름마다 설치된 글꼴 파일을 전부 읽었다 — Markdown 하나에 2분 반). DirectWrite(`dwrote`)의 가족 이름 조회 → PostScript 이름 표(처음 필요할 때 한 번, 글꼴의 정보 문자열로) → `name_guesses`(`ArialMT`, `Arial,Bold`, 부분 집합 접두사). 찾은 것·못 찾은 것 모두 (이름, 굵기, 기울임)별로 프로세스 동안 캐시. CJK 는 `cjk_names` 표(Batang, Gulim, MS-Mincho … 뒤에 Malgun Gothic, Yu Gothic 등) (WP-103) |
 | `fonts::fallback_font` — 글리프가 없을 때(MuPDF 의 fallback 요청) | font-kit `select_best_match`: Noto CJK KR, Noto Sans KR, NanumGothic, UnDotum, Malgun Gothic / Noto Sans CJK JP … / Noto Sans Symbols2 … | DirectWrite: 한글·한자 Malgun Gothic, 가나 Yu Gothic·Meiryo·MS Gothic, 기호 Segoe UI Symbol·Segoe UI Emoji. 양쪽 모두 (문자 체계, 굵기)별 캐시 (WP-103) |
@@ -931,6 +932,22 @@ pub struct DownloadJob;                                    // TranslateJob 처�
   `translategemma-4b-it.Q4_K_M.gguf`, SHA-256 `81200d03e843d2ec1ece6eeafe7d13cb6e5211e1fcd336ade55790b683a08330`) — 예전 두 스크립트의 값 그대로. 크기는 그 파일의 바이트 수(구현할 때 HTTP `HEAD` 로 한 번 재서 적는다, 약 2.5GB).
 - **라이선스**: refdesk 는 모델을 배포하지 않는다(사용자의 PC 가 Hugging Face 에서 직접 받는다). 그래서 받기 전 동의(TR-21)와 약관 링크가 필요하고, 모델을 묶음·릴리스에 넣지 않는다.
 - 테스트는 인터넷을 쓰지 않는다. `download` 는 가짜 `Fetch` 와 가짜 `free_space` 로, `HttpFetch` 는 테스트가 직접 띄운 가짜 서버(`127.0.0.1:0`, `http://`)로 본다(Range, 206/200/416, 리디렉션).
+- **구현에서 정한 것(WP-107)**:
+  - 더한 공개 API: `CatalogModel::total_size`, `const fn default_model_file_name()`(`store::config::DEFAULT_FALLBACK_MODEL` 이 이것이다 — 목록의 첫 모델 첫 파일),
+    `part_path(dir, file)`, `SPACE_MARGIN`(64MiB), `PROGRESS_INTERVAL`(0.1초), `DownloadError::resumable()`(`Network`·`Cancelled` — `.part` 가 남은 경우),
+    `DownloadJob::start(model: &'static CatalogModel, dir, env, Notifier)` / `snapshot() -> DownloadSnapshot { state: DownloadState, done, total }` / `cancel()`.
+    `DownloadState` 는 `Checking`·`Running`·`Verifying`·`Done(PathBuf)`·`Failed(DownloadError)`. 끝은 취소된 뒤에도 알린다(앱이 끝을 보게).
+    `models::fake`(`testutil` 기능): 바이트로 만든 모델(`model_of`)과 메모리에서 주는 `FakeFetch`(206/200/416/상태/연결 없음, 끊기, 멈춰 세우기) — app 테스트도 쓴다.
+  - `HttpFetch` 는 unit struct 가 아니라 ureq `Agent` 를 든 구조체다: `HttpFetch::new()`(=`Default`)는 `https_only(true)`(리디렉션도), 환경 변수 프록시.
+    테스트 전용 `HttpFetch::local()` 은 `http://` 를 허용하고 프록시를 끈다(테스트하는 머신의 프록시 설정과 무관하게). ureq 의 `Proxy::try_from_env` 는
+    `ALL_PROXY`·`HTTPS_PROXY`·`HTTP_PROXY`(소문자도)와 `NO_PROXY` 를 읽는다. 이름 풀이도 15초 제한(`timeout_resolve`). Range 헤더는 리디렉션 뒤에도 남는다(ureq-proto 가 요청 헤더를 그대로 옮긴다, 테스트가 본다).
+  - `download` 의 경계: `.part` 가 파일 크기와 같으면 요청 없이 확인으로 간다(예전 `install-model.ps1` 이 다 받고 멈춘 경우). 파일보다 길면 지우고 처음부터.
+    416 은 있는 그대로 확인한다(짧으면 `WrongSize` 로 지워진다). 본문이 오류 없이 일찍 끝나면 `WrongSize` 가 아니라 `Network`("연결이 N 바이트 뒤 끝남")이고 `.part` 는 남는다.
+    받는 중에 파일 크기를 넘으면 거기서 멈추고 `WrongSize`(`.part` 삭제) — 디스크를 채우지 않게. `free_space` 를 읽지 못하면 로그만 남기고 받는다.
+    받는 사이에 대상 이름의 파일이 생기면 덮어쓰지 않고 그 크기로 `AlreadyInstalled`/`Unverified`. 진행은 파일 하나가 끝날 때 한 번 더 알린다.
+  - `platform::free_space` 는 `dir` 이 아직 없어도 된다: 가장 가까운 있는 조상 폴더를 묻는다(Linux `libc::statvfs`, `libc` 는 core 의 unix 대상 의존성 — `Cargo.lock` 에 새 크레이트 없음).
+  - `scripts/install-model.sh` 는 자기 옆의 `bin/refdesk`(tar 폴더), 같은 폴더의 `refdesk`(.deb 의 `/usr/bin/refdesk-install-model`), `PATH` 의 `refdesk` 순서로 찾아
+    `exec refdesk --install-model` 한다. `--help` 는 부를 명령을 `Runs: <경로> --install-model` 로 보인다(`verify-in-container.sh` 와 `main.rs` 의 스크립트 테스트가 본다).
 
 ### 4.12 testutil — 테스트용 PDF
 
@@ -1189,6 +1206,20 @@ pub fn dispatch(state: &mut AppState, action: Action, ctx: &egui::Context);
   - 받는 동안: 상태 표시줄에 "번역 모델 받는 중 37% · 0.9 / 2.5 GB" 와 "멈추기", 확인 중이면 "받은 파일 확인 중…". 창은 닫아도 받기는 계속된다. 앱이 끝나면 취소(`.part` 는 남는다).
   - 끝나면: 알림 "번역 모델을 받았습니다", 모델 목록을 다시 읽고, 번역 모드가 켜져 있고 모델이 없어 실패한 상태였으면 모델 올리기를 다시 시작한다. 실패는 알림에 이유(연결이면 "다시 받으면 이어서 받습니다").
   - 시험을 위해 `DownloadEnv` 를 `AppState` 에 둔다(기본 `HttpFetch`, 테스트는 가짜).
+  - **구현에서 정한 것(WP-107)**: 상태는 `AppState.translate.download: ModelDownloadApp`(`open`, `env: Option<DownloadEnv>` — `None` 이면 받기를 시작할 때 기본값을 만든다,
+    `model`(목록의 기본), `facts: FolderFacts { dir, installed, free }`(화면을 열 때와 받기가 끝날 때 읽는다), `last_error`). 액션은 `Action::ModelDownload(DownloadAction)`:
+    `Show`·`Close`·`Start`·`Stop`·`OpenFolder`·`OpenLink(&'static str)`. 모델 폴더는 `[translate] models_dir`, 없으면 `Paths::models_dir()`(`paths` 가 없으면 받기를 시작할 수 없다).
+  - 화면은 `egui::Modal`(정보 창과 같은 방식)이고 주 창(창 0)에 그린다. Esc·바깥 누르기·"취소"/"닫기"는 닫기만 한다. 남은 공간이 모자란 줄 알면 경고를 보이고 "동의하고 받기"를 끈다.
+    지난 받기의 실패 이유를 다음 받기까지 화면에 보인다. 링크와 "폴더 열기"는 도움말 메뉴의 웹 주소 여는 함수(`views::help::open_path` → `HelpApp.opener`)로 연다.
+    내장 엔진 없는 빌드에서도 `--install-model` 로는 화면이 열리고, "이 실행 파일에는 내장 번역 엔진이 없어…" 를 덧붙인다(메뉴·팔레트·팝업 단추는 숨긴다).
+  - 명령 `view.translate_model_download`(`commands::MODEL_DOWNLOAD_COMMAND`)은 명령 표의 보기 줄이지만 메뉴 막대는 보기 메뉴에 바로 그리지 않고 "번역 모델" 하위 메뉴의 끝
+    (`ModelRow::Download`, 구분선 뒤 — "목록 새로 고침" 아래)에 그린다. `commands::hidden(id)` 가 내장 엔진 없는 빌드에서 참이고 메뉴 막대와 팔레트(`palette::command_items`)가 거른다.
+  - 상태 표시줄: 진행 글(누르면 받기 화면)·돌아가는 표시·"멈추기"를 막대의 오른쪽 절반에, 프로젝트 가져오기 띠가 있으면 왼쪽 절반에 오른쪽 맞춤으로 그린다.
+    상태 알림이 떠 있는 몇 초 동안은 그리지 않는다(같은 자리). 받기 알림은 8초.
+  - 끝났을 때(`translate::model_installed`): 모델 목록을 다시 묻는다. 모델이 올라와 있거나 올라가는 중이 아니면 백엔드를 다시 만든다(내장 엔진은 만들 때 파일을 찾는다).
+    올리기가 실패해 있었고 번역 모드나 백그라운드 번역이 모델을 원하면 다시 올린다. `AlreadyInstalled` 로 끝나도 같다.
+  - 번역 팝업의 "모델 받기…": 실패가 `ModelMissing`(내장 엔진)이거나 `Fallback { local: ModelMissing }` 이고 엔진이 있는 빌드일 때. 팝업은 큐 없이 그려지므로 누르면
+    `TranslateView.download_requested` 를 세우고 다음 `update` 가 액션을 낸다. 대체 실패 문구의 `{install}` 은 "보기 ▸ 번역 모델 ▸ 모델 받기…" 이고, 로컬 오류가 `NotBuilt` 면 비운다.
 
 ### 5.13 키를 가져가는 모드
 
@@ -1326,8 +1357,8 @@ GitHub Releases 에 Linux 묶음과 함께 `refdesk-<버전>-x86_64-windows-setu
 | 권한·위치 | `PrivilegesRequired=lowest`, `{autopf}\refdesk` = `%LOCALAPPDATA%\Programs\refdesk`. x64 만, Windows 10 이상 |
 | AppId | `{0D719C2E-3DD2-466F-B7FC-28C0AB055060}`(바꾸지 않는다). 제거 항목 `HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\{AppId}_is1` |
 | 언어 | 영어, 한국어(Inno 의 `Languages\Korean.isl`. 없으면 컴파일을 멈춘다). Windows 표시 언어로 고르고 처음에 묻는다 |
-| 시작 메뉴 | `refdesk\refdesk.lnk`(AppUserModelID `desafin.refdesk` = `app::platform::APP_USER_MODEL_ID`, 테스트가 비교), `refdesk\번역 모델 설치.lnk`·`Install the translation model.lnk`(`"{app}\refdesk.exe" --install-model` — 앱의 모델 받기 화면, WP-107) |
-| 마지막 화면 | "refdesk 실행"(기본 켜짐), "번역 모델 받기 (약 2.5GB, 인터넷 필요)"(기본 꺼짐, `--install-model`, `skipifsilent`). 모델 폴더 `{localappdata}\refdesk\models` 에 `*.gguf` 가 하나라도 있으면 보이지 않는다(`Check`, 파일 이름을 설치 스크립트에 적지 않는다). 둘 다 고르면 나중에 뜬 쪽이 단일 인스턴스로 넘긴다 |
+| 시작 메뉴 | `refdesk\refdesk.lnk`(AppUserModelID `desafin.refdesk` = `app::platform::APP_USER_MODEL_ID`, 테스트가 비교), `refdesk\번역 모델 설치.lnk`·`Install the translation model.lnk`(`"{app}\refdesk.exe" --install-model` — 앱의 모델 받기 화면, WP-107. 같은 AppUserModelID 라 작업 표시줄 단추가 하나다) |
+| 마지막 화면 | "refdesk 실행"(기본 켜짐), "번역 모델 받기 (약 2.5GB, 인터넷 필요)"(기본 꺼짐, `--install-model`, `skipifsilent`). 모델 폴더 `{localappdata}\refdesk\models` 에 `*.gguf` 가 하나라도 있으면 보이지 않는다(`Check`, 파일 이름을 설치 스크립트에 적지 않는다). 둘 다 고르면 나중에 뜬 쪽이 단일 인스턴스로 넘긴다. 구현(WP-107): `Check: NoModelYet`(`[Code]` 의 `FindFirst`), 두 줄 모두 `nowait` 라 먼저 뜬 쪽이 아직 소켓을 열기 전이면 창이 둘이 될 수 있다(둘 다 고른 경우만). 예전 판의 `{app}\install-model.ps1` 은 `[InstallDelete]` 로 지운다 |
 | 바탕 화면 | 선택 작업, 기본 꺼짐 |
 | ProgID | `HKCU\Software\Classes\refdesk.pdf`, `refdesk.markdown`: 이름(설치 언어의 "PDF 문서"/"Markdown 문서"), `DefaultIcon` `"…\refdesk.exe",0`, `shell\open\command` `"…\refdesk.exe" "%1"` |
 | 연결 프로그램 | `HKCU\Software\Classes\.pdf\OpenWithProgids` 에 `refdesk.pdf`, `.md`·`.markdown` 에 `refdesk.markdown`(빈 REG_SZ — Inno 의 `ValueType: none` 은 값을 만들지 않는다) |

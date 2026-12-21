@@ -222,8 +222,9 @@ pub const DEFAULT_OPENAI_ENDPOINT: &str = "http://127.0.0.1:8080";
 pub const EMBEDDED_ENDPOINT: &str = "in-process";
 /// Default translation model.
 pub const DEFAULT_TRANSLATE_MODEL: &str = "translategemma:4b";
-/// Default local GGUF model used when a translation server is unavailable.
-pub const DEFAULT_FALLBACK_MODEL: &str = "translategemma-4b-it.Q4_K_M.gguf";
+/// Default local GGUF model used when a translation server is unavailable: the file of the
+/// default model of the download list (`models::CATALOG`, WP-107).
+pub const DEFAULT_FALLBACK_MODEL: &str = crate::models::default_model_file_name();
 /// Default context size of the embedded engine, in tokens.
 pub const DEFAULT_CONTEXT_TOKENS: u32 = 4096;
 /// Smallest and largest accepted `context_tokens`.

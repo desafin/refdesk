@@ -6,8 +6,8 @@
 #   SHA256SUMS                                   the same format as on Linux (sha256sum)
 #
 # Both contain refdesk.exe, the Microsoft Visual C++ runtime DLLs it imports (copied from Visual
-# Studio's redistributable folder), install-model.ps1, LICENSE.txt, THIRD-PARTY-NOTICES.md (the
-# Windows one) and README.txt.
+# Studio's redistributable folder), LICENSE.txt, THIRD-PARTY-NOTICES.md (the Windows one) and
+# README.txt. The translation model is downloaded by refdesk itself (refdesk --install-model).
 #
 #   powershell -ExecutionPolicy Bypass -File scripts\package-windows.ps1 [-Features LIST] [-NoBuild]
 #
@@ -239,7 +239,6 @@ try {
 
     Copy-Item -LiteralPath $exe -Destination (Join-Path $stage 'refdesk.exe')
     foreach ($key in $runtime) { Copy-Item -LiteralPath $bundled[$key].FullName -Destination $stage }
-    Copy-Text 'scripts\install-model.ps1' 'install-model.ps1'
     Copy-Text 'LICENSE' 'LICENSE.txt'
     Copy-Text 'THIRD-PARTY-NOTICES-windows.md' 'THIRD-PARTY-NOTICES.md'
     Copy-Text 'packaging\windows\README.txt' 'README.txt'

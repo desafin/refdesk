@@ -43,8 +43,9 @@ run `refdesk.exe`.
 - To make refdesk the default PDF viewer: **Settings ▸ Apps ▸ Default apps ▸ refdesk**, or
   right-click a PDF ▸ **Open with** ▸ **Choose another app** ▸ **refdesk** ▸ **Always**. The
   installer leaves your default apps alone.
-- The built-in translation engine needs a model: **Install the translation model** in the Start
-  menu (or `install-model.ps1` in the zip's folder).
+- The built-in translation engine needs a model: refdesk downloads it after you accept its
+  license (**View ▸ Translation Model ▸ Download a Model…**, or **Install the translation model**
+  in the Start menu).
 - Uninstalling (**Settings ▸ Apps ▸ Installed apps**) removes the program and keeps your data in
   `%APPDATA%\refdesk` and `%LOCALAPPDATA%\refdesk`.
   ([More](docs/guide/en/getting-started.md#windows))

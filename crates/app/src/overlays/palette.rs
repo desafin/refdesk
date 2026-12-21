@@ -263,6 +263,7 @@ pub fn command_items(
 ) -> Vec<CommandItem> {
     let mut items: Vec<CommandItem> = COMMANDS
         .iter()
+        .filter(|command| !commands::hidden(command.id))
         .filter_map(|command| {
             let name = text(lang, command.name_key);
             let english = text(Lang::En, command.name_key);

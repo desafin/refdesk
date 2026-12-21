@@ -6,12 +6,14 @@
 //! `translate_popup` are the translation mode and its popups (TR-1 .. TR-4); `region_zoom` is the
 //! region zoom and the middle-button pan (VIEW-14, VIEW-6); `link_hints` are the keyboard link
 //! hints (LINK-13); `pinned_preview` are the pinned link previews (LINK-14); `pretranslate` is
-//! background translation in a project (TR-15 ~ 19).
+//! background translation in a project (TR-15 ~ 19); `model_download` downloads the translation
+//! model after the user accepts its license (TR-20 ~ 23).
 
 pub mod capture;
 pub mod fuzzy;
 pub mod link_hints;
 pub mod link_preview;
+pub mod model_download;
 pub mod palette;
 pub mod pinned_preview;
 pub mod pretranslate;

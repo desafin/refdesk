@@ -347,7 +347,7 @@ mod script_tests {
 
     #[test]
     fn scripts_have_valid_bash_syntax() {
-        for script in ["install.sh", "uninstall.sh"] {
+        for script in ["install.sh", "uninstall.sh", "install-model.sh"] {
             let status = Command::new("bash")
                 .arg("-n")
                 .arg(scripts_dir().join(script))
@@ -455,6 +455,61 @@ mod script_tests {
             );
         }
         assert_eq!(std::fs::read(&cache).expect("read cache"), b"stale");
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// Puts a copy of install-model.sh at `script` and a stand-in refdesk at `refdesk` that
+    /// prints its arguments.
+    fn model_script_layout(script: &Path, refdesk: &Path) {
+        use std::os::unix::fs::PermissionsExt;
+        for path in [script, refdesk] {
+            std::fs::create_dir_all(path.parent().expect("parent")).expect("mkdir");
+        }
+        std::fs::copy(scripts_dir().join("install-model.sh"), script).expect("copy");
+        std::fs::write(refdesk, "#!/bin/sh\necho \"refdesk $*\"\n").expect("write");
+        for path in [script, refdesk] {
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        }
+    }
+
+    /// The model script only runs the refdesk next to it with `--install-model` (WP-107): in the
+    /// release folder (`bin/refdesk`) and as the .deb installs it (`/usr/bin`, side by side).
+    #[test]
+    fn the_model_script_runs_the_refdesk_next_to_it() {
+        let home = scratch_home("install-model");
+        for (script, refdesk) in [
+            (
+                "tar/refdesk-1/install-model.sh",
+                "tar/refdesk-1/bin/refdesk",
+            ),
+            ("deb/usr/bin/refdesk-install-model", "deb/usr/bin/refdesk"),
+        ] {
+            let (script, refdesk) = (home.join(script), home.join(refdesk));
+            model_script_layout(&script, &refdesk);
+            let output = Command::new(&script)
+                .env("PATH", "/usr/bin:/bin")
+                .output()
+                .expect("run script");
+            assert!(output.status.success(), "{}", script.display());
+            assert_eq!(
+                String::from_utf8_lossy(&output.stdout),
+                "refdesk --install-model\n"
+            );
+            let help = Command::new(&script)
+                .arg("--help")
+                .output()
+                .expect("run script");
+            let text = String::from_utf8_lossy(&help.stdout);
+            assert!(
+                text.contains(&format!("Runs: {} --install-model", refdesk.display())),
+                "{text}"
+            );
+            let bad = Command::new(&script)
+                .arg("--bogus")
+                .output()
+                .expect("run script");
+            assert_eq!(bad.status.code(), Some(2));
+        }
         let _ = std::fs::remove_dir_all(&home);
     }
 

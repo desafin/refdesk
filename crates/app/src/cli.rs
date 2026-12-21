@@ -6,6 +6,7 @@
 //! refdesk --find text [folder] [file...]
 //! refdesk --diff old.pdf new.pdf
 //! refdesk --translate text
+//! refdesk --install-model
 //! ```
 //!
 //! Paths stay as typed here. `main` makes them absolute against the current directory before
@@ -61,6 +62,8 @@ pub fn version_text() -> String {
 ///   (FIND-12). It must not be empty, cannot be repeated and cannot be combined with `--diff`.
 /// * `--translate TEXT` takes the next argument as the text to translate (TR-10). It must not be
 ///   empty and cannot be combined with any other argument.
+/// * `--install-model` opens the dialog that downloads the translation model, in the running
+///   instance if there is one (TR-23). It stands alone: with any other argument it is an error.
 /// * `--` ends the options: everything after it is a file, even if it starts with `-`.
 /// * An argument that starts with `-` and is not a known option is an error (a lone `-` is a file
 ///   name). An argument that is not valid UTF-8 is a file without a page request.
@@ -73,10 +76,18 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Cli {
     let mut restore = true;
     let mut options_ended = false;
     let mut translate: Option<String> = None;
-    // Any argument other than `--translate TEXT` (which must stand alone).
+    let mut install_model = false;
+    // Any argument other than `--translate TEXT` and `--install-model` (which stand alone).
     let mut other_arguments = false;
 
     while let Some(arg) = args.next() {
+        if !options_ended && arg.to_str() == Some("--install-model") {
+            if install_model || translate.is_some() {
+                return Cli::Error(tr("cli.install_model_alone").to_owned());
+            }
+            install_model = true;
+            continue;
+        }
         if !options_ended && arg.to_str() == Some("--translate") {
             if translate.is_some() {
                 return Cli::Error(tr("cli.translate_alone").to_owned());
@@ -136,10 +147,20 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Cli {
     }
 
     if let Some(text) = translate {
-        if other_arguments {
+        if other_arguments || install_model {
             return Cli::Error(tr("cli.translate_alone").to_owned());
         }
         return Cli::Translate(text);
+    }
+    if install_model {
+        if other_arguments {
+            return Cli::Error(tr("cli.install_model_alone").to_owned());
+        }
+        return Cli::Run {
+            request: IpcRequest::InstallModel,
+            single_instance: true,
+            restore: true,
+        };
     }
     let request = match diff {
         Some(_) if !targets.is_empty() => {
@@ -507,5 +528,40 @@ mod tests {
         }
         // Help still wins.
         assert_eq!(parse_strs(&["--translate", "x", "--help"]), Cli::Help);
+    }
+
+    #[test]
+    fn install_model_alone_asks_for_the_download_dialog() {
+        assert_eq!(
+            parse_strs(&["--install-model"]),
+            Cli::Run {
+                request: IpcRequest::InstallModel,
+                single_instance: true,
+                restore: true,
+            }
+        );
+    }
+
+    #[test]
+    fn install_model_cannot_be_combined_with_other_arguments() {
+        for args in [
+            &["--install-model", "a.pdf"][..],
+            &["a.pdf", "--install-model"],
+            &["--install-model", "--install-model"],
+            &["--install-model", "--no-single-instance"],
+            &["--no-restore", "--install-model"],
+            &["--install-model", "--find", "y"],
+            &["--install-model", "--diff", "a.pdf", "b.pdf"],
+            &["--install-model", "--translate", "x"],
+            &["--translate", "x", "--install-model"],
+        ] {
+            assert!(matches!(parse_strs(args), Cli::Error(_)), "{args:?}");
+        }
+        // After `--` it is a file name.
+        assert_eq!(
+            parse_strs(&["--", "--install-model"]),
+            open(vec![target("--install-model", None)], true)
+        );
+        assert_eq!(parse_strs(&["--install-model", "--help"]), Cli::Help);
     }
 }
