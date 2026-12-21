@@ -26,7 +26,7 @@ pub mod fake;
 mod http;
 
 pub use catalog::{CATALOG, CatalogModel, ModelFile, default_model, default_model_file_name};
-pub use download::{PROGRESS_INTERVAL, SPACE_MARGIN, download, part_path};
+pub use download::{PROGRESS_INTERVAL, SPACE_MARGIN, download, lock_path, part_path};
 pub use http::HttpFetch;
 
 /// Whether a model is in the models folder.
@@ -123,6 +123,15 @@ pub enum DownloadError {
     /// The server answered with this status.
     #[error("the server answered HTTP {0}")]
     Http(u16),
+    /// The server's answer (this status) does not continue the part where it ends: a `206` that
+    /// starts elsewhere or is of another file, a `200` of another or an unknown size. The part
+    /// is left as it is.
+    #[error("the server did not continue the download where it stopped (HTTP {0})")]
+    BadResume(u16),
+    /// Another download of this model runs (another refdesk window or process); nothing was
+    /// touched.
+    #[error("another download of this model is running")]
+    Busy,
     /// The finished file has another size than the list says; it was removed.
     #[error("the downloaded file has {got} bytes instead of {expected}")]
     WrongSize {
@@ -143,9 +152,13 @@ pub enum DownloadError {
 }
 
 impl DownloadError {
-    /// Whether a new download continues where this one stopped (the `.part` file was kept).
+    /// Whether this failure keeps what was received (so that the next download continues it,
+    /// when there was something): everything but a wrong size or checksum, which remove it.
     pub fn resumable(&self) -> bool {
-        matches!(self, DownloadError::Network(_) | DownloadError::Cancelled)
+        !matches!(
+            self,
+            DownloadError::WrongSize { .. } | DownloadError::WrongHash
+        )
     }
 }
 
@@ -155,6 +168,9 @@ pub struct FetchResponse {
     pub status: u16,
     /// The body's length (`Content-Length`), when the server says it.
     pub length: Option<u64>,
+    /// `Content-Range: bytes <start>-<end>/<total>` of a `206`: the start, and the total size
+    /// unless it is `*`. `None` when the header is missing or not of that form.
+    pub range: Option<(u64, Option<u64>)>,
     /// The body.
     pub body: Box<dyn Read + Send>,
 }
@@ -164,6 +180,7 @@ impl fmt::Debug for FetchResponse {
         f.debug_struct("FetchResponse")
             .field("status", &self.status)
             .field("length", &self.length)
+            .field("range", &self.range)
             .finish_non_exhaustive()
     }
 }

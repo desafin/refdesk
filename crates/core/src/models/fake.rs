@@ -55,6 +55,18 @@ pub enum Answer {
     RangeNotSatisfiable,
     /// This status with an empty body.
     Status(u16),
+    /// 206 with the bytes from `start`, saying that start and `total` in `Content-Range`.
+    Partial {
+        /// Where the piece starts.
+        start: u64,
+        /// The whole size it claims (`None`: `*`).
+        total: Option<u64>,
+    },
+    /// 200 with everything, saying this `Content-Length` (`None`: none).
+    Whole {
+        /// The length it claims.
+        length: Option<u64>,
+    },
     /// No answer.
     Unreachable,
 }
@@ -181,19 +193,29 @@ impl Fetch for FakeFetch {
             (answer, s.bytes.clone())
         };
         self.inner.1.notify_all();
-        let start = usize::try_from(from).unwrap_or(usize::MAX).min(bytes.len());
-        let (status, body) = match answer {
-            Answer::Normal if from > 0 => (206, bytes[start..].to_vec()),
-            Answer::Normal | Answer::IgnoreRange => (200, bytes),
-            Answer::RangeNotSatisfiable => (416, Vec::new()),
-            Answer::Status(status) => (status, Vec::new()),
+        let at = |n: u64| usize::try_from(n).unwrap_or(usize::MAX).min(bytes.len());
+        let whole = bytes.len() as u64;
+        let (status, body, range, length) = match answer {
+            Answer::Normal if from > 0 => {
+                let body = bytes[at(from)..].to_vec();
+                (206, body, Some((from, Some(whole))), None)
+            }
+            Answer::Normal | Answer::IgnoreRange => (200, bytes, None, None),
+            Answer::RangeNotSatisfiable => (416, Vec::new(), None, None),
+            Answer::Status(status) => (status, Vec::new(), None, None),
+            Answer::Partial { start, total } => {
+                (206, bytes[at(start)..].to_vec(), Some((start, total)), None)
+            }
+            Answer::Whole { length } => (200, bytes, None, Some(length)),
             Answer::Unreachable => {
                 return Err(DownloadError::Network("connection refused".into()));
             }
         };
+        let length = length.unwrap_or(Some(body.len() as u64));
         Ok(FetchResponse {
             status,
-            length: Some(body.len() as u64),
+            length,
+            range,
             body: Box::new(FakeBody {
                 fetch: self.clone(),
                 bytes: body,

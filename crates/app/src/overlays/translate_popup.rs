@@ -1085,6 +1085,8 @@ pub fn show(ui: &Ui, state: &mut PdfViewUiState, view_rect: egui::Rect, tab: cra
         state.translate.close();
     }
     if download {
+        // Closed, so that it is not drawn over the dialog while the pointer rests on it.
+        state.translate.close();
         state.translate.download_requested = true;
         ui.ctx().request_repaint();
     }

@@ -33,6 +33,8 @@ fn files_in(dir: &Path) -> Vec<String> {
                 .collect()
         })
         .unwrap_or_default();
+    // The lock files stay for good (see `lock_path`); the tests look at the rest.
+    names.retain(|n| !n.ends_with(".lock"));
     names.sort();
     names
 }
@@ -498,13 +500,27 @@ fn serve(stream: TcpStream, bytes: &[u8], seen: &Mutex<Vec<(String, Option<Strin
         ("/file", Some(_)) | ("/gone", Some(_)) => {
             ("416 Range Not Satisfiable", String::new(), b"")
         }
-        ("/file" | "/ignore" | "/gone", _) => ("200 OK", String::new(), bytes),
+        // Always from the start, whatever was asked.
+        ("/shifted", _) => (
+            "206 Partial Content",
+            format!(
+                "Content-Range: bytes 0-{}/{}\r\n",
+                bytes.len() - 1,
+                bytes.len()
+            ),
+            bytes,
+        ),
+        ("/short", _) => ("200 OK", String::new(), &bytes[..bytes.len() - 1]),
+        ("/file" | "/ignore" | "/gone" | "/unsized", _) => ("200 OK", String::new(), bytes),
         _ => ("404 Not Found", String::new(), b""),
     };
-    let head = format!(
-        "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n{extra}\r\n",
-        body.len()
-    );
+    // `/unsized` ends with the connection, without a length.
+    let length = if path == "/unsized" {
+        String::new()
+    } else {
+        format!("Content-Length: {}\r\n", body.len())
+    };
+    let head = format!("HTTP/1.1 {status}\r\n{length}Connection: close\r\n{extra}\r\n");
     let _ = out.write_all(head.as_bytes());
     let _ = out.write_all(body);
     let _ = out.flush();
@@ -640,4 +656,234 @@ fn a_download_through_http_fetch_resumes_and_installs() {
         server.seen()[1],
         ("/file".to_string(), Some("bytes=123456-".to_string()))
     );
+}
+
+#[test]
+fn content_range_is_read_as_start_and_total() {
+    use super::http::parse_content_range;
+    assert_eq!(
+        parse_content_range("bytes 100-199/1000"),
+        Some((100, Some(1000)))
+    );
+    assert_eq!(parse_content_range("bytes 0-0/*"), Some((0, None)));
+    assert_eq!(parse_content_range(" bytes  7-9/10 "), Some((7, Some(10))));
+    for bad in [
+        "bytes */1000",
+        "items 0-1/2",
+        "bytes 9-1/10",
+        "bytes x-1/2",
+        "bytes 0-1",
+        "",
+    ] {
+        assert_eq!(parse_content_range(bad), None, "{bad}");
+    }
+}
+
+/// A part of the first 1000 bytes, then one answer of `fetch` to the range request: refused,
+/// with the part as it was.
+fn refused_resume(answer: Answer, want: DownloadError) {
+    let (_tmp, dir, bytes, model) = setup("resume-refused.gguf");
+    std::fs::create_dir_all(&dir).expect("mkdir");
+    std::fs::write(part_of(model, &dir), &bytes[..1000]).expect("part");
+    let fetch = FakeFetch::new(bytes.clone());
+    fetch.set(|s| s.answers.push_back(answer.clone()));
+    let got = run(model, &dir, &fetch.env(FreeSpace::Plenty));
+    assert_eq!(got.result, Err(want), "{answer:?}");
+    assert_eq!(
+        std::fs::read(part_of(model, &dir)).expect("part"),
+        &bytes[..1000],
+        "{answer:?}"
+    );
+    assert!(!dir.join("resume-refused.gguf").exists());
+}
+
+#[test]
+fn a_206_must_continue_the_part_of_the_same_file() {
+    // Another start.
+    refused_resume(
+        Answer::Partial {
+            start: 0,
+            total: Some(SIZE as u64),
+        },
+        DownloadError::BadResume(206),
+    );
+    // Another file.
+    refused_resume(
+        Answer::Partial {
+            start: 1000,
+            total: Some(SIZE as u64 + 1),
+        },
+        DownloadError::BadResume(206),
+    );
+    // An unknown total is fine.
+    let (_tmp, dir, bytes, model) = setup("star.gguf");
+    std::fs::create_dir_all(&dir).expect("mkdir");
+    std::fs::write(part_of(model, &dir), &bytes[..1000]).expect("part");
+    let fetch = FakeFetch::new(bytes.clone());
+    fetch.set(|s| {
+        s.answers.push_back(Answer::Partial {
+            start: 1000,
+            total: None,
+        })
+    });
+    run(model, &dir, &fetch.env(FreeSpace::Plenty))
+        .result
+        .expect("downloaded");
+    assert_eq!(std::fs::read(dir.join("star.gguf")).expect("read"), bytes);
+}
+
+#[test]
+fn a_200_to_a_range_request_must_be_the_whole_file_of_the_list() {
+    refused_resume(
+        Answer::Whole {
+            length: Some(SIZE as u64 - 1),
+        },
+        DownloadError::BadResume(200),
+    );
+    refused_resume(
+        Answer::Whole { length: None },
+        DownloadError::BadResume(200),
+    );
+}
+
+#[test]
+fn http_fetch_answers_that_do_not_continue_the_part_are_refused() {
+    let bytes = pattern(SIZE);
+    let server = TestServer::start(bytes.clone());
+    let leak = |s: String| -> &'static str { Box::leak(s.into_boxed_str()) };
+    let template = model_of("loop.gguf", &bytes);
+    let answer = |path: &str| {
+        HttpFetch::local()
+            .get(&format!("{}{path}", server.base), 5000)
+            .expect("get")
+    };
+    assert_eq!(answer("/file").range, Some((5000, Some(SIZE as u64))));
+    assert_eq!(answer("/shifted").range, Some((0, Some(SIZE as u64))));
+    let no_length = answer("/unsized");
+    assert_eq!(
+        (no_length.status, no_length.length, no_length.range),
+        (200, None, None)
+    );
+    for path in ["/shifted", "/short", "/unsized"] {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let dir = tmp.path().join("models");
+        let files: &'static [ModelFile] = Box::leak(
+            vec![ModelFile {
+                url: leak(format!("{}{path}", server.base)),
+                ..template.files[0]
+            }]
+            .into_boxed_slice(),
+        );
+        let model = CatalogModel { files, ..*template };
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        std::fs::write(part_path(&dir, &files[0]), &bytes[..5000]).expect("part");
+        let env = DownloadEnv {
+            fetch: Arc::new(HttpFetch::local()),
+            free_space: |_| Ok(1 << 40),
+        };
+        let err = run(&model, &dir, &env).result.expect_err(path);
+        assert!(
+            matches!(err, DownloadError::BadResume(_)),
+            "{path}: {err:?}"
+        );
+        assert_eq!(
+            std::fs::read(part_path(&dir, &files[0])).expect("part"),
+            &bytes[..5000],
+            "{path}"
+        );
+    }
+}
+
+// ---- the lock ----------------------------------------------------------------------------
+
+#[test]
+fn two_handles_of_one_process_exclude_each_other() {
+    // flock locks an open file description, LockFileEx a handle: either way a second open of
+    // the lock file in the same process must see the first one's lock.
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let path = tmp.path().join(".m.gguf.lock");
+    let open = || {
+        std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(&path)
+            .expect("open")
+    };
+    let (a, b) = (open(), open());
+    a.try_lock().expect("first lock");
+    assert!(matches!(
+        b.try_lock(),
+        Err(std::fs::TryLockError::WouldBlock)
+    ));
+    drop(a);
+    b.try_lock().expect("free again");
+}
+
+#[test]
+fn a_download_that_finds_the_lock_taken_touches_nothing() {
+    let (_tmp, dir, bytes, model) = setup("busy.gguf");
+    std::fs::create_dir_all(&dir).expect("mkdir");
+    std::fs::write(part_of(model, &dir), &bytes[..1000]).expect("part");
+    let other = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(lock_path(&dir, &model.files[0]))
+        .expect("open");
+    other.try_lock().expect("lock");
+    let fetch = FakeFetch::new(bytes.clone());
+    let got = run(model, &dir, &fetch.env(FreeSpace::Plenty));
+    assert_eq!(got.result, Err(DownloadError::Busy));
+    assert!(fetch.requests().is_empty());
+    assert_eq!(
+        std::fs::read(part_of(model, &dir)).expect("part"),
+        &bytes[..1000]
+    );
+    drop(other);
+    run(model, &dir, &fetch.env(FreeSpace::Plenty))
+        .result
+        .expect("downloaded");
+    // The lock file stays, and is not a model.
+    assert!(lock_path(&dir, &model.files[0]).exists());
+    assert_eq!(
+        installed(model, &dir),
+        Installed::Present(dir.join("busy.gguf"))
+    );
+}
+
+#[test]
+fn a_second_job_while_one_runs_is_busy() {
+    let (_tmp, dir, bytes, model) = setup("twice.gguf");
+    let fetch = FakeFetch::new(bytes.clone());
+    fetch.set(|s| {
+        s.hold = true;
+        s.hold_after = 500_000;
+    });
+    let first = DownloadJob::start(
+        model,
+        dir.clone(),
+        fetch.env(FreeSpace::Plenty),
+        Arc::new(|| {}),
+    );
+    fetch.wait("the first bytes", |s| s.served >= 500_000);
+    let second = DownloadJob::start(
+        model,
+        dir.clone(),
+        fetch.env(FreeSpace::Plenty),
+        Arc::new(|| {}),
+    );
+    assert_eq!(
+        wait_job(&second).state,
+        DownloadState::Failed(DownloadError::Busy)
+    );
+    fetch.set(|s| s.hold = false);
+    assert_eq!(
+        wait_job(&first).state,
+        DownloadState::Done(dir.join("twice.gguf"))
+    );
+    assert_eq!(std::fs::read(dir.join("twice.gguf")).expect("read"), bytes);
+    assert_eq!(fetch.requests().len(), 1);
 }

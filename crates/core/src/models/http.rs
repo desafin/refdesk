@@ -69,14 +69,37 @@ impl Fetch for HttpFetch {
         }
         let response = request.call().map_err(|e| network_error(&e))?;
         let status = response.status().as_u16();
+        let range = response
+            .headers()
+            .get("content-range")
+            .and_then(|v| v.to_str().ok())
+            .and_then(parse_content_range);
         let body = response.into_body();
         let length = body.content_length();
         Ok(FetchResponse {
             status,
             length,
+            range,
             body: Box::new(body.into_reader()),
         })
     }
+}
+
+/// `bytes <start>-<end>/<total>` (`total` may be `*`): the start and the total. Anything else,
+/// including `bytes */<total>` (the form of a 416), is `None`.
+pub(crate) fn parse_content_range(value: &str) -> Option<(u64, Option<u64>)> {
+    let rest = value.trim().strip_prefix("bytes")?.trim_start();
+    let (span, total) = rest.split_once('/')?;
+    let (start, end) = span.trim().split_once('-')?;
+    let (start, end): (u64, u64) = (start.trim().parse().ok()?, end.trim().parse().ok()?);
+    if end < start {
+        return None;
+    }
+    let total = match total.trim() {
+        "*" => None,
+        t => Some(t.parse().ok()?),
+    };
+    Some((start, total))
 }
 
 /// A failure before an answer came.

@@ -75,6 +75,12 @@ pub struct ModelDownloadApp {
     pub facts: FolderFacts,
     /// The last download's failure, shown in the dialog until the next one starts.
     pub last_error: Option<DownloadError>,
+    /// A download ended with the model in place since the dialog was last closed: the dialog
+    /// says "Downloaded" instead of "Already downloaded".
+    pub finished_here: bool,
+    /// "Stop" was pressed and the download's thread has not ended yet (it may wait on the
+    /// network): "Stopping…", and "Stop" is off.
+    pub stopping: bool,
     job: Option<DownloadJob>,
 }
 
@@ -86,6 +92,8 @@ impl Default for ModelDownloadApp {
             model: models::default_model(),
             facts: FolderFacts::default(),
             last_error: None,
+            finished_here: false,
+            stopping: false,
             job: None,
         }
     }
@@ -159,11 +167,17 @@ pub fn dispatch(state: &mut AppState, action: DownloadAction, ctx: &egui::Contex
             state.translate.download.facts = read_facts(state);
             state.translate.download.open = true;
         }
-        DownloadAction::Close => state.translate.download.open = false,
+        DownloadAction::Close => {
+            let d = &mut state.translate.download;
+            d.open = false;
+            d.finished_here = false;
+        }
         DownloadAction::Start => start(state, ctx),
         DownloadAction::Stop => {
-            if let Some(job) = &state.translate.download.job {
+            let d = &mut state.translate.download;
+            if let Some(job) = &d.job {
                 job.cancel();
+                d.stopping = true;
             }
         }
         DownloadAction::OpenFolder => {
@@ -192,6 +206,8 @@ fn start(state: &mut AppState, ctx: &egui::Context) {
     let d = &mut state.translate.download;
     let env = d.env.clone().unwrap_or_default();
     d.last_error = None;
+    d.finished_here = false;
+    d.stopping = false;
     d.job = Some(DownloadJob::start(d.model, dir, env, notifier(ctx)));
 }
 
@@ -207,10 +223,12 @@ pub fn tick(state: &mut AppState, ctx: &egui::Context) {
         return;
     }
     state.translate.download.job = None;
+    state.translate.download.stopping = false;
     state.translate.download.facts = read_facts(state);
     match state_of {
         DownloadState::Done(path) => {
             log::info!("model downloaded: {}", path.display());
+            state.translate.download.finished_here = true;
             notice(state, tr("download.done").to_owned(), ctx);
             crate::overlays::translate::model_installed(state, ctx);
         }
@@ -220,7 +238,8 @@ pub fn tick(state: &mut AppState, ctx: &egui::Context) {
         }
         DownloadState::Failed(e) => {
             log::warn!("model download: {e}");
-            notice(state, failure_text(&e), ctx);
+            let kept = part_kept(&state.translate.download.facts);
+            notice(state, failure_text(&e, kept), ctx);
             state.translate.download.last_error = Some(e);
         }
         _ => {}
@@ -276,10 +295,24 @@ fn size_number(bytes: u64, total: u64) -> String {
     format!("{:.*}", decimals, bytes as f64 / scale)
 }
 
-/// Why a download failed, for a notice and the dialog.
-pub fn failure_text(e: &DownloadError) -> String {
+/// Whether a partial download is in the folder (so that the next download continues it).
+pub fn part_kept(facts: &FolderFacts) -> bool {
+    matches!(facts.installed, Installed::Partial { .. })
+}
+
+/// Why a download failed, for a notice and the dialog. `part_kept`: what was received is still
+/// there ([`part_kept`]), so the text says that downloading again continues it.
+pub fn failure_text(e: &DownloadError, part_kept: bool) -> String {
+    let resumes = |text: &str| {
+        if part_kept {
+            format!("{text} {}", tr("download.again_resumes"))
+        } else {
+            text.to_owned()
+        }
+    };
     let reason = match e {
-        DownloadError::Cancelled => return tr("download.stopped").to_owned(),
+        DownloadError::Cancelled => return resumes(tr("download.stopped")),
+        DownloadError::Busy => return tr("download.busy").to_owned(),
         DownloadError::AlreadyInstalled(_) => return tr("download.present").to_owned(),
         DownloadError::Unverified(path) => {
             return tr("download.unverified").replace("{path}", &path.display().to_string());
@@ -293,18 +326,25 @@ pub fn failure_text(e: &DownloadError) -> String {
         DownloadError::Http(status) => {
             tr("download.err.http").replace("{status}", &status.to_string())
         }
+        DownloadError::BadResume(status) => {
+            tr("download.err.resume").replace("{status}", &status.to_string())
+        }
         DownloadError::WrongSize { expected, got } => tr("download.err.size")
             .replace("{expected}", &expected.to_string())
             .replace("{got}", &got.to_string()),
         DownloadError::WrongHash => tr("download.err.hash").to_owned(),
         DownloadError::Io(message) => tr("download.err.io").replace("{message}", message),
     };
-    let mut text = tr("download.failed").replace("{reason}", &reason);
-    if e.resumable() {
-        text.push(' ');
-        text.push_str(tr("download.again_resumes"));
+    resumes(&tr("download.failed").replace("{reason}", &reason))
+}
+
+/// The progress text, or "Stopping…" once "Stop" was pressed.
+fn running_text(d: &ModelDownloadApp, snapshot: &DownloadSnapshot) -> String {
+    if d.stopping {
+        tr("download.status.stopping").to_owned()
+    } else {
+        progress_text(snapshot)
     }
-    text
 }
 
 /// What the dialog offers.
@@ -414,19 +454,22 @@ pub fn show_dialog(ctx: &egui::Context, state: &AppState, queue: &mut Vec<Action
             ui.colored_label(ui.visuals().warn_fg_color, tr("download.not_built"));
         }
         if let Some(e) = &d.last_error {
-            ui.add(
-                egui::Label::new(RichText::new(failure_text(e)).color(ui.visuals().warn_fg_color))
-                    .wrap(),
-            );
+            let mut text = RichText::new(failure_text(e, part_kept(&d.facts)));
+            // Stopping was the user's own choice: told, not warned about.
+            if *e != DownloadError::Cancelled {
+                text = text.color(ui.visuals().warn_fg_color);
+            }
+            ui.add(egui::Label::new(text).wrap());
         }
         ui.add_space(8.0);
         let mut close = false;
         match &kind {
             DialogKind::Running(snapshot) => {
-                ui.add(egui::ProgressBar::new(snapshot.fraction()).text(progress_text(snapshot)));
+                ui.add(egui::ProgressBar::new(snapshot.fraction()).text(running_text(d, snapshot)));
                 ui.weak(tr("download.keeps_going"));
                 ui.horizontal(|ui| {
-                    if ui.button(tr("download.stop")).clicked() {
+                    let stop = egui::Button::new(tr("download.stop"));
+                    if ui.add_enabled(!d.stopping, stop).clicked() {
                         push(queue, DownloadAction::Stop);
                     }
                     close |= ui.button(tr("download.close")).clicked();
@@ -445,6 +488,9 @@ pub fn show_dialog(ctx: &egui::Context, state: &AppState, queue: &mut Vec<Action
                             )
                             .wrap(),
                         );
+                    }
+                    _ if d.finished_here => {
+                        ui.strong(tr("download.finished"));
                     }
                     _ => {
                         ui.strong(tr("download.present"));
@@ -515,10 +561,12 @@ pub fn show_status(ui: &mut egui::Ui, state: &AppState, bar: egui::Rect, queue: 
             .max_rect(rect.shrink2(egui::vec2(8.0, 0.0)))
             .layout(Layout::right_to_left(Align::Center)),
     );
-    if strip.small_button(tr("download.stop")).clicked() {
+    let d = &state.translate.download;
+    let stop = egui::Button::new(tr("download.stop")).small();
+    if strip.add_enabled(!d.stopping, stop).clicked() {
         queue.push(Action::ModelDownload(DownloadAction::Stop));
     }
-    let text = progress_text(&snapshot);
+    let text = running_text(d, &snapshot);
     if strip
         .add(
             egui::Label::new(text)
@@ -725,20 +773,40 @@ mod tests {
 
     #[test]
     fn failure_texts_say_whether_a_new_try_continues() {
-        let network = failure_text(&DownloadError::Network("reset".into()));
+        // Whether a part is left decides, not the kind of failure.
+        let network = failure_text(&DownloadError::Network("reset".into()), true);
         assert!(network.contains("reset"), "{network}");
         assert!(network.contains(tr("download.again_resumes")), "{network}");
-        let hash = failure_text(&DownloadError::WrongHash);
+        let nothing = failure_text(&DownloadError::Network("reset".into()), false);
+        assert!(!nothing.contains(tr("download.again_resumes")), "{nothing}");
+        let http = failure_text(&DownloadError::Http(503), true);
+        assert!(http.contains("503") && http.contains(tr("download.again_resumes")));
+        let hash = failure_text(&DownloadError::WrongHash, false);
         assert!(!hash.contains(tr("download.again_resumes")), "{hash}");
-        assert!(failure_text(&DownloadError::Http(503)).contains("503"));
+        assert!(failure_text(&DownloadError::BadResume(206), true).contains("206"));
         assert_eq!(
-            failure_text(&DownloadError::Cancelled),
+            failure_text(&DownloadError::Cancelled, false),
             tr("download.stopped")
         );
-        let space = failure_text(&DownloadError::NoSpace {
-            need: 2_600_000_000,
-            free: 1_000_000_000,
-        });
+        assert_eq!(
+            failure_text(&DownloadError::Cancelled, true),
+            format!(
+                "{} {}",
+                tr("download.stopped"),
+                tr("download.again_resumes")
+            )
+        );
+        assert_eq!(
+            failure_text(&DownloadError::Busy, true),
+            tr("download.busy")
+        );
+        let space = failure_text(
+            &DownloadError::NoSpace {
+                need: 2_600_000_000,
+                free: 1_000_000_000,
+            },
+            false,
+        );
         assert!(
             space.contains("2.6 GB") && space.contains("1.0 GB"),
             "{space}"
@@ -873,7 +941,7 @@ mod tests {
         ));
         s.log
             .wait("the model list again", |i| i.list_calls > lists_before);
-        // Opened again: "Already downloaded".
+        // Opened again: "Downloaded" — it was downloaded here.
         run(&mut s, DownloadAction::Show);
         assert_eq!(
             dialog_kind(&s.state.translate.download),
@@ -881,6 +949,19 @@ mod tests {
         );
         let (nodes, _) = draw(&mut s);
         assert!(has(&nodes, Role::Button, tr("download.open_folder")));
+        assert!(
+            nodes.iter().any(|(_, n, _)| n == tr("download.finished")),
+            "{nodes:?}"
+        );
+        assert!(!nodes.iter().any(|(_, n, _)| n == tr("download.present")));
+        // Closed and opened again: "Already downloaded".
+        run(&mut s, DownloadAction::Close);
+        run(&mut s, DownloadAction::Show);
+        let (nodes, _) = draw(&mut s);
+        assert!(
+            nodes.iter().any(|(_, n, _)| n == tr("download.present")),
+            "{nodes:?}"
+        );
     }
 
     #[test]
@@ -892,12 +973,38 @@ mod tests {
         });
         run(&mut s, DownloadAction::Start);
         s.fetch.wait("the first bytes", |f| f.served >= 700_000);
+        run(&mut s, DownloadAction::Show);
         run(&mut s, DownloadAction::Stop);
+        // The thread still waits for the network: "Stopping…", and "Stop" is off.
+        assert!(s.state.translate.download.stopping);
+        let (nodes, _) = draw(&mut s);
+        let stops: Vec<_> = nodes
+            .iter()
+            .filter(|(r, n, _)| *r == Role::Button && n == tr("download.stop"))
+            .collect();
+        assert!(
+            !stops.is_empty() && stops.iter().all(|(_, _, off)| *off),
+            "{nodes:?}"
+        );
+        assert!(
+            nodes
+                .iter()
+                .any(|(_, n, _)| n.contains(tr("download.status.stopping"))),
+            "{nodes:?}"
+        );
         s.fetch.set(|f| f.hold = false);
         tick_until_done(&mut s);
+        assert!(!s.state.translate.download.stopping);
         assert_eq!(
             s.state.status_notice.as_ref().map(|n| n.text.as_str()),
-            Some(tr("download.stopped"))
+            Some(
+                format!(
+                    "{} {}",
+                    tr("download.stopped"),
+                    tr("download.again_resumes")
+                )
+                .as_str()
+            )
         );
         assert_eq!(
             s.state.translate.download.last_error,

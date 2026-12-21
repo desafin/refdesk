@@ -562,7 +562,7 @@ pub fn listen(socket: &Path, on_request: impl Fn(IpcRequest) + Send + 'static) -
 시작 시 `send` 가 `true` 면 그대로 종료. 연결이 안 되는 낡은 소켓 파일은 지우고 새로 연다.
 소켓 경로는 인자로 받는다(`Paths::from_env().socket_path`). `OpenTarget` 은 여기(`core::ipc`)에 있고 app 이 가져다 쓴다.
 명령줄 해석은 app 의 `cli.rs` 에 있다: `refdesk [파일[#page=N]]...`, `--diff A B`, `--no-single-instance`, `--help`, `--version`.
-`--install-model`(WP-107, TR-23)은 혼자만 온다(다른 인자와 함께면 오류, `--no-single-instance` 도 안 된다. `--` 뒤면 파일 이름). 실행 중인 인스턴스가 있으면 `IpcRequest::InstallModel`(줄 `{"type":"install_model"}`)을 보내고 끝나며, 받은 쪽은 창을 앞으로 올리고 모델 받기 화면을 연다. 없으면 자기가 뜬 뒤 그 화면을 연다(세션 복원은 평소대로).
+`--install-model`(WP-107, TR-23)은 혼자만 온다. 함께 올 수 있는 것은 `--no-single-instance` 하나뿐이고(그 밖의 인자와 함께면 오류, `--` 뒤면 파일 이름), 그때는 넘기지 않고 이 프로세스가 뜬 뒤 받기 화면을 연다(`win-vm.sh run --install-model` 을 위해, WP-107 후속). 실행 중인 인스턴스가 있으면 `IpcRequest::InstallModel`(줄 `{"type":"install_model"}`)을 보내고 끝나며, 받은 쪽은 창을 앞으로 올리고 모델 받기 화면을 연다. 없으면 자기가 뜬 뒤 그 화면을 연다(세션 복원은 평소대로).
 이 요청을 모르는 예전 인스턴스(확인: 0.4.0 릴리스 실행 파일, Xvfb, 2026-12-21)는 `error: unknown variant `install_model`…` 로 답하고 아무것도 하지 않는다. 보낸 쪽의 `send` 는 `false` 라 스스로 뜨고, 소켓은 예전 인스턴스가 잡고 있어 `listen` 이 실패한다(경고만, 요청은 받지 못하는 인스턴스). 그래서 창이 둘이 되고 새 창에 받기 화면이 뜬다. 테스트 `ipc::tests::a_request_type_the_listener_does_not_know_is_refused` 가 그 답을 본다.
 
 ### 4.13 workspace — 작업 폴더
@@ -906,12 +906,15 @@ pub fn installed(model: &CatalogModel, models_dir: &Path) -> Installed;   // 파
 
 pub enum DownloadEvent { Checking, Started { total: u64, from: u64 }, Progress { done: u64, total: u64 }, Verifying, Done(PathBuf) }
 pub enum DownloadError { AlreadyInstalled(PathBuf), Unverified(PathBuf), NoSpace { need: u64, free: u64 },
-                         Network(String), Http(u16), WrongSize { expected: u64, got: u64 }, WrongHash, Io(String), Cancelled }
+                         Network(String), Http(u16), BadResume(u16), Busy,
+                         WrongSize { expected: u64, got: u64 }, WrongHash, Io(String), Cancelled }
 pub trait Fetch: Send + Sync {                            // 테스트는 가짜를 넣는다
     /// GET url. from > 0 이면 `Range: bytes=from-`. 리디렉션은 따라간다.
     fn get(&self, url: &str, from: u64) -> Result<FetchResponse, DownloadError>;
 }
-pub struct FetchResponse { pub status: u16, pub length: Option<u64>, pub body: Box<dyn Read + Send> }
+pub struct FetchResponse { pub status: u16, pub length: Option<u64>,
+                           pub range: Option<(u64, Option<u64>)>,   // Content-Range 의 (시작, 전체 — `*` 면 None)
+                           pub body: Box<dyn Read + Send> }
 pub struct HttpFetch;                                      // ureq (models/http.rs, R-12)
 pub fn download(model: &CatalogModel, models_dir: &Path, env: &DownloadEnv, cancel: &AtomicBool,
                 on_event: &mut dyn FnMut(DownloadEvent)) -> Result<PathBuf, DownloadError>;
@@ -922,9 +925,16 @@ pub struct DownloadJob;                                    // TranslateJob 처�
 - **받기 순서**(`download`, 파일마다): 대상 이름이 있으면 크기가 맞으면 `AlreadyInstalled`, 다르면 `Unverified`(덮어쓰지 않는다 — 사용자가 둔 파일일 수 있다).
   받는 중의 파일은 모델 폴더의 `.<이름>.part`(점으로 시작해 모델 목록에 나오지 않는다. 예전 `install-model.ps1` 과 같은 이름이라 그것이 받다 만 것도 이어진다).
   필요한 공간(전체 − 이미 받은 것 + 여유 64MB)이 `free_space` 보다 크면 요청 전에 `NoSpace`.
-  `.part` 가 있으면 그 길이부터 `Range` 로 묻는다: 206 이면 뒤에 붙이고, 200 이면(범위를 무시한 서버) 처음부터 다시 쓰고, 416 이면 받은 것이 다 됐다고 보고 확인으로 간다.
+  `.part` 가 있으면 그 길이부터 `Range` 로 묻는다: 206 이면 `Content-Range` 의 시작이 `.part` 의 길이와 같고 전체 크기(밝혔으면)가 목록의 크기와 같을 때만 뒤에 붙인다.
+  200 이면(범위를 무시한 서버) `Content-Length` 가 목록의 크기일 때만 `.part` 를 비우고 처음부터 쓴다. 그 밖(엉뚱한 시작·다른 크기·크기 없음)은 `BadResume(상태)` 로 끝나고 `.part` 는 그대로다.
+  416 이면 받은 것이 다 됐다고 보고 확인으로 간다.
   1MiB 씩 쓰며 조각마다 `cancel` 을 보고, 진행은 0.1초나 1% 마다 한 번만 알린다. 끝나면 길이(`WrongSize`)와 SHA-256(`WrongHash`, 파일 전체를 다시 읽는다)을 확인하고,
-  틀리면 `.part` 를 지운다. 맞으면 `.part` 를 대상 이름으로 rename(R-8 과 같은 생각). 연결이 끊기거나 취소되면 `.part` 는 남는다(다음에 이어 받는다).
+  틀리면 `.part` 를 지운다. 맞으면 `.part` 를 대상 이름으로 `platform::move_entry`(Windows 에서 백신·색인이 막 닫은 파일을 잡고 있으면 잠깐 다시 해 보고, 대상을 덮어쓰지 않는다 —
+  `AlreadyExists` 면 그 크기로 `AlreadyInstalled`/`Unverified`, `.part` 는 남긴다). 연결이 끊기거나 취소되거나 HTTP·입출력 오류면 `.part` 는 남는다(다음에 이어 받는다).
+- **잠금**(WP-107 후속): 두 프로세스(예전 인스턴스가 소켓을 쥔 경우, `--no-single-instance`)가 같은 `.part` 에 붙여 쓰지 않게, 모델의 파일마다 모델 폴더의 `.<이름>.lock` 에
+  std `File::try_lock`(배타, 기다리지 않음; Linux 는 열린 파일마다 `flock`, Windows 는 핸들마다 `LockFileEx` — 한 프로세스의 두 핸들도 서로 막는다)을 건다.
+  `.part` 크기를 읽기 전부터 마지막 이름 바꾸기까지(꽉 찬 `.part` 를 확인만 하는 경로도) 쥔다. 이미 잠겨 있으면 아무것도 건드리지 않고 `Busy`.
+  잠금 파일은 지우지 않는다(지우면 두 프로세스가 서로 다른 파일을 잠글 수 있다). `.` 으로 시작하고 `.lock` 으로 끝나 `installed()`·모델 목록·설치 프로그램의 `*.gguf` 에 걸리지 않는다.
 - **HTTP**(`HttpFetch`): 목록의 주소는 모두 `https://`(테스트가 본다). Hugging Face 는 CDN 으로 리디렉션하므로 따라간다(최대 10). 연결 제한 15초, 읽기는 조각마다 60초,
   전체 제한은 없다(2.5GB). `User-Agent: refdesk/<버전>`. TLS 는 rustls + `webpki-roots`(이미 빌드에 있다). 프록시는 ureq 의 환경 변수 읽기(`HTTPS_PROXY`·`ALL_PROXY`·`NO_PROXY`).
   Windows 의 시스템 프록시 설정(인터넷 옵션)은 읽지 않는다 — 안내서에 적는다. ureq API 는 기억으로 쓰지 않고 `~/.cargo/registry` 의 `ureq-3.5.x` 소스를 읽는다.
@@ -934,7 +944,8 @@ pub struct DownloadJob;                                    // TranslateJob 처�
 - 테스트는 인터넷을 쓰지 않는다. `download` 는 가짜 `Fetch` 와 가짜 `free_space` 로, `HttpFetch` 는 테스트가 직접 띄운 가짜 서버(`127.0.0.1:0`, `http://`)로 본다(Range, 206/200/416, 리디렉션).
 - **구현에서 정한 것(WP-107)**:
   - 더한 공개 API: `CatalogModel::total_size`, `const fn default_model_file_name()`(`store::config::DEFAULT_FALLBACK_MODEL` 이 이것이다 — 목록의 첫 모델 첫 파일),
-    `part_path(dir, file)`, `SPACE_MARGIN`(64MiB), `PROGRESS_INTERVAL`(0.1초), `DownloadError::resumable()`(`Network`·`Cancelled` — `.part` 가 남은 경우),
+    `part_path(dir, file)`, `lock_path(dir, file)`, `SPACE_MARGIN`(64MiB), `PROGRESS_INTERVAL`(0.1초), `DownloadError::resumable()`(받은 것을 지우지 않는 실패 — `WrongSize`·`WrongHash` 말고 모두.
+    앱의 "다시 받으면 이어서 받습니다"는 이것이 아니라 실제로 `.part` 가 남았는지(`Installed::Partial`)로 정한다),
     `DownloadJob::start(model: &'static CatalogModel, dir, env, Notifier)` / `snapshot() -> DownloadSnapshot { state: DownloadState, done, total }` / `cancel()`.
     `DownloadState` 는 `Checking`·`Running`·`Verifying`·`Done(PathBuf)`·`Failed(DownloadError)`. 끝은 취소된 뒤에도 알린다(앱이 끝을 보게).
     `models::fake`(`testutil` 기능): 바이트로 만든 모델(`model_of`)과 메모리에서 주는 `FakeFetch`(206/200/416/상태/연결 없음, 끊기, 멈춰 세우기) — app 테스트도 쓴다.
@@ -1207,10 +1218,12 @@ pub fn dispatch(state: &mut AppState, action: Action, ctx: &egui::Context);
   - 끝나면: 알림 "번역 모델을 받았습니다", 모델 목록을 다시 읽고, 번역 모드가 켜져 있고 모델이 없어 실패한 상태였으면 모델 올리기를 다시 시작한다. 실패는 알림에 이유(연결이면 "다시 받으면 이어서 받습니다").
   - 시험을 위해 `DownloadEnv` 를 `AppState` 에 둔다(기본 `HttpFetch`, 테스트는 가짜).
   - **구현에서 정한 것(WP-107)**: 상태는 `AppState.translate.download: ModelDownloadApp`(`open`, `env: Option<DownloadEnv>` — `None` 이면 받기를 시작할 때 기본값을 만든다,
-    `model`(목록의 기본), `facts: FolderFacts { dir, installed, free }`(화면을 열 때와 받기가 끝날 때 읽는다), `last_error`). 액션은 `Action::ModelDownload(DownloadAction)`:
+    `model`(목록의 기본), `facts: FolderFacts { dir, installed, free }`(화면을 열 때와 받기가 끝날 때 읽는다), `last_error`,
+    `finished_here`(받기가 끝난 뒤 화면을 닫기 전까지 "받았습니다. 바로 번역에 씁니다" — "이미 받았습니다"는 열 때 이미 있던 경우만),
+    `stopping`(멈추기를 눌렀는데 스레드가 연결·읽기에 막혀 아직 끝나지 않음: 화면과 상태 표시줄에 "멈추는 중…", 멈추기 단추는 꺼진다)). 액션은 `Action::ModelDownload(DownloadAction)`:
     `Show`·`Close`·`Start`·`Stop`·`OpenFolder`·`OpenLink(&'static str)`. 모델 폴더는 `[translate] models_dir`, 없으면 `Paths::models_dir()`(`paths` 가 없으면 받기를 시작할 수 없다).
   - 화면은 `egui::Modal`(정보 창과 같은 방식)이고 주 창(창 0)에 그린다. Esc·바깥 누르기·"취소"/"닫기"는 닫기만 한다. 남은 공간이 모자란 줄 알면 경고를 보이고 "동의하고 받기"를 끈다.
-    지난 받기의 실패 이유를 다음 받기까지 화면에 보인다. 링크와 "폴더 열기"는 도움말 메뉴의 웹 주소 여는 함수(`views::help::open_path` → `HelpApp.opener`)로 연다.
+    지난 받기의 실패 이유를 다음 받기까지 화면에 보인다(사용자가 멈춘 `Cancelled` 는 경고색이 아닌 보통 색). `Busy` 는 "다른 refdesk 창이 이 모델을 받고 있습니다". 링크와 "폴더 열기"는 도움말 메뉴의 웹 주소 여는 함수(`views::help::open_path` → `HelpApp.opener`)로 연다.
     내장 엔진 없는 빌드에서도 `--install-model` 로는 화면이 열리고, "이 실행 파일에는 내장 번역 엔진이 없어…" 를 덧붙인다(메뉴·팔레트·팝업 단추는 숨긴다).
   - 명령 `view.translate_model_download`(`commands::MODEL_DOWNLOAD_COMMAND`)은 명령 표의 보기 줄이지만 메뉴 막대는 보기 메뉴에 바로 그리지 않고 "번역 모델" 하위 메뉴의 끝
     (`ModelRow::Download`, 구분선 뒤 — "목록 새로 고침" 아래)에 그린다. `commands::hidden(id)` 가 내장 엔진 없는 빌드에서 참이고 메뉴 막대와 팔레트(`palette::command_items`)가 거른다.
@@ -1219,7 +1232,7 @@ pub fn dispatch(state: &mut AppState, action: Action, ctx: &egui::Context);
   - 끝났을 때(`translate::model_installed`): 모델 목록을 다시 묻는다. 모델이 올라와 있거나 올라가는 중이 아니면 백엔드를 다시 만든다(내장 엔진은 만들 때 파일을 찾는다).
     올리기가 실패해 있었고 번역 모드나 백그라운드 번역이 모델을 원하면 다시 올린다. `AlreadyInstalled` 로 끝나도 같다.
   - 번역 팝업의 "모델 받기…": 실패가 `ModelMissing`(내장 엔진)이거나 `Fallback { local: ModelMissing }` 이고 엔진이 있는 빌드일 때. 팝업은 큐 없이 그려지므로 누르면
-    `TranslateView.download_requested` 를 세우고 다음 `update` 가 액션을 낸다. 대체 실패 문구의 `{install}` 은 "보기 ▸ 번역 모델 ▸ 모델 받기…" 이고, 로컬 오류가 `NotBuilt` 면 비운다.
+    팝업을 닫고(포인터가 그 위에 있으면 모달 위에 그려져 단추를 가렸다) `TranslateView.download_requested` 를 세우며, 다음 `update` 가 액션을 낸다. 대체 실패 문구의 `{install}` 은 "보기 ▸ 번역 모델 ▸ 모델 받기…" 이고, 로컬 오류가 `NotBuilt` 면 비운다.
 
 ### 5.13 키를 가져가는 모드
 
@@ -1357,8 +1370,8 @@ GitHub Releases 에 Linux 묶음과 함께 `refdesk-<버전>-x86_64-windows-setu
 | 권한·위치 | `PrivilegesRequired=lowest`, `{autopf}\refdesk` = `%LOCALAPPDATA%\Programs\refdesk`. x64 만, Windows 10 이상 |
 | AppId | `{0D719C2E-3DD2-466F-B7FC-28C0AB055060}`(바꾸지 않는다). 제거 항목 `HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\{AppId}_is1` |
 | 언어 | 영어, 한국어(Inno 의 `Languages\Korean.isl`. 없으면 컴파일을 멈춘다). Windows 표시 언어로 고르고 처음에 묻는다 |
-| 시작 메뉴 | `refdesk\refdesk.lnk`(AppUserModelID `desafin.refdesk` = `app::platform::APP_USER_MODEL_ID`, 테스트가 비교), `refdesk\번역 모델 설치.lnk`·`Install the translation model.lnk`(`"{app}\refdesk.exe" --install-model` — 앱의 모델 받기 화면, WP-107. 같은 AppUserModelID 라 작업 표시줄 단추가 하나다) |
-| 마지막 화면 | "refdesk 실행"(기본 켜짐), "번역 모델 받기 (약 2.5GB, 인터넷 필요)"(기본 꺼짐, `--install-model`, `skipifsilent`). 모델 폴더 `{localappdata}\refdesk\models` 에 `*.gguf` 가 하나라도 있으면 보이지 않는다(`Check`, 파일 이름을 설치 스크립트에 적지 않는다). 둘 다 고르면 나중에 뜬 쪽이 단일 인스턴스로 넘긴다. 구현(WP-107): `Check: NoModelYet`(`[Code]` 의 `FindFirst`), 두 줄 모두 `nowait` 라 먼저 뜬 쪽이 아직 소켓을 열기 전이면 창이 둘이 될 수 있다(둘 다 고른 경우만). 예전 판의 `{app}\install-model.ps1` 은 `[InstallDelete]` 로 지운다 |
+| 시작 메뉴 | `refdesk\refdesk.lnk`(AppUserModelID `desafin.refdesk` = `app::platform::APP_USER_MODEL_ID`, 테스트가 비교), `refdesk\번역 모델 설치.lnk`·`Install the translation model.lnk`(`"{app}\refdesk.exe" --install-model` — 앱의 모델 받기 화면, WP-107). 받기 단축 아이콘은 자기 AppUserModelID `desafin.refdesk.installmodel` 을 쓴다: "모든 앱"(`shell:AppsFolder`)은 ID 마다 하나만 보여 같은 ID 면 빠졌다(VM 에서 확인, 2026-12-21). 뜬 창은 프로세스가 `desafin.refdesk` 를 정하므로 refdesk 작업 표시줄 단추에 묶인다(확인) |
+| 마지막 화면 | "refdesk 실행"(기본 켜짐), "번역 모델 받기 (약 2.5GB, 인터넷 필요)"(기본 꺼짐, `--install-model`, `skipifsilent`). 모델 폴더 `{localappdata}\refdesk\models` 에 `*.gguf` 가 하나라도 있으면 보이지 않는다(`Check`, 파일 이름을 설치 스크립트에 적지 않는다). 둘 다 고르면 받기 줄만 돈다: `[Code]` 의 `NextButtonClick(wpFinished)` 이 마침을 누른 순간 둘 다 켜져 있으면 "refdesk 실행"을 끈다 — `refdesk --install-model` 이 세션과 받기 화면을 함께 연다(VM 에서 창·프로세스 하나 확인). 따로 둘을 띄우면 서로의 파이프를 못 볼 수 있었다. `Check: NoModelYet`(`FindFirst *.gguf`) — 모델이 있으면 줄이 숨고, `.lock`·`.part` 만 있으면 보인다(VM 에서 확인). 예전 판의 `{app}\install-model.ps1` 은 `[InstallDelete]` 로 지운다 |
 | 바탕 화면 | 선택 작업, 기본 꺼짐 |
 | ProgID | `HKCU\Software\Classes\refdesk.pdf`, `refdesk.markdown`: 이름(설치 언어의 "PDF 문서"/"Markdown 문서"), `DefaultIcon` `"…\refdesk.exe",0`, `shell\open\command` `"…\refdesk.exe" "%1"` |
 | 연결 프로그램 | `HKCU\Software\Classes\.pdf\OpenWithProgids` 에 `refdesk.pdf`, `.md`·`.markdown` 에 `refdesk.markdown`(빈 REG_SZ — Inno 의 `ValueType: none` 은 값을 만들지 않는다) |

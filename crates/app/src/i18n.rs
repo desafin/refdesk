@@ -888,8 +888,24 @@ pub const TABLE: &[Row] = &[
     ),
     (
         "download.stopped",
-        "모델 받기를 멈췄습니다. 다시 받으면 이어서 받습니다",
-        "The model download stopped. Downloading again continues it",
+        "모델 받기를 멈췄습니다.",
+        "The model download stopped.",
+    ),
+    ("download.status.stopping", "멈추는 중…", "Stopping…"),
+    (
+        "download.finished",
+        "받았습니다. 바로 번역에 씁니다.",
+        "Downloaded. Translation uses it right away.",
+    ),
+    (
+        "download.busy",
+        "다른 refdesk 창이 이 모델을 받고 있습니다. 그 창에서 받기가 끝나기를 기다리세요.",
+        "Another refdesk window is downloading this model. Wait for it to finish there.",
+    ),
+    (
+        "download.err.resume",
+        "서버가 받다 만 곳부터 이어 주지 않았습니다(HTTP {status}). 계속 이러면 모델 폴더의 .part 파일을 지우고 다시 받으세요",
+        "the server did not continue where the download stopped (HTTP {status}); if this keeps happening, delete the .part file in the models folder and download again",
     ),
     (
         "download.failed",
@@ -1647,7 +1663,8 @@ pub const TABLE: &[Row] = &[
   --find 글              연 뒤 열린 모든 문서에서 그 글을 찾는다
   --diff A B             두 문서를 비교한다
   --translate 글         설정된 모델로 번역해 출력하고 끝낸다 (창을 띄우지 않는다)
-  --install-model        번역 모델 받기 화면을 연다 (실행 중이면 그 창에서, 혼자만 쓴다)
+  --install-model        번역 모델 받기 화면을 연다 (실행 중이면 그 창에서).
+                         --no-single-instance 만 함께 쓸 수 있다
   --no-single-instance   실행 중인 인스턴스를 찾지 않고 새로 띄운다 (개발용)
   --no-restore           마지막 세션을 복원하지 않는다
   -h, --help             이 도움말을 보인다
@@ -1668,7 +1685,7 @@ Options:
   --diff A B             compare two documents
   --translate text       translate the text with the configured model, print it and exit (no window)
   --install-model        open the dialog that downloads the translation model (in the running
-                         refdesk if there is one; takes no other argument)
+                         refdesk if there is one); takes only --no-single-instance with it
   --no-single-instance   start a new instance without looking for a running one (for development)
   --no-restore           do not restore the last session
   -h, --help             show this help
@@ -1720,8 +1737,8 @@ If refdesk is already running, the files open as tabs in its window instead of a
     ),
     (
         "cli.install_model_alone",
-        "--install-model 은 다른 인자와 함께 쓸 수 없습니다",
-        "--install-model cannot be combined with other arguments",
+        "--install-model 은 --no-single-instance 말고 다른 인자와 함께 쓸 수 없습니다",
+        "--install-model cannot be combined with other arguments than --no-single-instance",
     ),
     (
         "cli.find_with_diff",

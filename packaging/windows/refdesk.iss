@@ -29,6 +29,10 @@
 ; The same as APP_USER_MODEL_ID in crates/app/src/platform/mod.rs (a test there compares them):
 ; the Start menu shortcut and the running windows are one taskbar button.
 #define AppUserModelID "desafin.refdesk"
+; Its own ID for the Start menu shortcut that opens the model download: "All apps" shows one
+; entry per ID, so with the same ID as refdesk it was not listed (checked in the VM, WP-107).
+; The window it opens still joins refdesk's taskbar button: the process sets AppUserModelID.
+#define InstallModelUserModelID "desafin.refdesk.installmodel"
 #define AppExe "refdesk.exe"
 #define PdfProgId "refdesk.pdf"
 #define MarkdownProgId "refdesk.markdown"
@@ -107,7 +111,7 @@ Type: files; Name: "{app}\install-model.ps1"
 [Icons]
 Name: "{group}\refdesk"; Filename: "{app}\{#AppExe}"; WorkingDir: "{app}"; Comment: "{cm:AppComment}"; AppUserModelID: "{#AppUserModelID}"
 ; refdesk's own dialog that downloads the model (in the running refdesk if there is one).
-Name: "{group}\{cm:InstallModel}"; Filename: "{app}\{#AppExe}"; Parameters: "--install-model"; WorkingDir: "{app}"; Comment: "{cm:InstallModelComment}"; AppUserModelID: "{#AppUserModelID}"
+Name: "{group}\{cm:InstallModel}"; Filename: "{app}\{#AppExe}"; Parameters: "--install-model"; WorkingDir: "{app}"; Comment: "{cm:InstallModelComment}"; AppUserModelID: "{#InstallModelUserModelID}"
 Name: "{autodesktop}\refdesk"; Filename: "{app}\{#AppExe}"; WorkingDir: "{app}"; Comment: "{cm:AppComment}"; AppUserModelID: "{#AppUserModelID}"; Tasks: desktopicon
 
 [Registry]
@@ -153,7 +157,7 @@ Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\App Paths\{#AppEx
 [Run]
 Filename: "{app}\{#AppExe}"; Description: "{cm:LaunchProgram,refdesk}"; Flags: nowait postinstall skipifsilent
 ; Off unless chosen, and not offered when a model is there already (NoModelYet). With both
-; chosen, the later refdesk hands its request to the one already running.
+; chosen only this one runs (NextButtonClick): it opens refdesk with the dialog.
 Filename: "{app}\{#AppExe}"; Parameters: "--install-model"; Description: "{cm:DownloadModel}"; Flags: nowait postinstall skipifsilent unchecked; Check: NoModelYet
 
 [Code]
@@ -169,6 +173,33 @@ begin
     Result := False;
     FindClose(FindRec);
   end;
+end;
+
+// With both "Launch refdesk" and "Download the translation model" chosen on the last page, only
+// the download runs: refdesk --install-model opens refdesk itself, with the dialog. Two refdesk
+// started at the same moment can both miss the other's single-instance pipe and open two
+// windows. Inno Setup runs the checked entries after this.
+function NextButtonClick(CurPageID: Integer): Boolean;
+var
+  I, Launch, Download: Integer;
+  Caption: String;
+begin
+  Result := True;
+  if CurPageID <> wpFinished then
+    Exit;
+  Launch := -1;
+  Download := -1;
+  for I := 0 to WizardForm.RunList.Items.Count - 1 do
+  begin
+    Caption := WizardForm.RunList.ItemCaption[I];
+    if Caption = CustomMessage('DownloadModel') then
+      Download := I
+    else if Caption = FmtMessage(CustomMessage('LaunchProgram'), ['refdesk']) then
+      Launch := I;
+  end;
+  if (Launch >= 0) and (Download >= 0) then
+    if WizardForm.RunList.Checked[Launch] and WizardForm.RunList.Checked[Download] then
+      WizardForm.RunList.Checked[Launch] := False;
 end;
 
 // Runs PowerShell on the refdesk processes started from this installation's refdesk.exe ($p) and

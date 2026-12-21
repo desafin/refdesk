@@ -63,7 +63,8 @@ pub fn version_text() -> String {
 /// * `--translate TEXT` takes the next argument as the text to translate (TR-10). It must not be
 ///   empty and cannot be combined with any other argument.
 /// * `--install-model` opens the dialog that downloads the translation model, in the running
-///   instance if there is one (TR-23). It stands alone: with any other argument it is an error.
+///   instance if there is one (TR-23). It stands alone, except for `--no-single-instance` (then
+///   this process opens the dialog itself): with any other argument it is an error.
 /// * `--` ends the options: everything after it is a file, even if it starts with `-`.
 /// * An argument that starts with `-` and is not a known option is an error (a lone `-` is a file
 ///   name). An argument that is not valid UTF-8 is a file without a page request.
@@ -79,6 +80,8 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Cli {
     let mut install_model = false;
     // Any argument other than `--translate TEXT` and `--install-model` (which stand alone).
     let mut other_arguments = false;
+    // Any of them other than `--no-single-instance`, the one `--install-model` takes.
+    let mut beyond_no_single = false;
 
     while let Some(arg) = args.next() {
         if !options_ended && arg.to_str() == Some("--install-model") {
@@ -100,6 +103,7 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Cli {
             continue;
         }
         other_arguments = true;
+        beyond_no_single |= options_ended || arg.to_str() != Some("--no-single-instance");
         if !options_ended && let Some(text) = arg.to_str() {
             match text {
                 "--" => {
@@ -153,12 +157,12 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Cli {
         return Cli::Translate(text);
     }
     if install_model {
-        if other_arguments {
+        if beyond_no_single {
             return Cli::Error(tr("cli.install_model_alone").to_owned());
         }
         return Cli::Run {
             request: IpcRequest::InstallModel,
-            single_instance: true,
+            single_instance,
             restore: true,
         };
     }
@@ -548,7 +552,8 @@ mod tests {
             &["--install-model", "a.pdf"][..],
             &["a.pdf", "--install-model"],
             &["--install-model", "--install-model"],
-            &["--install-model", "--no-single-instance"],
+            &["--install-model", "--no-single-instance", "a.pdf"],
+            &["--install-model", "--", "--no-single-instance"],
             &["--no-restore", "--install-model"],
             &["--install-model", "--find", "y"],
             &["--install-model", "--diff", "a.pdf", "b.pdf"],
@@ -563,5 +568,23 @@ mod tests {
             open(vec![target("--install-model", None)], true)
         );
         assert_eq!(parse_strs(&["--install-model", "--help"]), Cli::Help);
+    }
+
+    #[test]
+    fn install_model_takes_no_single_instance_and_then_opens_the_dialog_here() {
+        for args in [
+            &["--install-model", "--no-single-instance"][..],
+            &["--no-single-instance", "--install-model"],
+        ] {
+            assert_eq!(
+                parse_strs(args),
+                Cli::Run {
+                    request: IpcRequest::InstallModel,
+                    single_instance: false,
+                    restore: true,
+                },
+                "{args:?}"
+            );
+        }
     }
 }
