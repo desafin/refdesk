@@ -22,6 +22,13 @@ All notable changes to refdesk are listed here. The format follows
 - This download is the only time refdesk connects to the internet. A proxy is taken from
   `HTTPS_PROXY`, `ALL_PROXY` and `NO_PROXY`.
 
+### Capture
+
+- A capture whose save takes longer than its notice lasts (a slow disk, or a save line busy with
+  a capture series) now keeps the notice up until the save is done, and then shows where the file
+  went or why it was not saved. The notice used to disappear after six seconds and the outcome was
+  lost, including an error.
+
 ## [0.6.0] - 2026-12-18
 
 ### Capture
