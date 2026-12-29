@@ -1,7 +1,7 @@
 # refdesk 구조 개요
 
 refdesk 가 어떻게 짜여 있는지 그림으로 보는 문서다. 처음 코드를 읽는 사람이 어디에 무엇이 있고 무엇이 무엇을
-부르는지 잡는 데 쓴다. 지켜야 할 규칙(R-1 ~ R-11)과 모듈별 계약은 [ARCHITECTURE.md](ARCHITECTURE.md) 에 있고,
+부르는지 잡는 데 쓴다. 지켜야 할 규칙(R-1 ~ R-12)과 모듈별 계약은 [ARCHITECTURE.md](ARCHITECTURE.md) 에 있고,
 각 절 끝에 그 문서의 해당 절을 적었다.
 
 1. [전체 구조](#1-전체-구조)
@@ -32,6 +32,7 @@ refdesk 가 어떻게 짜여 있는지 그림으로 보는 문서다. 처음 코
   | MuPDF | `crates/core/src/engine/backend.rs` | R-2 |
   | egui_dock | `crates/app/src/windows/dock.rs` | R-3 |
   | 운영체제마다 다른 코드 | 두 크레이트의 `platform` 모듈 | R-11 |
+  | 인터넷 주소 (번역 모델 받기) | `crates/core/src/models/http.rs` | R-12 |
 
 - app 의 `platform` 도 운영체제에 닿는다(클립보드, 다른 프로그램 띄우기). 그림에는 core 쪽 선만 그렸다([8절](#8-운영체제-계층)).
 
