@@ -4,7 +4,7 @@
 //! The store is `refdesk_core::Annotations` (`annotations.json`), held in [`MarksApp`] — one for
 //! the application. Only `dispatch` changes it (R-6), except that [`tick`] moves a record to the
 //! new path of a moved file once the file's fingerprint is known. Changes are saved two seconds
-//! after the last one, on a thread, and at exit.
+//! after the last one, on a thread, and at exit (`crate::persist`).
 //!
 //! A document's record is found by its path and its content fingerprint (`session::Memory`
 //! computes the fingerprints). Actions name a document by its path; `dispatch` adds the
@@ -18,7 +18,6 @@ use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::thread::JoinHandle;
 use std::time::Duration;
 
 use egui::{
@@ -38,6 +37,7 @@ use crate::panels::global_search::{TabSpot, file_name, pick_tab};
 use crate::panels::search::line_job;
 use crate::panels::sidebar::SidebarView;
 use crate::panels::toc::{reading_location, scroll_target, triangle};
+use crate::persist::{DelayedSave, FileBytes, Store};
 use crate::state::{
     AppState, DocId, DocStore, KeyGrab, StatusNotice, Tab, TabId, TabStore, WindowId,
 };
@@ -47,8 +47,8 @@ use crate::views::links::page_label;
 use crate::views::pdf_view::anchor_at;
 use crate::views::selection::COPY_OPTIONS;
 
-/// Seconds after the last change at which the store is written.
-pub const SAVE_DELAY_SECS: f64 = 2.0;
+/// How long after the last change the store is written.
+pub const SAVE_DELAY: Duration = Duration::from_secs(2);
 /// Seconds the letter after "Set Mark" / "Go to Mark" is waited for.
 pub const GRAB_SECS: f64 = 2.0;
 /// Seconds a notice about marks stays in the status bar.
@@ -204,12 +204,13 @@ pub struct MarksApp {
     pub version: u64,
     /// The colour of the last highlight (yellow at first).
     pub last_color: HighlightColor,
-    /// egui time of the last change not yet written.
-    dirty_since: Option<f64>,
+    /// Writes the store after a change.
+    pub saver: DelayedSave<u64>,
+    /// The `version` whose content is in the file.
+    saved_version: u64,
     /// When the wait for a mark letter began (egui time).
     grab_started: Option<f64>,
     pending: Arc<Mutex<Vec<Pending>>>,
-    writer: Option<JoinHandle<()>>,
     last_jump: Option<LastJump>,
     /// Snapshots of the highlights of each open document, by path.
     views: HashMap<PathBuf, (u64, Arc<DocView>)>,
@@ -217,8 +218,6 @@ pub struct MarksApp {
     keys: HashMap<DocId, (PathBuf, Option<String>)>,
     /// Documents already followed to their fingerprint.
     followed: HashSet<(PathBuf, String)>,
-    /// How many times the store was written (tests).
-    pub saves: u32,
 }
 
 impl Default for MarksApp {
@@ -227,15 +226,14 @@ impl Default for MarksApp {
             store: Annotations::default(),
             version: 0,
             last_color: HighlightColor::Yellow,
-            dirty_since: None,
+            saver: DelayedSave::new("refdesk-marks-save", SAVE_DELAY),
+            saved_version: 0,
             grab_started: None,
             pending: Arc::default(),
-            writer: None,
             last_jump: None,
             views: HashMap::new(),
             keys: HashMap::new(),
             followed: HashSet::new(),
-            saves: 0,
         }
     }
 }
@@ -262,15 +260,55 @@ impl MarksApp {
     /// Waits for a write in progress (tests).
     #[cfg(test)]
     pub fn wait_for_writer(&mut self) {
-        if let Some(writer) = self.writer.take() {
-            let _ = writer.join();
-        }
+        let (saver, mut store) = self.saver_and_store(PathBuf::new());
+        saver.wait_for_writer(&mut store);
     }
 
-    /// Whether a change waits to be written.
+    /// Whether the file does not have the latest change.
     #[cfg(test)]
     pub fn is_dirty(&self) -> bool {
-        self.dirty_since.is_some()
+        self.version != self.saved_version
+    }
+
+    /// The saver, and what it saves to `file`.
+    fn saver_and_store(&mut self, file: PathBuf) -> (&mut DelayedSave<u64>, MarksFile<'_>) {
+        (
+            &mut self.saver,
+            MarksFile {
+                store: &self.store,
+                version: self.version,
+                saved_version: &mut self.saved_version,
+                file,
+            },
+        )
+    }
+}
+
+/// `annotations.json` for the saver. `MarksApp::version` tells one content from another.
+struct MarksFile<'a> {
+    store: &'a Annotations,
+    version: u64,
+    saved_version: &'a mut u64,
+    file: PathBuf,
+}
+
+impl Store for MarksFile<'_> {
+    type Revision = u64;
+
+    fn revision(&self) -> u64 {
+        self.version
+    }
+
+    fn dirty(&self) -> bool {
+        self.version != *self.saved_version
+    }
+
+    fn files(&mut self) -> std::io::Result<Vec<FileBytes>> {
+        Ok(vec![(self.file.clone(), self.store.to_bytes()?)])
+    }
+
+    fn mark_saved(&mut self, version: u64) {
+        *self.saved_version = version;
     }
 }
 
@@ -794,7 +832,6 @@ fn fingerprint_of(state: &AppState, path: &Path) -> Option<String> {
 /// The store changed: snapshots are made again and a save is due.
 fn changed(state: &mut AppState, ctx: &egui::Context) {
     state.marks.version += 1;
-    state.marks.dirty_since = Some(ctx.input(|i| i.time));
     ctx.request_repaint();
 }
 
@@ -1371,6 +1408,7 @@ pub fn load_into(state: &mut AppState) {
     if let Some(paths) = &state.paths {
         state.marks.store = Annotations::load(&paths.annotations_file());
         state.marks.version += 1;
+        state.marks.saved_version = state.marks.version;
     }
 }
 
@@ -1507,69 +1545,23 @@ fn hand_out_views(state: &mut AppState) {
     state.marks.views.retain(|p, _| open.contains(p));
 }
 
+/// Writes the store when it is time ([`SAVE_DELAY`] after the last change). Without a place to
+/// save, the changes live until exit.
 fn save_when_due(state: &mut AppState, ctx: &egui::Context, now: f64) {
-    let Some(since) = state.marks.dirty_since else {
-        return;
-    };
     let Some(paths) = &state.paths else {
-        // Nowhere to save: the change lives until exit.
-        state.marks.dirty_since = None;
         return;
     };
-    let left = SAVE_DELAY_SECS - (now - since);
-    if left > 0.0 {
-        ctx.request_repaint_after(Duration::from_secs_f64(left));
-        return;
-    }
-    if state
-        .marks
-        .writer
-        .as_ref()
-        .is_some_and(|w| !w.is_finished())
-    {
-        // One write at a time, so an older one never lands after a newer one.
-        ctx.request_repaint_after(Duration::from_millis(100));
-        return;
-    }
-    let bytes = match state.marks.store.to_bytes() {
-        Ok(b) => b,
-        Err(e) => {
-            log::warn!("cannot encode the marks: {e}");
-            state.marks.dirty_since = None;
-            return;
-        }
-    };
-    state.marks.dirty_since = None;
-    state.marks.saves += 1;
-    let path = paths.annotations_file();
-    match std::thread::Builder::new()
-        .name("refdesk-marks-save".into())
-        .spawn(move || {
-            if let Err(e) = refdesk_core::atomic_write(&path, &bytes) {
-                log::warn!("could not save {}: {e}", path.display());
-            }
-        }) {
-        Ok(handle) => state.marks.writer = Some(handle),
-        Err(e) => log::warn!("could not start the marks save: {e}"),
-    }
+    let (saver, mut store) = state.marks.saver_and_store(paths.annotations_file());
+    saver.tick(&mut store, ctx, now);
 }
 
-/// Writes the store now when it changed (at exit).
+/// Writes the store now when the file does not have all of it (at exit).
 pub fn save_now(state: &mut AppState) {
-    if let Some(writer) = state.marks.writer.take() {
-        let _ = writer.join();
-    }
     let Some(paths) = &state.paths else {
         return;
     };
-    if state.marks.dirty_since.take().is_none() {
-        return;
-    }
-    let file = paths.annotations_file();
-    match state.marks.store.save(&file) {
-        Ok(()) => state.marks.saves += 1,
-        Err(e) => log::warn!("could not save {}: {e}", file.display()),
-    }
+    let (saver, mut store) = state.marks.saver_and_store(paths.annotations_file());
+    saver.save_now(&mut store);
 }
 
 // ---------------------------------------------------------------------------------------------

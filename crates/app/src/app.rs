@@ -101,13 +101,11 @@ fn apply_theme(ctx: &egui::Context, theme: Theme) {
 }
 
 impl RefdeskApp {
-    /// Runs the save timer and schedules the frame a pending save needs.
+    /// Runs the save timer of the session.
     fn tick_saver(&mut self, ctx: &egui::Context) {
         session::poll_fingerprints(&mut self.state, ctx);
         let now = ctx.input(|i| i.time);
-        if let Some(wait) = self.saver.tick(&mut self.state, now) {
-            ctx.request_repaint_after(wait);
-        }
+        self.saver.tick(&mut self.state, ctx, now);
     }
 }
 

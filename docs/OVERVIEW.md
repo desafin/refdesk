@@ -55,7 +55,7 @@ UI 스레드는 MuPDF 를 부르지 않고, 아무것도 기다리지 않는다(
 | 내장 엔진 (`refdesk-llama`) | 하나 | 번역 모델을 메모리에 올려 두고 추론한다 |
 | IPC 수신 (`ipc-listener`) | 하나 | 나중에 실행한 refdesk 의 요청을 받는다 |
 | 폴더 훑기와 감시 (`refdesk-workspace-scan`, `-watch`) | 작업 폴더가 열려 있는 동안 | 탐색기에 보일 문서 목록을 만들고 바뀌면 알린다 |
-| 파일 일 (`fingerprint`, `refdesk-import` 등) | 일이 있을 때 | 파일 지문, 프로젝트로 가져오기, 번역 기억과 표시 저장, 캡처 저장 |
+| 파일 일 (`fingerprint`, `refdesk-import` 등) | 일이 있을 때 | 파일 지문, 프로젝트로 가져오기, 세션·표시·번역 기억 저장, 캡처 저장 |
 | 파일·폴더 선택기 (`file-dialog`, `folder-dialog`) | 열려 있는 동안 | 운영체제의 선택 창을 띄우고 고른 경로를 돌려준다 |
 
 자세히: ARCHITECTURE [§4.2](ARCHITECTURE.md#42-engine--core-와-app-의-주-접점), [§8](ARCHITECTURE.md#8-테스트-규약).
@@ -113,6 +113,8 @@ Markdown 은 HTML 로 바꾼 뒤 MuPDF 의 HTML 엔진으로 연다. 그다음�
 
 ![쓸 때와 읽을 때의 순서](images/architecture/storage.svg)
 
+세션, 표시, 번역 기억은 마지막으로 바뀐 뒤 2~5초에 작업 스레드가 쓴다. 쓰기에 실패하면 다시 쓰고, 앱을 끝낼 때 아직 못 쓴 것을 쓴다.
+
 설정 폴더에는 사람이 고치는 `config.toml` 하나가 있고, 앱은 그것을 읽기만 한다. 앱이 쓰는 파일은 상태 폴더에 있다.
 
 | 상태 폴더의 파일 | 내용 |
@@ -134,7 +136,8 @@ Markdown 은 HTML 로 바꾼 뒤 MuPDF 의 HTML 엔진으로 연다. 그다음�
 - 위치는 화면 픽셀이 아니라 페이지 공간의 `Location`(쪽, x, y)으로만 저장한다(R-5).
 - 창 배치는 egui_dock 의 형식이 아니라 자체 `LayoutNode` 로 저장한다. 도킹 라이브러리를 올려도 세션 파일이 읽힌다.
 
-자세히: ARCHITECTURE [§3](ARCHITECTURE.md#3-좌표와-단위), [§4.10](ARCHITECTURE.md#410-store--저장).
+자세히: ARCHITECTURE [§3](ARCHITECTURE.md#3-좌표와-단위), [§4.10](ARCHITECTURE.md#410-store--저장),
+[§5.16](ARCHITECTURE.md#516-백그라운드-작업과-지연-저장-wp-110-wp-111).
 
 ## 7. 단일 인스턴스
 

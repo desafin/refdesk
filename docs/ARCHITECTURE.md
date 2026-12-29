@@ -160,7 +160,7 @@ crates/core/src/
   text.rs            PageText, 선택
   search/            normalize.rs, job.rs
   diff/              extract.rs, noise.rs, align.rs, refine.rs, result.rs, job.rs
-  store/             paths.rs, atomic.rs, config.rs, docstate.rs, session.rs
+  store/             paths.rs, atomic.rs, config.rs, docstate.rs, session.rs, save_timer.rs
   fingerprint.rs
   ipc.rs
   workspace.rs       작업 폴더 훑기와 감시
@@ -1213,7 +1213,7 @@ pub fn dispatch(state: &mut AppState, action: Action, ctx: &egui::Context);
 - 번역 모드를 켜면 모델 올리기(`TranslateJob::warm_up`)를 시작하고, 끝나기 전의 요청은 그대로 보낸다(Ollama 가 줄 세운다). 실패한 이유는 상태 표시줄 단추와 팝업에 보인다.
 - 팝업은 뷰마다 하나다(`PdfViewUiState.translate`): 무엇을 번역 중인지(단어 + 문장, 또는 선택), 작업, 뜨고 닫히는 시각. 단어 팝업은 포인터가 0.5초 머문 뒤 뜨고, 벗어나면 0.2초 뒤 닫힌다. 선택 팝업은 선택이 풀리거나 Esc 까지 남는다. 뜨고 닫히는 판단, 자리와 크기, 어떤 단어를 대상으로 삼는지(글자가 둘 이상, 라틴 글자가 있어야 함), 문장 잘라내기는 순수 함수다(R-10).
 - 링크 위에서는 링크 미리보기(§5.5)가 우선이고 단어 팝업은 뜨지 않는다. 끄는 중, 메뉴·검색 입력·명령 팔레트가 열려 있을 때도 뜨지 않는다.
-- 캐시에 있으면 작업을 만들지 않고 바로 보인다. 끝난 번역은 캐시에 넣고, 캐시는 바뀐 뒤 몇 초 묶어서 저장한다.
+- 캐시에 있으면 작업을 만들지 않고 바로 보인다. 끝난 번역은 캐시에 넣고, 캐시는 바뀐 뒤 몇 초 묶어서 저장한다(§5.16).
 - 비교 탭의 뷰에서는 동작하지 않는다(P2).
 - **모델 받기**(WP-107, TR-20 ~ 23, `overlays/model_download.rs`): 상태는 앱 전체에 하나(`AppState.translate.download`), 한 번에 하나만 받는다. 명령 `view.translate_model_download`("모델 받기…") — "보기 ▸ 번역 모델" 하위 메뉴의 모델 목록 아래(구분선 뒤), 팔레트. 내장 엔진이 없는 빌드에서는 보이지 않는다. 모델이 없다는 안내(팝업·상태 표시줄 단추의 설명)는 이 명령을 말하고, 번역 팝업의 그 안내에는 "모델 받기…" 단추가 있다.
   - 받기 화면(egui 창 하나, 모달): 모델 이름·크기·출처 링크·라이선스 링크(브라우저로)·"refdesk 에 포함되지 않은 제3자 모델이며 받으면 그 약관에 동의하는 것"·모델 폴더와 남은 공간, "동의하고 받기"/"취소". 이미 있으면 "이미 받았습니다"와 "폴더 열기"/"닫기", 받다 만 것이 있으면 "이어서 받습니다(N GB 받음)". 받는 중에 다시 열면 진행을 보인다.
@@ -1279,20 +1279,46 @@ pub enum SaveStep { Idle, Wait(Duration), Write }
 impl SaveTimer {
     pub fn new(delay: Duration) -> SaveTimer;
     /// `dirty`: 디스크의 것과 다르다. `changed`: 지난 호출 뒤에 또 바뀌었다(지연을 처음부터 다시 잰다).
+    /// 쓰는 동안은 언제나 `Idle` 이다.
     pub fn step(&mut self, dirty: bool, changed: bool, now: f64) -> SaveStep;
     pub fn write_started(&mut self);
     pub fn write_finished(&mut self, ok: bool, now: f64);
 }
+
+// app: 저장소가 자기 내용을 알려 주는 방법. 쓰는 순서와 다시 쓰기는 `DelayedSave` 만 안다.
+pub type FileBytes = (PathBuf, Vec<u8>);
+pub trait Store {
+    type Revision: Clone + PartialEq;                          // 내용 하나를 가리키는 값
+    fn revision(&self) -> Self::Revision;
+    fn dirty(&self) -> bool;                                   // 마지막으로 저장된 것과 다르다
+    fn files(&mut self) -> io::Result<Vec<FileBytes>>;         // 한 묶음으로 쓸 파일들
+    fn mark_saved(&mut self, revision: Self::Revision);        // 이 내용이 디스크에 있다
+}
+pub type WriteFn = Arc<dyn Fn(&Path, &[u8]) -> io::Result<()> + Send + Sync>;   // 기본은 `atomic_write`. 테스트가 바꿔 끼운다
+impl<R: Clone + PartialEq> DelayedSave<R> {
+    pub fn new(thread: &'static str, delay: Duration) -> DelayedSave<R>;
+    /// 프레임마다 한 번, `logic()` 에서. 끝난 쓰기를 거두고, 때가 되면 쓰기를 띄우고, 기다릴 것이 있으면 그때의 프레임을 요청한다.
+    pub fn tick(&mut self, store: &mut impl Store<Revision = R>, ctx: &egui::Context, now: f64) -> SaveStep;
+    /// 앱을 끝낼 때(규칙 6). 모두 디스크에 있으면 true.
+    pub fn save_now(&mut self, store: &mut impl Store<Revision = R>) -> bool;
+}
 ```
 
-대상은 `session.json` 과 `documents.json`(한 묶음), `annotations.json`, `translations.json` 이다. 지연 시간은 저장소마다 지금 값을 그대로 쓴다.
+| 저장소 | `DelayedSave` 가 있는 곳 | 스레드 이름 | `Revision` |
+|---|---|---|---|
+| `session.json` + `documents.json` | `session::Saver` | `refdesk-session-save` | 그때의 `Session` 과 `doc_db` 가 바뀐 횟수 |
+| `annotations.json` | `MarksApp.saver` | `refdesk-marks-save` | `MarksApp.version` |
+| `translations.json` | `TranslateApp.saver` | `refdesk-translations-save` | `TranslationCache::revision()` |
+
+대상은 위 표의 세 저장소다. 지연 시간은 저장소마다 다르다(세션과 표시 2초, 번역 기억 5초).
 셋 다 아래 규칙을 똑같이 따른다.
 
 1. 마지막 변경에서 지연 시간이 지나면 쓴다. 이어진 변경은 한 번으로 묶인다.
 2. 바이트는 UI 스레드에서 만들고, 파일은 `Background` 스레드에서 `atomic_write` 로 쓴다(R-8). UI 스레드는 앱을 끝낼 때 말고는 이 파일들을 쓰지 않는다(R-1).
 3. 저장소 하나에 쓰기는 한 번에 하나다. 쓰는 동안 또 바뀌면 그 쓰기가 끝난 뒤에 지연을 거쳐 다시 쓴다. 옛 내용이 새 내용보다 나중에 디스크에 내려가지 않는다.
 4. "저장됨"은 쓰기가 **성공한 뒤에**, 그 쓰기를 시작할 때의 내용에 대해서만 표시한다. 쓰는 동안 생긴 변경은 여전히 바뀐 것이다.
-5. 쓰기가 실패하면 로그를 남기고 지연 시간 뒤에 다시 쓴다. 실패가 이어지면 그 간격으로 되풀이한다(쉬지 않고 도는 일은 없다).
+   한 묶음의 파일은 하나라도 실패하면 모두 실패다. 실패한 뒤에는 디스크에 무엇이 있는지 모르므로, 내용이 마지막으로 저장된 것과 같아져도 다시 쓴다.
+5. 쓰기가 실패하면(바이트를 만들지 못했거나 스레드를 띄우지 못한 것도 실패다) 로그를 남기고 지연 시간 뒤에 다시 쓴다. 실패가 이어지면 그 간격으로 되풀이한다(쉬지 않고 도는 일은 없다).
 6. 앱을 끝낼 때(`on_exit`)는 돌고 있는 쓰기를 기다린 뒤, 디스크와 다른 것(아직 안 쓴 변경, 실패한 쓰기)이 있으면 그 자리에서 쓴다.
 7. 저장할 곳이 없으면(`state.paths` 가 없다) 아무것도 쓰지 않는다.
 8. 쓰기가 끝난 것은 `Background` 가 다시 그리기를 요청해서 안다. 끝났는지 보려고 짧은 간격으로 프레임을 돌리지 않는다.
@@ -1310,6 +1336,7 @@ impl SaveTimer {
 ### 5.8 세션
 
 `session.rs` 가 `AppState` → `Session` 변환과 그 반대를 맡는다. 구조나 위치가 바뀌면 2초 뒤 저장(연속 변경은 한 번으로), 종료 시 즉시 저장. 쓰는 방법은 §5.16 의 지연 저장을 따른다.
+열린 문서의 자리는 저장할 때(와 탭·창을 닫을 때) `doc_db` 에 적는다(`record_open_documents`). 기록이 정말 달라졌을 때만 바뀐 것으로 친다.
 복원 시 파일이 없는 탭은 지우지 않고 오류 상태의 탭으로 만든다(SES-6).
 
 ### 5.9 목차 패널 (WP-31)

@@ -882,11 +882,7 @@ pub fn remember_margins(state: &mut AppState, margins: Margins) {
         return;
     }
     state.prefs.diff_margins = margins;
-    if let Some(paths) = &state.paths
-        && let Err(err) = state.prefs.save(&paths.prefs_file())
-    {
-        log::warn!("could not save {}: {err}", paths.prefs_file().display());
-    }
+    crate::persist::save_prefs(state);
 }
 
 // ------------------------------------------------------------------------------------------------

@@ -444,11 +444,7 @@ pub(crate) fn apply_scroll_speed(state: &AppState, ctx: &egui::Context) {
 fn set_scroll_speed(state: &mut AppState, speed: Option<f32>, ctx: &egui::Context) {
     state.prefs.scroll_speed = speed.map(refdesk_core::clamp_scroll_speed);
     apply_scroll_speed(state, ctx);
-    if let Some(paths) = &state.paths
-        && let Err(err) = state.prefs.save(&paths.prefs_file())
-    {
-        log::warn!("could not save {}: {err}", paths.prefs_file().display());
-    }
+    crate::persist::save_prefs(state);
     let label = refdesk_core::scroll_speed_label(state.scroll_speed());
     state.status_notice = Some(StatusNotice {
         text: crate::i18n::tr("status.scroll_speed").replace("{}", &label),
@@ -506,11 +502,7 @@ fn set_markdown_line_length(
     ctx: &egui::Context,
 ) {
     state.prefs.markdown_line_length = Some(line);
-    if let Some(paths) = &state.paths
-        && let Err(err) = state.prefs.save(&paths.prefs_file())
-    {
-        log::warn!("could not save {}: {err}", paths.prefs_file().display());
-    }
+    crate::persist::save_prefs(state);
     refdesk_core::set_markdown_line_length(line);
     for id in markdown_docs_to_reload(state.docs.iter(), line) {
         if let Some(handle) = state.docs.get(id) {

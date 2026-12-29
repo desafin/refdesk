@@ -1459,7 +1459,7 @@ pub fn save(state: &mut AppState, tab: TabId, ctx: &egui::Context) {
 /// bar.
 pub fn set_format(state: &mut AppState, format: CaptureFormat, ctx: &egui::Context) {
     state.prefs.capture_format = Some(format);
-    save_prefs(state);
+    crate::persist::save_prefs(state);
     let text = tr("status.capture_format").replace("{}", format_name(format));
     crate::action::dispatch(state, Action::ShowNotice(text), ctx);
 }
@@ -1508,7 +1508,7 @@ pub fn pick_folder(state: &mut AppState, ctx: &egui::Context) {
 pub fn set_dir(state: &mut AppState, dir: PathBuf, ctx: &egui::Context) {
     let text = tr("status.capture_folder").replace("{}", &dir.display().to_string());
     state.prefs.capture_dir = Some(dir);
-    save_prefs(state);
+    crate::persist::save_prefs(state);
     crate::action::dispatch(state, Action::ShowNotice(text), ctx);
 }
 
@@ -1535,15 +1535,6 @@ pub fn open_folder(state: &mut AppState, ctx: &egui::Context) {
     if let Err(e) = spawned {
         let text = tr("status.capture_folder_failed").replace("{}", &e.to_string());
         crate::action::dispatch(state, Action::ShowNotice(text), ctx);
-    }
-}
-
-/// Writes `prefs.json` when there is a place for it; a failure is only logged.
-fn save_prefs(state: &AppState) {
-    if let Some(paths) = &state.paths
-        && let Err(err) = state.prefs.save(&paths.prefs_file())
-    {
-        log::warn!("could not save {}: {err}", paths.prefs_file().display());
     }
 }
 
