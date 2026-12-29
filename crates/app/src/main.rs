@@ -460,15 +460,29 @@ mod script_tests {
 
     /// Puts a copy of install-model.sh at `script` and a stand-in refdesk at `refdesk` that
     /// prints its arguments.
+    ///
+    /// Both are put there by `install`, another process, because they are run right away. While
+    /// this process has a file open for writing, a process that another test starts at that moment
+    /// holds the file open as well until it becomes its own program, and running the file
+    /// meanwhile fails with "Text file busy".
     fn model_script_layout(script: &Path, refdesk: &Path) {
-        use std::os::unix::fs::PermissionsExt;
         for path in [script, refdesk] {
             std::fs::create_dir_all(path.parent().expect("parent")).expect("mkdir");
         }
-        std::fs::copy(scripts_dir().join("install-model.sh"), script).expect("copy");
-        std::fs::write(refdesk, "#!/bin/sh\necho \"refdesk $*\"\n").expect("write");
-        for path in [script, refdesk] {
-            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        // The text of the stand-in; never run itself.
+        let stand_in = refdesk.with_extension("text");
+        std::fs::write(&stand_in, "#!/bin/sh\necho \"refdesk $*\"\n").expect("write");
+        for (from, to) in [
+            (scripts_dir().join("install-model.sh"), script),
+            (stand_in, refdesk),
+        ] {
+            let status = Command::new("install")
+                .args(["-m", "755"])
+                .arg(&from)
+                .arg(to)
+                .status()
+                .expect("run install");
+            assert!(status.success(), "install {}", to.display());
         }
     }
 
