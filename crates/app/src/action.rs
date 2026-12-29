@@ -136,6 +136,8 @@ pub enum Action {
     RefreshTranslateModels,
     /// A translation was asked for while loading the model had failed: try loading it again.
     RetryTranslateWarmUp,
+    /// The model download: its dialog, starting and stopping it (TR-20 ~ 23, WP-107).
+    ModelDownload(crate::overlays::model_download::DownloadAction),
     /// Switch background translation on or off for the open project (TR-15).
     TogglePretranslate,
     /// Pause or resume background translation (TR-18).
@@ -655,6 +657,9 @@ pub fn dispatch(state: &mut AppState, action: Action, ctx: &egui::Context) {
         Action::SetTranslateModel(model) => translate::set_model(state, model, ctx),
         Action::RefreshTranslateModels => translate::refresh_models(state, ctx),
         Action::RetryTranslateWarmUp => translate::retry_warm_up(state, ctx),
+        Action::ModelDownload(action) => {
+            crate::overlays::model_download::dispatch(state, action, ctx)
+        }
         Action::TogglePretranslate => pretranslate::toggle(state, ctx),
         Action::TogglePretranslatePause => pretranslate::toggle_pause(state, ctx),
         Action::ClearPretranslations { confirmed } => pretranslate::clear(state, confirmed, ctx),

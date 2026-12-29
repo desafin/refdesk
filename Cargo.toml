@@ -48,6 +48,9 @@ jpeg-encoder = "0.7.1"
 regex = "1.13.2"
 # Blocking HTTP client for local and OpenAI-compatible translation endpoints.
 ureq = { version = "3.5.2", default-features = false, features = ["rustls"] }
+# SHA-256 of downloaded models (WP-107, `refdesk_core::models`). Already built for ureq's rustls;
+# named so that core can call `ring::digest`. No new crate.
+ring = { version = "0.17.14", default-features = false }
 # In-process inference engine for the optional `embedded` translation backend (WP-83). Pinned:
 # the crate does not aim for a stable API. Default features (openmp, common) stay off.
 llama-cpp-2 = { version = "=0.1.161", default-features = false }
@@ -62,6 +65,8 @@ egui_kittest = "0.37.0"
 # Win32 API for the Windows side of the `platform` modules only (R-11, docs/ARCHITECTURE.md §4.18).
 # Each crate turns on the API features it uses.
 windows-sys = "0.61.2"
+# `statvfs` for the Linux side of `platform::free_space` (WP-107). Already built for many crates.
+libc = "0.2.191"
 
 refdesk-core = { path = "crates/core" }
 

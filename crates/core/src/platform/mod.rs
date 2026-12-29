@@ -649,26 +649,23 @@ pub fn model_name_fits_file_names(model: &str, windows: bool) -> bool {
             .any(|c| matches!(c, ':' | '*' | '?' | '"' | '<' | '>' | '|') || c.is_control())
 }
 
-/// How the default translation model is installed on this system; the app names it when the
-/// embedded engine finds no model file.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ModelInstaller {
-    /// `refdesk-install-model` (the .deb) or `./install-model.sh` (the release tarball).
-    Shell,
-    /// `install-model.ps1` in the refdesk folder (the zip and the installer).
-    PowerShell,
-}
-
-/// The [`ModelInstaller`] of this system.
+/// The bytes this user may still write in the volume that holds `dir` (WP-107: a model download
+/// checks it before it starts). `dir` need not exist yet: the nearest folder above it that exists
+/// is asked.
 ///
-/// * Linux: [`ModelInstaller::Shell`].
-/// * Windows: [`ModelInstaller::PowerShell`].
-pub fn model_installer() -> ModelInstaller {
-    if cfg!(windows) {
-        ModelInstaller::PowerShell
-    } else {
-        ModelInstaller::Shell
-    }
+/// * Linux: `statvfs`, `f_bavail × f_frsize` (the blocks free to users who are not root).
+/// * Windows: `GetDiskFreeSpaceExW`, the bytes free to the caller (with disk quotas applied).
+pub fn free_space(dir: &Path) -> io::Result<u64> {
+    let existing = dir
+        .ancestors()
+        .find(|d| !d.as_os_str().is_empty() && d.is_dir())
+        .ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::NotFound,
+                format!("no folder of {} exists", dir.display()),
+            )
+        })?;
+    os::free_space(existing)
 }
 
 /// Readies the GPU library the embedded engine was built with. `translate::embedded` calls it
@@ -912,13 +909,15 @@ mod tests {
     }
 
     #[test]
-    fn the_model_installer_matches_the_system() {
-        let want = if cfg!(windows) {
-            ModelInstaller::PowerShell
-        } else {
-            ModelInstaller::Shell
-        };
-        assert_eq!(model_installer(), want);
+    fn free_space_is_read_for_a_folder_that_does_not_exist_yet() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let here = free_space(tmp.path()).expect("free space");
+        assert!(here > 0, "a test machine has some room");
+        let below = free_space(&tmp.path().join("a").join("b")).expect("free space");
+        // The same volume; other processes may write in between.
+        let diff = here.abs_diff(below);
+        assert!(diff < 512 * 1024 * 1024, "{here} vs {below}");
+        assert!(!tmp.path().join("a").exists(), "nothing is created");
     }
 
     fn supply(dir: &Path, name: &str, kind: &str, online: Option<&str>) {

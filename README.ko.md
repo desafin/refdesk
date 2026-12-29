@@ -38,7 +38,8 @@ refdesk 를 넣는다. 또는 `refdesk-<버전>-x86_64-windows.zip` 을 받아 �
   누른다.
 - 기본 PDF 뷰어로 정하려면: **설정 ▸ 앱 ▸ 기본 앱 ▸ refdesk**, 또는 PDF 를 오른쪽 클릭 ▸ **연결 프로그램** ▸
   **다른 앱 선택** ▸ **refdesk** ▸ **항상**. 설치 프로그램은 기본 앱을 바꾸지 않는다.
-- 내장 번역 엔진은 모델이 있어야 한다: 시작 메뉴의 **번역 모델 설치**(zip 이면 그 폴더의 `install-model.ps1`).
+- 내장 번역 엔진은 모델이 있어야 한다: 라이선스에 동의하면 refdesk 가 받는다(**보기 ▸ 번역 모델 ▸ 모델 받기…**,
+  또는 시작 메뉴의 **번역 모델 설치**).
 - 제거(**설정 ▸ 앱 ▸ 설치된 앱**)는 프로그램만 지우고 `%APPDATA%\refdesk`, `%LOCALAPPDATA%\refdesk` 의 자료는
   남긴다. ([자세히](docs/guide/ko/getting-started.md#windows))
 

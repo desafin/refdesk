@@ -16,6 +16,7 @@ use refdesk_core::{IpcListener, IpcRequest, Prefs, Theme};
 
 use crate::action::{Action, OpenTarget, apply_scroll_speed, dispatch_queued};
 use crate::i18n::tr;
+use crate::overlays::model_download::DownloadAction;
 use crate::panels::explorer;
 use crate::panels::global_search;
 use crate::session::{self, Saver, Startup};
@@ -137,6 +138,8 @@ impl eframe::App for RefdeskApp {
         global_search::tick(&mut self.state, ctx);
         // WP-81: the model warm-up, the model list and the delayed save of translations.
         crate::overlays::translate::tick(&mut self.state, ctx);
+        // WP-107: the end of a model download.
+        crate::overlays::model_download::tick(&mut self.state, ctx);
         // WP-93: background translation follows the project, the focus and the power supply.
         crate::overlays::pretranslate::tick(&mut self.state, ctx);
         // WP-74: highlights for the views, the mark letter's wait, the delayed save of marks.
@@ -194,6 +197,8 @@ fn actions_for_request(request: IpcRequest) -> Vec<Action> {
             actions
         }
         IpcRequest::Diff { left, right } => vec![Action::StartDiff { left, right }],
+        // `--install-model` (TR-23): the dialog of the model download.
+        IpcRequest::InstallModel => vec![Action::ModelDownload(DownloadAction::Show)],
     }
 }
 
@@ -842,6 +847,48 @@ mod tests {
                 right: PathBuf::from("/new.pdf"),
             }]
         );
+    }
+
+    #[test]
+    fn an_install_model_request_from_another_instance_opens_the_download_dialog() {
+        assert_eq!(
+            actions_for_request(IpcRequest::InstallModel),
+            vec![Action::ModelDownload(DownloadAction::Show)]
+        );
+        // Over a real socket, as `refdesk --install-model` sends it to the running instance.
+        let dir = temp_folder("install-model");
+        #[cfg(unix)]
+        let socket = dir.join("r.sock");
+        #[cfg(windows)]
+        let socket = PathBuf::from(format!(
+            r"\\.\pipe\refdesk-test-app-{}-install-model",
+            std::process::id()
+        ));
+        let (tx, rx) = mpsc::channel();
+        let tx = std::sync::Mutex::new(tx);
+        let _listener = refdesk_core::ipc::listen(&socket, move |request| {
+            let _ = tx.lock().expect("lock").send(request);
+        })
+        .expect("listen");
+        assert!(refdesk_core::ipc::send(&socket, &IpcRequest::InstallModel).expect("send"));
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let ctx = egui::Context::default();
+        let mut state = AppState::new();
+        state.paths = Some(refdesk_core::Paths::under(&dir));
+        loop {
+            if poll_remote_requests(&rx, &mut state.actions) {
+                break;
+            }
+            assert!(std::time::Instant::now() < deadline, "no request came");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        dispatch_queued(&mut state, &ctx);
+        assert!(state.translate.download.open);
+        assert_eq!(
+            state.translate.download.facts.dir,
+            Some(refdesk_core::Paths::under(&dir).models_dir())
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -525,6 +525,9 @@ pub struct TranslateView {
     timer: WordTimer,
     popup: Option<Popup>,
     was_dragging: bool,
+    /// "Download a Model…" was pressed in the popup; the next `update` queues the action (the
+    /// popup is drawn where there is no action queue).
+    download_requested: bool,
 }
 
 impl Clone for TranslateView {
@@ -953,6 +956,18 @@ pub fn update(ui: &Ui, state: &mut PdfViewUiState, env: &UpdateEnv, queue: &mut 
     if retry {
         queue.push(Action::RetryTranslateWarmUp);
     }
+    if std::mem::take(&mut tv.download_requested) {
+        queue.push(Action::ModelDownload(
+            crate::overlays::model_download::DownloadAction::Show,
+        ));
+    }
+}
+
+/// Whether a popup that failed with `state` offers "Download a Model…": the local model file is
+/// missing and this executable has the engine that would read it (TR-20).
+pub fn offers_download(state: &PartState, hint: &FailureHint) -> bool {
+    matches!(state, PartState::Failed(e) if super::translate::needs_model_download(e, hint.backend))
+        && super::model_download::offered()
 }
 
 /// Paints the open popup above everything, and the tint of its word.
@@ -988,6 +1003,8 @@ pub fn show(ui: &Ui, state: &mut PdfViewUiState, view_rect: egui::Rect, tab: cra
         &env.hint,
     );
     let failed = matches!(popup.main.state, PartState::Failed(_)) && popup.main.text.is_empty();
+    let offer_download = failed && offers_download(&popup.main.state, &env.hint);
+    let mut download = false;
     let sentence_text = popup
         .sentence
         .as_ref()
@@ -1042,6 +1059,9 @@ pub fn show(ui: &Ui, state: &mut PdfViewUiState, view_rect: egui::Rect, tab: cra
                         }
                     });
                 ui.horizontal(|ui| {
+                    if offer_download && ui.small_button(tr("translate.download_model")).clicked() {
+                        download = true;
+                    }
                     let copy = ui.add_enabled(
                         !copy_text.is_empty(),
                         egui::Button::new(tr("translate.copy")).small(),
@@ -1063,6 +1083,12 @@ pub fn show(ui: &Ui, state: &mut PdfViewUiState, view_rect: egui::Rect, tab: cra
     }
     if close {
         state.translate.close();
+    }
+    if download {
+        // Closed, so that it is not drawn over the dialog while the pointer rests on it.
+        state.translate.close();
+        state.translate.download_requested = true;
+        ui.ctx().request_repaint();
     }
 }
 

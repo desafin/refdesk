@@ -94,6 +94,10 @@ pub enum IpcRequest {
         /// The newer document.
         right: PathBuf,
     },
+    /// Open the dialog that downloads the translation model (`--install-model`, WP-107, TR-23).
+    /// An instance older than this request answers `error: unknown variant …`, so [`send`]
+    /// gives `false` and the sender starts on its own.
+    InstallModel,
 }
 
 /// Makes `path` absolute by putting it under `base`. An absolute path is returned unchanged.
@@ -125,6 +129,7 @@ impl IpcRequest {
                 left: absolute_path(&left, base),
                 right: absolute_path(&right, base),
             },
+            IpcRequest::InstallModel => IpcRequest::InstallModel,
         }
     }
 }
@@ -371,6 +376,38 @@ mod tests {
         };
         assert!(send(&socket, &diff).expect("send"));
         assert_eq!(rx.recv_timeout(WAIT).expect("received"), diff);
+    }
+
+    #[test]
+    fn the_install_model_request_round_trips() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let socket = endpoint(dir.path(), "r.sock");
+        let (_listener, rx) = collecting(&socket);
+        assert!(send(&socket, &IpcRequest::InstallModel).expect("send"));
+        assert_eq!(
+            rx.recv_timeout(WAIT).expect("received"),
+            IpcRequest::InstallModel
+        );
+        assert_eq!(
+            serde_json::to_string(&IpcRequest::InstallModel).expect("encode"),
+            r#"{"type":"install_model"}"#
+        );
+        assert_eq!(
+            IpcRequest::InstallModel.with_absolute_paths(Path::new("/x")),
+            IpcRequest::InstallModel
+        );
+    }
+
+    /// What an instance from before a request type does with it (an older refdesk receiving
+    /// `install_model`): it answers an error and handles nothing, so the sender starts itself.
+    #[test]
+    fn a_request_type_the_listener_does_not_know_is_refused() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let socket = endpoint(dir.path(), "r.sock");
+        let (_listener, rx) = collecting(&socket);
+        let answer = raw_exchange(&socket, b"{\"type\":\"from_the_future\"}\n");
+        assert!(answer.starts_with("error: unknown variant"), "{answer}");
+        assert!(rx.recv_timeout(Duration::from_millis(200)).is_err());
     }
 
     #[test]

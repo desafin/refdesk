@@ -277,12 +277,17 @@ mod tests {
                 line.starts_with("Name:") && line.contains(r#"; Filename: "{app}\{#AppExe}""#)
             })
             .collect();
-        assert_eq!(shortcuts.len(), 2, "Start menu and desktop: {shortcuts:?}");
+        // refdesk and "Install the translation model" (`--install-model`, WP-107) in the Start
+        // menu, refdesk on the desktop. The model shortcut has an ID of its own: the Start menu
+        // lists one entry per ID (its window still joins refdesk's button, see the script).
+        assert_eq!(shortcuts.len(), 3, "Start menu and desktop: {shortcuts:?}");
         for line in shortcuts {
-            assert!(
-                line.contains(r#"AppUserModelID: "{#AppUserModelID}""#),
-                "{line}"
-            );
+            let id = if line.contains("--install-model") {
+                r#"AppUserModelID: "{#InstallModelUserModelID}""#
+            } else {
+                r#"AppUserModelID: "{#AppUserModelID}""#
+            };
+            assert!(line.contains(id), "{line}");
         }
     }
 

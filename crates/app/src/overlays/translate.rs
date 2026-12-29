@@ -15,7 +15,6 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use egui::Ui;
-use refdesk_core::platform::{self, ModelInstaller};
 use refdesk_core::translate::embedded::file_of_identity;
 use refdesk_core::{
     Paths, Prefs, TranslateBackend, TranslateBackendKind, TranslateConfig, TranslateError,
@@ -124,7 +123,7 @@ pub fn error_text(e: &TranslateError, hint: &FailureHint) -> String {
                 models_dir: hint.models_dir.clone(),
             };
             tr("translate.err.fallback")
-                .replace("{install}", install_model_text(platform::model_installer()))
+                .replace("{install}", install_model_text(local))
                 .replace("{server}", &error_text(server, hint))
                 .replace("{local}", &error_text(local, &local_hint))
         }
@@ -138,11 +137,24 @@ pub fn error_text(e: &TranslateError, hint: &FailureHint) -> String {
     }
 }
 
-/// How to install the default model with `installer` (the system's own, in [`error_text`]).
-pub fn install_model_text(installer: ModelInstaller) -> &'static str {
-    match installer {
-        ModelInstaller::Shell => tr("translate.install_model.shell"),
-        ModelInstaller::PowerShell => tr("translate.install_model.powershell"),
+/// What the fallback failure adds after the local model's error: where to download the default
+/// model (WP-107), unless the executable has no engine to use it with.
+pub fn install_model_text(local: &TranslateError) -> &'static str {
+    match local {
+        TranslateError::NotBuilt => "",
+        _ => tr("translate.install_model"),
+    }
+}
+
+/// Whether `e` means that the local model file is missing, so that downloading one is the fix
+/// (the popup then offers "Download a Model…", TR-20).
+pub fn needs_model_download(e: &TranslateError, backend: TranslateBackendKind) -> bool {
+    match e {
+        TranslateError::ModelMissing(_) => backend == TranslateBackendKind::Embedded,
+        TranslateError::Fallback { local, .. } => {
+            matches!(**local, TranslateError::ModelMissing(_))
+        }
+        _ => false,
     }
 }
 
@@ -198,11 +210,19 @@ pub enum ModelRow {
     },
     /// "Refresh the List".
     Refresh,
+    /// "Download a Model…" (WP-107), after a separator; only with the embedded engine.
+    Download,
 }
 
 /// The rows of the model menu: the models (the one in use checked, and added as one more row
-/// when the server does not list it), then the two fixed rows.
-pub fn model_menu_rows(list: &ModelList, current: &str, picked: bool) -> Vec<ModelRow> {
+/// when the server does not list it), then the two fixed rows, then "Download a Model…" when
+/// `download` (an executable with the embedded engine).
+pub fn model_menu_rows(
+    list: &ModelList,
+    current: &str,
+    picked: bool,
+    download: bool,
+) -> Vec<ModelRow> {
     let mut rows = Vec::new();
     let current_row = ModelRow::Model {
         name: current.to_string(),
@@ -238,6 +258,10 @@ pub fn model_menu_rows(list: &ModelList, current: &str, picked: bool) -> Vec<Mod
     rows.push(ModelRow::Separator);
     rows.push(ModelRow::UseConfig { enabled: picked });
     rows.push(ModelRow::Refresh);
+    if download {
+        rows.push(ModelRow::Separator);
+        rows.push(ModelRow::Download);
+    }
     rows
 }
 
@@ -317,6 +341,8 @@ pub struct TranslateApp {
     cache_dirty_since: Option<f64>,
     /// Set once the cache file has been read (it is read on a thread at start).
     cache_loaded: Arc<AtomicBool>,
+    /// Downloading the model (WP-107): one for the app.
+    pub download: super::model_download::ModelDownloadApp,
 }
 
 impl Default for TranslateApp {
@@ -342,6 +368,7 @@ impl TranslateApp {
             models_job: None,
             cache_dirty_since: None,
             cache_loaded: Arc::new(AtomicBool::new(true)),
+            download: Default::default(),
         }
     }
 
@@ -592,6 +619,27 @@ pub fn set_model(state: &mut AppState, model: Option<String>, ctx: &egui::Contex
     );
 }
 
+/// A model was downloaded (WP-107, TR-22): the model list is read again and, unless a model is
+/// loaded or loading, the backend is built again so that it finds the new file (the embedded
+/// engine looks for its file when it is made). When loading had failed and translation (or
+/// background translation) wants the model, it is loaded again.
+pub fn model_installed(state: &mut AppState, ctx: &egui::Context) {
+    let readiness = state.translate.readiness.clone();
+    if !matches!(readiness, Readiness::Ready | Readiness::Loading) {
+        let (config, prefs) = (state.config.translate.clone(), state.prefs.clone());
+        state.translate.backend.release();
+        state.translate.rebuild(&config, &prefs);
+        close_all_popups(state);
+        let wanted = state.translate.mode || state.pretranslate.keeps_model();
+        if wanted && matches!(readiness, Readiness::Failed(_)) {
+            state.translate.start_warm_up(ctx);
+        } else if !wanted {
+            state.translate.readiness = Readiness::Off;
+        }
+    }
+    state.translate.start_models(ctx);
+}
+
 /// `RefreshTranslateModels`: fetches the model list again.
 pub fn refresh_models(state: &mut AppState, ctx: &egui::Context) {
     state.translate.start_models(ctx);
@@ -779,7 +827,8 @@ pub fn model_menu(ui: &mut Ui, state: &AppState, queue: &mut Vec<Action>) {
             queue.push(Action::RefreshTranslateModels);
         }
         let picked = state.prefs.translate_model.is_some();
-        for row in model_menu_rows(&t.models, &current_model(t), picked) {
+        let download = super::model_download::offered();
+        for row in model_menu_rows(&t.models, &current_model(t), picked, download) {
             match row {
                 ModelRow::Model { name, checked } => {
                     let button =
@@ -813,6 +862,21 @@ pub fn model_menu(ui: &mut Ui, state: &AppState, queue: &mut Vec<Action>) {
                 ModelRow::Refresh => {
                     if ui.button(tr("menu.translate_model_refresh")).clicked() {
                         queue.push(Action::RefreshTranslateModels);
+                    }
+                }
+                ModelRow::Download => {
+                    // The command's row of the table, drawn here instead of in the View menu.
+                    if let Some(command) =
+                        crate::commands::command(crate::commands::MODEL_DOWNLOAD_COMMAND)
+                        && ui
+                            .add_enabled(
+                                (command.enabled)(state),
+                                egui::Button::new(tr(command.name_key)),
+                            )
+                            .clicked()
+                    {
+                        queue.extend(command.run(state));
+                        ui.close();
                     }
                 }
             }
@@ -1163,31 +1227,35 @@ mod tests {
     }
 
     #[test]
-    fn the_fallback_failure_names_this_systems_model_installer() {
-        let shell = install_model_text(ModelInstaller::Shell);
-        let powershell = install_model_text(ModelInstaller::PowerShell);
+    fn the_fallback_failure_points_to_the_model_download() {
+        let missing = TranslateError::ModelMissing("m".into());
+        assert_eq!(install_model_text(&missing), tr("translate.install_model"));
         assert!(
-            shell.contains("refdesk-install-model") && shell.contains("./install-model.sh"),
-            "{shell}"
+            tr("translate.install_model").contains(tr("cmd.view.translate_model_download")),
+            "{}",
+            tr("translate.install_model")
         );
-        assert!(
-            powershell.contains("install-model.ps1")
-                && powershell.contains("-ExecutionPolicy Bypass")
-                && !powershell.contains(".sh"),
-            "{powershell}"
-        );
+        assert_eq!(install_model_text(&TranslateError::NotBuilt), "");
         let text = error_text(
             &TranslateError::Fallback {
                 server: Box::new(TranslateError::Unreachable("refused".into())),
-                local: Box::new(TranslateError::ModelMissing("m".into())),
+                local: Box::new(missing),
             },
             &hint(),
         );
+        assert!(text.contains(tr("translate.install_model")), "{text}");
         assert!(
-            text.contains(install_model_text(platform::model_installer())),
+            !text.contains("{install}") && !text.contains(".ps1"),
             "{text}"
         );
-        assert!(!text.contains("{install}"), "{text}");
+        assert!(needs_model_download(
+            &TranslateError::ModelMissing("m".into()),
+            TranslateBackendKind::Embedded
+        ));
+        assert!(!needs_model_download(
+            &TranslateError::ModelMissing("m".into()),
+            TranslateBackendKind::Ollama
+        ));
     }
 
     #[test]
@@ -1203,6 +1271,7 @@ mod tests {
         assert!(
             missing.contains("/home/u/.local/share/refdesk/models")
                 && missing.contains(".gguf")
+                && missing.contains(tr("cmd.view.translate_model_download"))
                 && !missing.contains("ollama pull"),
             "{missing}"
         );
@@ -1265,14 +1334,14 @@ mod tests {
     #[test]
     fn the_menu_checks_the_model_in_use_and_ends_with_the_fixed_rows() {
         let list = ModelList::Loaded(vec!["a".into(), "b".into()]);
-        let rows = model_menu_rows(&list, "b", true);
+        let rows = model_menu_rows(&list, "b", true, false);
         assert_eq!(names(&rows), [("a".into(), false), ("b".into(), true)]);
         let n = rows.len();
         assert_eq!(rows[n - 3], ModelRow::Separator);
         assert_eq!(rows[n - 2], ModelRow::UseConfig { enabled: true });
         assert_eq!(rows[n - 1], ModelRow::Refresh);
         // Without a picked model there is nothing to go back to.
-        let rows = model_menu_rows(&list, "b", false);
+        let rows = model_menu_rows(&list, "b", false, false);
         assert!(rows.contains(&ModelRow::UseConfig { enabled: false }));
         assert_eq!(model_row_text("b", true), "✓ b");
         assert!(model_row_text("a", false).ends_with(" a"));
@@ -1281,12 +1350,12 @@ mod tests {
     #[test]
     fn a_model_the_server_does_not_list_is_one_more_row() {
         let list = ModelList::Loaded(vec!["a".into()]);
-        let rows = model_menu_rows(&list, "from-config", false);
+        let rows = model_menu_rows(&list, "from-config", false, false);
         assert_eq!(
             names(&rows),
             [("a".into(), false), ("from-config".into(), true)]
         );
-        let empty = model_menu_rows(&ModelList::Loaded(vec![]), "m", false);
+        let empty = model_menu_rows(&ModelList::Loaded(vec![]), "m", false, false);
         assert_eq!(empty[0], ModelRow::Empty);
         assert_eq!(names(&empty), [("m".into(), true)]);
     }
@@ -1294,13 +1363,14 @@ mod tests {
     #[test]
     fn while_loading_or_after_a_failure_the_menu_says_so() {
         for list in [ModelList::NotLoaded, ModelList::Loading] {
-            let rows = model_menu_rows(&list, "m", false);
+            let rows = model_menu_rows(&list, "m", false, false);
             assert_eq!(rows[0], ModelRow::Loading);
             assert_eq!(names(&rows), [("m".into(), true)]);
         }
         let rows = model_menu_rows(
             &ModelList::Failed(TranslateError::Unreachable("http://x: refused".into())),
             "m",
+            false,
             false,
         );
         match &rows[0] {

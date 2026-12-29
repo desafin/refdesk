@@ -29,6 +29,10 @@
 ; The same as APP_USER_MODEL_ID in crates/app/src/platform/mod.rs (a test there compares them):
 ; the Start menu shortcut and the running windows are one taskbar button.
 #define AppUserModelID "desafin.refdesk"
+; Its own ID for the Start menu shortcut that opens the model download: "All apps" shows one
+; entry per ID, so with the same ID as refdesk it was not listed (checked in the VM, WP-107).
+; The window it opens still joins refdesk's taskbar button: the process sets AppUserModelID.
+#define InstallModelUserModelID "desafin.refdesk.installmodel"
 #define AppExe "refdesk.exe"
 #define PdfProgId "refdesk.pdf"
 #define MarkdownProgId "refdesk.markdown"
@@ -80,8 +84,10 @@ Name: "korean"; MessagesFile: "compiler:Languages\Korean.isl"
 [CustomMessages]
 english.InstallModel=Install the translation model
 korean.InstallModel=번역 모델 설치
-english.InstallModelComment=Download the model of refdesk's built-in translation engine (about 2.5 GB)
-korean.InstallModelComment=refdesk 내장 번역 엔진의 모델을 받는다(약 2.5GB)
+english.InstallModelComment=Open refdesk to download the model of its built-in translation engine (about 2.5 GB)
+korean.InstallModelComment=refdesk 를 열어 내장 번역 엔진의 모델을 받는다(약 2.5GB)
+english.DownloadModel=Download the translation model (about 2.5 GB, needs the internet)
+korean.DownloadModel=번역 모델 받기 (약 2.5GB, 인터넷 필요)
 english.AppComment=Read and compare technical PDF and Markdown documents
 korean.AppComment=기술 PDF·Markdown 문서를 나란히 읽고 비교한다
 english.PdfType=PDF document
@@ -97,10 +103,15 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 [Files]
 Source: "{#StageDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs
 
+[InstallDelete]
+; Earlier versions had a PowerShell script for the model; refdesk downloads it itself now
+; (refdesk --install-model, WP-107).
+Type: files; Name: "{app}\install-model.ps1"
+
 [Icons]
 Name: "{group}\refdesk"; Filename: "{app}\{#AppExe}"; WorkingDir: "{app}"; Comment: "{cm:AppComment}"; AppUserModelID: "{#AppUserModelID}"
-; -NoExit: the window stays open after the script, so its last message can be read.
-Name: "{group}\{cm:InstallModel}"; Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoExit -NoLogo -NoProfile -ExecutionPolicy Bypass -File ""{app}\install-model.ps1"""; WorkingDir: "{app}"; IconFilename: "{app}\{#AppExe}"; Comment: "{cm:InstallModelComment}"
+; refdesk's own dialog that downloads the model (in the running refdesk if there is one).
+Name: "{group}\{cm:InstallModel}"; Filename: "{app}\{#AppExe}"; Parameters: "--install-model"; WorkingDir: "{app}"; Comment: "{cm:InstallModelComment}"; AppUserModelID: "{#InstallModelUserModelID}"
 Name: "{autodesktop}\refdesk"; Filename: "{app}\{#AppExe}"; WorkingDir: "{app}"; Comment: "{cm:AppComment}"; AppUserModelID: "{#AppUserModelID}"; Tasks: desktopicon
 
 [Registry]
@@ -145,8 +156,52 @@ Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\App Paths\{#AppEx
 
 [Run]
 Filename: "{app}\{#AppExe}"; Description: "{cm:LaunchProgram,refdesk}"; Flags: nowait postinstall skipifsilent
+; Off unless chosen, and not offered when a model is there already (NoModelYet). With both
+; chosen only this one runs (NextButtonClick): it opens refdesk with the dialog.
+Filename: "{app}\{#AppExe}"; Parameters: "--install-model"; Description: "{cm:DownloadModel}"; Flags: nowait postinstall skipifsilent unchecked; Check: NoModelYet
 
 [Code]
+// Whether refdesk's models folder has no model file (*.gguf) yet. File names are not written
+// here: the list of models is in refdesk (docs/ARCHITECTURE.md §4.19).
+function NoModelYet(): Boolean;
+var
+  FindRec: TFindRec;
+begin
+  Result := True;
+  if FindFirst(ExpandConstant('{localappdata}\refdesk\models\*.gguf'), FindRec) then
+  begin
+    Result := False;
+    FindClose(FindRec);
+  end;
+end;
+
+// With both "Launch refdesk" and "Download the translation model" chosen on the last page, only
+// the download runs: refdesk --install-model opens refdesk itself, with the dialog. Two refdesk
+// started at the same moment can both miss the other's single-instance pipe and open two
+// windows. Inno Setup runs the checked entries after this.
+function NextButtonClick(CurPageID: Integer): Boolean;
+var
+  I, Launch, Download: Integer;
+  Caption: String;
+begin
+  Result := True;
+  if CurPageID <> wpFinished then
+    Exit;
+  Launch := -1;
+  Download := -1;
+  for I := 0 to WizardForm.RunList.Items.Count - 1 do
+  begin
+    Caption := WizardForm.RunList.ItemCaption[I];
+    if Caption = CustomMessage('DownloadModel') then
+      Download := I
+    else if Caption = FmtMessage(CustomMessage('LaunchProgram'), ['refdesk']) then
+      Launch := I;
+  end;
+  if (Launch >= 0) and (Download >= 0) then
+    if WizardForm.RunList.Checked[Launch] and WizardForm.RunList.Checked[Download] then
+      WizardForm.RunList.Checked[Launch] := False;
+end;
+
 // Runs PowerShell on the refdesk processes started from this installation's refdesk.exe ($p) and
 // returns its exit code.
 function OnRunningRefdesk(Action: String): Integer;

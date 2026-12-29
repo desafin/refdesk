@@ -236,3 +236,17 @@ pub(super) fn move_entry(from: &Path, to: &Path) -> io::Result<()> {
 pub(super) fn prepare_gpu_library() -> Option<&'static str> {
     None
 }
+
+pub(super) fn free_space(dir: &Path) -> io::Result<u64> {
+    use std::os::unix::ffi::OsStrExt;
+    let path = std::ffi::CString::new(dir.as_os_str().as_bytes())
+        .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
+    // SAFETY: `statvfs` only writes the struct it is given; all-zero is a valid value of it.
+    let mut stat: libc::statvfs = unsafe { std::mem::zeroed() };
+    // SAFETY: `path` is a NUL-terminated string that lives over the call, `stat` a valid struct.
+    if unsafe { libc::statvfs(path.as_ptr(), &mut stat) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // Both are 64-bit on x86_64 Linux, the only Linux target (`fsblkcnt_t`, `c_ulong`).
+    Ok(stat.f_bavail.saturating_mul(stat.f_frsize))
+}

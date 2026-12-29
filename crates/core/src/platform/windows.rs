@@ -834,6 +834,26 @@ pub(super) fn prepare_gpu_library() -> Option<&'static str> {
     None
 }
 
+pub(super) fn free_space(dir: &Path) -> io::Result<u64> {
+    use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+    let wide_dir = long_wide(dir)?;
+    let mut available = 0u64;
+    // SAFETY: `wide_dir` is NUL-terminated and outlives the call; the two other results are not
+    // asked for (null is allowed).
+    let ok = unsafe {
+        GetDiskFreeSpaceExW(
+            wide_dir.as_ptr(),
+            &mut available,
+            ptr::null_mut(),
+            ptr::null_mut(),
+        )
+    };
+    if ok == FALSE {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(available)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

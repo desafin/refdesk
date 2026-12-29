@@ -6,9 +6,11 @@
 #      and scripts/package.sh — the same steps as the GitHub workflows. The bundles land in
 #      target/container/dist/.
 #   2. deb: `apt-get install ./refdesk_<version>_amd64.deb` in another fresh container, then
-#      `refdesk --version` and `refdesk --help`.
+#      `refdesk --version`, `refdesk --help` and `refdesk-install-model --help` (it must run
+#      /usr/bin/refdesk --install-model).
 #   3. tar.gz: unpack in a third fresh container (no extra packages), `install.sh --prefix`,
-#      the same two commands, `install.sh` to ~/.local and `uninstall.sh`.
+#      the same two commands, `install-model.sh --help` (it must run the bundle's bin/refdesk),
+#      `install.sh` to ~/.local and `uninstall.sh`.
 #
 #   scripts/verify-in-container.sh [--install-only] [--image IMAGE]
 #
@@ -33,7 +35,7 @@ while [ "$#" -gt 0 ]; do
             shift
             ;;
         -h | --help)
-            sed -n '2,16p' "$0" | sed 's/^# \{0,1\}//'
+            sed -n '2,18p' "$0" | sed 's/^# \{0,1\}//'
             exit 0
             ;;
         *)
@@ -129,6 +131,8 @@ docker run --name "$name" -v "$dist:/dist:ro" -e DEBIAN_FRONTEND=noninteractive 
         echo "--- which refdesk: $(command -v refdesk)"
         echo "--- refdesk --version"; refdesk --version
         echo "--- refdesk --help"; refdesk --help
+        echo "--- refdesk-install-model --help"; refdesk-install-model --help
+        refdesk-install-model --help | grep -qx "Runs: /usr/bin/refdesk --install-model"
         echo "--- dpkg -L refdesk"; dpkg -L refdesk
         apt-get remove -y -q refdesk >/dev/null
         if [ -e /usr/bin/refdesk ]; then echo "still installed after remove" >&2; exit 1; fi
@@ -149,6 +153,8 @@ docker run --name "$name" -v "$dist:/dist:ro" "$image" bash -euo pipefail -c '
         echo "--- /opt/refdesk/bin/refdesk --version"; /opt/refdesk/bin/refdesk --version
         echo "--- /opt/refdesk/bin/refdesk --help"; /opt/refdesk/bin/refdesk --help
         grep "^Exec=" /opt/refdesk/share/applications/refdesk.desktop
+        echo "--- install-model.sh --help"; "$bundle/install-model.sh" --help
+        "$bundle/install-model.sh" --help | grep -qx "Runs: ${bundle%/}/bin/refdesk --install-model"
         "$bundle/uninstall.sh" --prefix /opt/refdesk
         test ! -e /opt/refdesk/bin/refdesk
         echo "--- install.sh (default prefix ~/.local)"
