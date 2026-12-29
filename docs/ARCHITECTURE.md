@@ -1003,6 +1003,8 @@ crates/app/src/
   panels/            toc.rs, search.rs(검색 막대와 결과 목록), changes.rs(비교 변경 목록), status_bar.rs, breadcrumb.rs
   overlays/          palette.rs, link_preview.rs, goto_page.rs, password.rs, capture.rs
   session.rs         AppState ↔ Session, 지연 저장, 문서별 기억
+  task.rs            백그라운드 작업 하나와 그 결과 (§5.16)
+  persist.rs         지연 저장: 바이트를 만들고 작업 스레드에서 쓴다 (§5.16)
   cli.rs             명령줄 해석
   i18n.rs  theme.rs
 ```
@@ -1242,8 +1244,61 @@ pub fn dispatch(state: &mut AppState, action: Action, ctx: &egui::Context);
 ### 5.15 표시: 책갈피, 마크, 하이라이트 (WP-74)
 
 - 저장은 core 의 `store/annotations.rs`(`state_dir/annotations.json`): 문서별 기록을 `DocStateDb` 와 같은 규칙(경로 또는 내용 지문, 최근 것 우선)으로 찾고, 파일이 옮겨지면 지문으로 따라가 경로를 고친다. 하이라이트는 쪽마다 조각 하나, 같은 `group` 으로 묶인다. 원본 PDF 는 건드리지 않는다.
-- app: `panels/marks.rs`(동작 `Action::Marks(MarksAction)`, 사이드바 "표시" 보기, 바뀐 뒤 2초 묶어 저장)와 `views/highlights.rs`(칠하기, 포인터 아래 찾기, 우클릭 메뉴). 하이라이트는 쪽 그림 위, 선택·검색 강조 아래에 칠한다.
+- app: `panels/marks.rs`(동작 `Action::Marks(MarksAction)`, 사이드바 "표시" 보기, 바뀐 뒤 2초 묶어 저장 — §5.16)와 `views/highlights.rs`(칠하기, 포인터 아래 찾기, 우클릭 메뉴). 하이라이트는 쪽 그림 위, 선택·검색 강조 아래에 칠한다.
 - 마크의 글자는 `key_grab`(§5.13)이 서 있는 동안 `views/highlights.rs::handle_keys` 가 뷰를 그릴 때 읽는다. 시간 초과·탭 닫힘·포커스 이동으로 인한 취소는 `marks::tick` 이 한다.
+
+### 5.16 백그라운드 작업과 지연 저장 (WP-110, WP-111)
+
+app 이 스레드를 띄워 일을 시키고 결과를 나중 프레임에 받는 곳, 그리고 바뀐 것을 조금 뒤에 파일로 쓰는 곳은 각자 짜지 않고 아래 둘을 쓴다.
+
+**백그라운드 작업** — `crates/app/src/task.rs`. UI 스레드가 한 번 시키고 결과를 한 번 받는 일에 쓴다.
+
+```rust
+pub struct Background<T> { /* … */ }
+pub enum Poll<T> { Running, Done(T), Gone }
+impl<T: Send + 'static> Background<T> {
+    /// `name` 이라는 스레드에서 `work` 를 돌린다. 끝나면 결과를 놓고, 그다음에 `ctx.request_repaint()` 를 부른다(§8).
+    pub fn spawn(name: &str, ctx: &egui::Context, work: impl FnOnce() -> T + Send + 'static) -> Background<T>;
+    pub fn poll(&mut self) -> Poll<T>;   // 블록하지 않는다. `Done` 은 한 번만 나온다
+    pub fn is_running(&self) -> bool;    // 결과가 아직 없고 올 수 있다
+    pub fn join(self) -> Option<T>;      // 끝날 때까지 기다린다. 앱을 끝낼 때만 쓴다(R-1)
+}
+```
+
+- `Gone` 은 결과가 오지 않는다는 뜻이다: 스레드를 띄우지 못했거나, `work` 가 패닉했거나, 결과를 이미 꺼냈다. 어느 경우에도 `Running` 이 끝없이 이어지지 않는다.
+- 값을 버려도(drop) 블록하지 않는다. 스레드는 끝까지 돌고 결과는 버려진다.
+- 스레드 이름은 호출하는 곳이 정한다. 있던 이름은 그대로 둔다([OVERVIEW.md](OVERVIEW.md) 2절의 표와 디버깅에 쓰인다).
+- 쓰지 않는 곳: 오래 도는 스레드(작업 폴더 감시, 전원 감시), core 가 가진 스레드(문서 작업자, 찾기·비교·번역 작업, IPC 수신),
+  캡처가 `wl-copy` 의 표준 입력에 쓰는 스레드. 이들은 요청과 결과를 여러 번 주고받는 자기 규약이 있다.
+
+**지연 저장** — 판단은 core 의 `crates/core/src/store/save_timer.rs`(R-10), 쓰기는 app 의 `crates/app/src/persist.rs`.
+
+```rust
+// core: 언제 쓸지. 시각은 호출자가 넘기는 초(단조 증가하면 된다).
+pub enum SaveStep { Idle, Wait(Duration), Write }
+impl SaveTimer {
+    pub fn new(delay: Duration) -> SaveTimer;
+    /// `dirty`: 디스크의 것과 다르다. `changed`: 지난 호출 뒤에 또 바뀌었다(지연을 처음부터 다시 잰다).
+    pub fn step(&mut self, dirty: bool, changed: bool, now: f64) -> SaveStep;
+    pub fn write_started(&mut self);
+    pub fn write_finished(&mut self, ok: bool, now: f64);
+}
+```
+
+대상은 `session.json` 과 `documents.json`(한 묶음), `annotations.json`, `translations.json` 이다. 지연 시간은 저장소마다 지금 값을 그대로 쓴다.
+셋 다 아래 규칙을 똑같이 따른다.
+
+1. 마지막 변경에서 지연 시간이 지나면 쓴다. 이어진 변경은 한 번으로 묶인다.
+2. 바이트는 UI 스레드에서 만들고, 파일은 `Background` 스레드에서 `atomic_write` 로 쓴다(R-8). UI 스레드는 앱을 끝낼 때 말고는 이 파일들을 쓰지 않는다(R-1).
+3. 저장소 하나에 쓰기는 한 번에 하나다. 쓰는 동안 또 바뀌면 그 쓰기가 끝난 뒤에 지연을 거쳐 다시 쓴다. 옛 내용이 새 내용보다 나중에 디스크에 내려가지 않는다.
+4. "저장됨"은 쓰기가 **성공한 뒤에**, 그 쓰기를 시작할 때의 내용에 대해서만 표시한다. 쓰는 동안 생긴 변경은 여전히 바뀐 것이다.
+5. 쓰기가 실패하면 로그를 남기고 지연 시간 뒤에 다시 쓴다. 실패가 이어지면 그 간격으로 되풀이한다(쉬지 않고 도는 일은 없다).
+6. 앱을 끝낼 때(`on_exit`)는 돌고 있는 쓰기를 기다린 뒤, 디스크와 다른 것(아직 안 쓴 변경, 실패한 쓰기)이 있으면 그 자리에서 쓴다.
+7. 저장할 곳이 없으면(`state.paths` 가 없다) 아무것도 쓰지 않는다.
+8. 쓰기가 끝난 것은 `Background` 가 다시 그리기를 요청해서 안다. 끝났는지 보려고 짧은 간격으로 프레임을 돌리지 않는다.
+
+`prefs.json` 과 `search_history.json` 은 사용자가 한 번 고를 때마다 바로 쓰는 작은 파일이라 지연 저장의 대상이 아니다.
+`prefs.json` 을 쓰는 코드는 `persist::save_prefs` 하나다. 미리 번역의 저장은 core 의 작업이 스스로 한다(§4.16).
 
 ### 5.14 뷰 위의 도구 (WP-33)
 
@@ -1254,7 +1309,7 @@ pub fn dispatch(state: &mut AppState, action: Action, ctx: &egui::Context);
 
 ### 5.8 세션
 
-`session.rs` 가 `AppState` → `Session` 변환과 그 반대를 맡는다. 구조나 위치가 바뀌면 2초 뒤 저장(연속 변경은 한 번으로), 종료 시 즉시 저장.
+`session.rs` 가 `AppState` → `Session` 변환과 그 반대를 맡는다. 구조나 위치가 바뀌면 2초 뒤 저장(연속 변경은 한 번으로), 종료 시 즉시 저장. 쓰는 방법은 §5.16 의 지연 저장을 따른다.
 복원 시 파일이 없는 탭은 지우지 않고 오류 상태의 탭으로 만든다(SES-6).
 
 ### 5.9 목차 패널 (WP-31)
