@@ -1031,11 +1031,18 @@ impl CaptureState {
 
     /// Takes in what the threads reported and drops a notice that has run out. Returns how long
     /// the notice that is still up has to go.
+    ///
+    /// A notice whose capture is being saved does not run out (`None`, no timer): the save
+    /// reports with a repaint, and its outcome (where the file went, or why it did not) is shown
+    /// for [`NOTICE_SECS`] from then, however long the save took.
     pub fn poll(&mut self, now: f64) -> Option<Duration> {
         for event in self.inbox.take() {
             self.apply(event, now);
         }
-        let (_, until) = self.notice.as_ref()?;
+        let (notice, until) = self.notice.as_ref()?;
+        if matches!(notice, Notice::Captured(shot) if shot.saving) {
+            return None;
+        }
         let left = until - now;
         if left <= 0.0 {
             self.notice = None;
@@ -2320,6 +2327,46 @@ mod tests {
         assert!(c.begin_save().is_none(), "already saved");
         assert!(c.poll(22.0).is_none());
         assert!(c.notice().is_none());
+    }
+
+    /// A save that takes longer than the notice lasts (a slow disk, a line busy with a series)
+    /// keeps the notice up: where the file went, or why it did not, shows when it is done.
+    #[test]
+    fn a_notice_stays_up_while_its_save_runs() {
+        let mut c = CaptureState::default();
+        let first = shot(10, 10);
+        let id = first.id;
+        c.inbox().post(Event::Captured(first));
+        c.poll(0.0);
+        c.begin_save().expect("save");
+        assert!(
+            c.poll(NOTICE_SECS * 5.0).is_none(),
+            "no timer while the save runs"
+        );
+        assert!(c.notice().is_some(), "the notice waits for the save");
+        c.inbox().post(Event::Saved {
+            shot: id,
+            result: Err("disk full".to_string()),
+        });
+        let left = c.poll(NOTICE_SECS * 5.0 + 1.0).expect("the outcome shows");
+        assert!((left.as_secs_f64() - NOTICE_SECS).abs() < 1e-6);
+        assert!(matches!(
+            c.notice(),
+            Some(Notice::Captured(Shot {
+                saved: Some(Err(_)),
+                ..
+            }))
+        ));
+        assert!(c.poll(NOTICE_SECS * 6.0 + 1.5).is_none());
+        assert!(c.notice().is_none());
+        // Saved at once ("always save"): the same.
+        let mut c = CaptureState::default();
+        let mut first = shot(10, 10);
+        first.saving = true;
+        c.inbox().post(Event::Captured(first));
+        assert!(c.poll(0.0).is_none());
+        assert!(c.poll(NOTICE_SECS * 2.0).is_none());
+        assert!(c.notice().is_some());
     }
 
     #[test]
@@ -3724,6 +3771,42 @@ mod tests {
         dispatch(&mut shell.state, Action::SaveCapture(tab), &shell.ctx);
         shell.frame(Vec::new());
         assert_eq!(std::fs::read_dir(&captures).expect("dir").count(), 1);
+    }
+
+    /// A save slower than the notice, end to end: it waits behind another job on the save line
+    /// while the clock moves past the notice's seconds, and the notice waits for it. (On the
+    /// Windows runner of WP-108 the test clock ran the notice out the same way.)
+    #[test]
+    fn a_save_slower_than_the_notice_still_shows_where_the_file_went() {
+        let tmp = TempDir::new("e2e-slow-save");
+        let pdf = document("wp108-slow-save");
+        let mut shell = Shell::new(FakeClipboard::egui_only());
+        shell.state.paths = Some(refdesk_core::Paths::under(tmp.path()));
+        let tab = shell.open(&pdf);
+        shell.capture_rect(tab, 0, TEXT);
+        shell.shot(tab);
+        // The line is busy with a job that ends when the test says so.
+        let (go, wait) = mpsc::channel::<()>();
+        shell
+            .state
+            .capture
+            .line
+            .submit(Box::new(move || {
+                let _ = wait.recv();
+            }))
+            .expect("line");
+        dispatch(&mut shell.state, Action::SaveCapture(tab), &shell.ctx);
+        shell.frame(Vec::new());
+        shell.time += NOTICE_SECS * 2.0;
+        shell.frame(Vec::new());
+        assert!(
+            shell.tab(tab).ui.capture.notice().is_some(),
+            "the notice waits for the save"
+        );
+        go.send(()).expect("line");
+        let path = shell.wait_saved(tab);
+        assert!(path.starts_with(tmp.path().join("captures")));
+        assert!(path.exists());
     }
 
     #[test]

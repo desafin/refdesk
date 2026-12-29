@@ -4090,9 +4090,9 @@ mod tests {
         let scope = rig.search(tab).scope().expect("a scope");
         assert_eq!((scope.title.as_str(), scope.item), ("A", Some(0)));
 
-        // With a query it is searched in the chapter only.
-        rig.type_text("needle");
-        rig.wait_finished(tab);
+        // With a query it is searched in the chapter only. (Typed, then the clock is moved past
+        // the input delay: frames do not run on their own while a timer is set.)
+        rig.search_for(tab, "needle");
         assert_eq!(rig.match_pages(tab), [1, 2, 3]);
 
         // Before the first chapter: the bar opens and nothing is limited; the status bar says why.

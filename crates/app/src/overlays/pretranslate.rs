@@ -1758,6 +1758,16 @@ mod tests {
                 .collect()
         }
 
+        /// Answers the held request and the `n - 1` after it; the ones after those are held.
+        fn answer(&self, n: usize) {
+            self.log.set(|i| {
+                for _ in 0..n {
+                    i.feed.push_back(fake::Feed::Piece("번역".into()));
+                    i.feed.push_back(fake::Feed::End);
+                }
+            });
+        }
+
         /// Answers the request held by the fake and stops holding the next ones.
         fn release(&self) {
             self.log.set(|i| {
@@ -1878,7 +1888,11 @@ mod tests {
         h.frame_at(h.time);
         // Still on a.pdf: its page goes on.
         assert_eq!(h.current(), Some(h.doc("a.pdf")));
-        h.release();
+        // The page in progress is answered (its sentences and its first line) and the first
+        // request on b.pdf is held, so that the job stays on b.pdf until a frame sees it there.
+        // With every request answered it could finish b.pdf and go back to a.pdf between two
+        // frames on a busy machine (WP-108).
+        h.answer(SENTENCES.len() + 1);
         h.until("on b.pdf", |h| {
             h.current() == Some(h.doc("b.pdf")) && h.passages().iter().any(|t| t.contains("b.pdf"))
         });
@@ -1996,6 +2010,10 @@ mod tests {
         h.until("the job", |h| !h.passages().is_empty());
         h.act(Action::TogglePretranslatePause);
         assert!(settings_on_disk(&h).paused);
+        // The frame of the click gives the pause to the job, before the held request is answered:
+        // the job is let go only then, or it could finish the document before a frame pauses it
+        // on a busy machine (WP-108).
+        h.frame_at(h.time);
         h.release();
         h.until("paused", |h| h.status() == Some(PretranslateStatus::Paused));
         let asked = h.log.requests().len();
@@ -2017,6 +2035,8 @@ mod tests {
             .pretranslate
             .on_battery
             .store(true, Ordering::Relaxed);
+        // A frame gives the pause to the job before it is let go (see `a_click_pauses_and_resumes`).
+        h.frame_at(h.time);
         h.release();
         h.until("paused", |h| h.status() == Some(PretranslateStatus::Paused));
         let snap = h.state.pretranslate.snapshot();
