@@ -114,16 +114,19 @@ impl DocStateDb {
         load_with(path, "documents", parse_db)
     }
 
-    /// Writes the database with [`atomic_write`]. Each history is cut to the 50 entries around
-    /// the current one.
-    pub fn save(&self, path: &Path) -> io::Result<()> {
+    /// The file's bytes. Each history is cut to the 50 entries around the current one.
+    pub fn to_bytes(&self) -> io::Result<Vec<u8>> {
         let mut out = self.clone();
         out.version = FORMAT_VERSION;
         for rec in &mut out.records {
             rec.view.history = rec.view.history.trimmed(SAVED_HISTORY_ENTRIES);
         }
-        let bytes = serde_json::to_vec_pretty(&out).map_err(io::Error::other)?;
-        atomic_write(path, &bytes)
+        serde_json::to_vec_pretty(&out).map_err(io::Error::other)
+    }
+
+    /// Writes the database with [`atomic_write`].
+    pub fn save(&self, path: &Path) -> io::Result<()> {
+        atomic_write(path, &self.to_bytes()?)
     }
 
     /// Number of records.

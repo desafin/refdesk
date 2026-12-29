@@ -29,6 +29,13 @@ All notable changes to refdesk are listed here. The format follows
   went or why it was not saved. The notice used to disappear after six seconds and the outcome was
   lost, including an error.
 
+### Bookmarks, highlights and translations
+
+- Bookmarks, marks and highlights are no longer lost when saving them fails once (a full disk, or
+  another program holding the file). refdesk used to give up until the next change, and quitting
+  before that lost them; it now tries again every few seconds and once more when you quit. The same
+  goes for remembered translations.
+
 ## [0.6.0] - 2026-12-18
 
 ### Capture

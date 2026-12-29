@@ -126,46 +126,20 @@ fn frame(ctx: &egui::Context, state: &mut AppState) -> Vec<Action> {
     queue
 }
 
-// --- save timer --------------------------------------------------------------------------
+// --- saving ------------------------------------------------------------------------------
 
-#[test]
-fn the_save_timer_saves_two_seconds_after_the_last_change() {
-    let mut timer = SaveTimer::default();
-    assert_eq!(timer.update(true, true, 10.0), Decision::Wait(SAVE_DELAY));
-    assert_eq!(
-        timer.update(true, false, 11.0),
-        Decision::Wait(Duration::from_secs(1))
-    );
-    // Another change starts the wait over: a run of changes is saved once.
-    assert_eq!(timer.update(true, true, 11.5), Decision::Wait(SAVE_DELAY));
-    assert!(matches!(timer.update(true, false, 13.4), Decision::Wait(_)));
-    assert_eq!(timer.update(true, false, 13.5), Decision::Save);
-    timer.saved();
-    assert_eq!(timer.update(false, false, 14.0), Decision::Idle);
-}
-
-#[test]
-fn the_save_timer_does_nothing_without_a_difference() {
-    let mut timer = SaveTimer::default();
-    for t in 0..100 {
-        assert_eq!(
-            timer.update(false, t % 7 == 0, f64::from(t)),
-            Decision::Idle
-        );
-    }
-    // Changed and changed back before the delay: nothing to save.
-    assert!(matches!(timer.update(true, true, 200.0), Decision::Wait(_)));
-    assert_eq!(timer.update(false, true, 201.0), Decision::Idle);
-    assert_eq!(timer.update(false, false, 205.0), Decision::Idle);
-    // A failed save is tried again after another delay.
-    assert!(matches!(timer.update(true, true, 300.0), Decision::Wait(_)));
-    assert_eq!(timer.update(true, false, 302.0), Decision::Save);
-    timer.failed(302.0);
-    assert!(matches!(
-        timer.update(true, false, 303.0),
-        Decision::Wait(_)
-    ));
-    assert_eq!(timer.update(true, false, 304.0), Decision::Save);
+/// Waits for the write in progress, with one look per repaint request, at time `now`.
+fn wait_for_write(
+    ctx: &egui::Context,
+    repaints: &Repaints,
+    saver: &mut Saver,
+    state: &mut AppState,
+    now: f64,
+) {
+    wait(ctx, repaints, "the save", || {
+        saver.tick(state, ctx, now);
+        !saver.save.is_writing()
+    });
 }
 
 #[test]
@@ -178,19 +152,36 @@ fn the_saver_writes_after_the_delay_and_on_exit_and_the_files_read_back_equal() 
     state.paths = Some(paths.clone());
     let mut saver = Saver::new(Some(to_session(&state)));
 
-    assert_eq!(saver.tick(&mut state, 0.0), None, "nothing changed");
+    assert_eq!(
+        saver.tick(&mut state, &ctx, 0.0),
+        SaveStep::Idle,
+        "nothing changed"
+    );
     assert!(!paths.session_file().exists());
 
     let file = dir.join("a.pdf");
     write_pdf(&file, 3, "a");
     let tab = open(&mut state, &ctx, &file);
-    assert_eq!(saver.tick(&mut state, 10.0), Some(SAVE_DELAY));
-    assert_eq!(saver.tick(&mut state, 11.0), Some(Duration::from_secs(1)));
+    assert_eq!(
+        saver.tick(&mut state, &ctx, 10.0),
+        SaveStep::Wait(SAVE_DELAY)
+    );
+    assert_eq!(
+        saver.tick(&mut state, &ctx, 11.0),
+        SaveStep::Wait(Duration::from_secs(1))
+    );
     view_mut(&mut state, tab).zoom = ZoomMode::Custom(1.5);
-    assert_eq!(saver.tick(&mut state, 11.5), Some(SAVE_DELAY));
-    assert!(saver.tick(&mut state, 13.4).is_some());
+    assert_eq!(
+        saver.tick(&mut state, &ctx, 11.5),
+        SaveStep::Wait(SAVE_DELAY)
+    );
+    assert!(matches!(
+        saver.tick(&mut state, &ctx, 13.4),
+        SaveStep::Wait(_)
+    ));
     assert!(!paths.session_file().exists(), "not before two seconds");
-    assert_eq!(saver.tick(&mut state, 13.5), None);
+    assert_eq!(saver.tick(&mut state, &ctx, 13.5), SaveStep::Write);
+    wait_for_write(&ctx, &repaints, &mut saver, &mut state, 13.6);
     assert!(paths.session_file().exists());
     assert!(paths.documents_file().exists());
     assert_eq!(Session::load(&paths.session_file()), to_session(&state));
@@ -201,13 +192,16 @@ fn the_saver_writes_after_the_delay_and_on_exit_and_the_files_read_back_equal() 
 
     // Unchanged: nothing is written again.
     std::fs::remove_file(paths.session_file()).expect("remove");
-    assert_eq!(saver.tick(&mut state, 20.0), None);
-    assert_eq!(saver.tick(&mut state, 30.0), None);
+    assert_eq!(saver.tick(&mut state, &ctx, 20.0), SaveStep::Idle);
+    assert_eq!(saver.tick(&mut state, &ctx, 30.0), SaveStep::Idle);
     assert!(!paths.session_file().exists());
 
     // A finished fingerprint is a change to save (the record gets it).
     wait_for_fingerprint(&ctx, &mut state, &repaints, &file);
-    assert!(saver.tick(&mut state, 40.0).is_some());
+    assert!(matches!(
+        saver.tick(&mut state, &ctx, 40.0),
+        SaveStep::Wait(_)
+    ));
 
     // On exit the change is written at once.
     view_mut(&mut state, tab).anchor = Location::new(2, 0.0, 10.0);
@@ -237,10 +231,39 @@ fn the_saver_writes_after_the_delay_and_on_exit_and_the_files_read_back_equal() 
 }
 
 #[test]
+fn where_a_document_is_read_is_written_at_exit_and_only_when_it_changed() {
+    let dir = TempDir::new("exit");
+    let paths = Paths::under(&dir.0);
+    let ctx = egui::Context::default();
+    let mut state = new_state();
+    state.paths = Some(paths.clone());
+    let mut saver = Saver::new(None);
+    let file = dir.join("a.pdf");
+    write_pdf(&file, 1, "a");
+    open(&mut state, &ctx, &file);
+    assert!(saver.save_now(&mut state));
+    assert!(paths.session_file().exists() && paths.documents_file().exists());
+
+    // Nothing changed since: the files are left alone.
+    std::fs::remove_file(paths.session_file()).expect("remove");
+    std::fs::remove_file(paths.documents_file()).expect("remove");
+    assert!(saver.save_now(&mut state));
+    assert!(!paths.session_file().exists() && !paths.documents_file().exists());
+
+    // A change of the records alone is a change.
+    record_folder(&mut state, &dir.0);
+    assert!(saver.save_now(&mut state));
+    let db = DocStateDb::load(&paths.documents_file());
+    assert_eq!(db.recent_folders(9).len(), 1);
+}
+
+#[test]
 fn nothing_is_saved_without_paths() {
+    let ctx = egui::Context::default();
     let mut state = new_state();
     let mut saver = Saver::new(None);
-    assert_eq!(saver.tick(&mut state, 0.0), None);
+    assert_eq!(saver.tick(&mut state, &ctx, 0.0), SaveStep::Idle);
+    assert_eq!(saver.tick(&mut state, &ctx, 9.0), SaveStep::Idle);
     assert!(!saver.save_now(&mut state));
 }
 

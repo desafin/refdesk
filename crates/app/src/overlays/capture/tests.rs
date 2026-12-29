@@ -2404,6 +2404,27 @@ fn the_picked_folder_is_remembered_and_the_next_chooser_starts_there() {
 }
 
 #[test]
+fn a_second_chooser_does_not_open_while_the_first_is_open() {
+    let tmp = TempDir::new("e2e-pick-once");
+    let mut shell = Shell::saving_to(&tmp);
+    let chosen = tmp.path().join("chosen");
+    let desktop = Arc::new(FakeDesktop::default());
+    shell.state.capture = CaptureApp::with_desktop(desktop.clone());
+    {
+        // The chooser stays open until the lock of its answer is given back.
+        let mut answer = desktop.answer.lock().expect("lock");
+        *answer = Some(chosen.clone());
+        dispatch(&mut shell.state, Action::PickCaptureFolder, &shell.ctx);
+        dispatch(&mut shell.state, Action::PickCaptureFolder, &shell.ctx);
+        shell.frame(Vec::new());
+        assert_eq!(shell.state.prefs.capture_dir, None);
+    }
+    shell.frames_until("the picked folder", |s| s.state.prefs.capture_dir.is_some());
+    assert_eq!(shell.state.prefs.capture_dir.as_ref(), Some(&chosen));
+    assert_eq!(desktop.asked_from.lock().expect("lock").len(), 1);
+}
+
+#[test]
 fn opening_the_folder_makes_it_first_and_a_failure_is_told() {
     let tmp = TempDir::new("e2e-open");
     let mut shell = Shell::saving_to(&tmp);

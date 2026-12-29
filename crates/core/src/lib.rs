@@ -62,9 +62,9 @@ pub use store::{
 };
 pub use store::{
     CaptureConfig, Config, DefaultZoom, DocRecord, DocStateDb, Language, LayoutNode, Paths, Prefs,
-    RecentFolder, ScrollSpeedItem, SearchHistory, SearchHistoryEntry, Session, SessionTab,
-    SessionWindow, SessionWorkspace, Theme, TranslateBackendKind, TranslateConfig, atomic_write,
-    clamp_scroll_speed, effective_markdown_line_length, effective_scroll_speed,
+    RecentFolder, SaveStep, SaveTimer, ScrollSpeedItem, SearchHistory, SearchHistoryEntry, Session,
+    SessionTab, SessionWindow, SessionWorkspace, Theme, TranslateBackendKind, TranslateConfig,
+    atomic_write, clamp_scroll_speed, effective_markdown_line_length, effective_scroll_speed,
     effective_translate_config, effective_translate_mode, effective_translate_model,
     line_scroll_speed, multiplier_of_line_scroll_speed, scroll_speed_label, scroll_speed_menu,
     step_scroll_speed,

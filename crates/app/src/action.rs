@@ -444,11 +444,7 @@ pub(crate) fn apply_scroll_speed(state: &AppState, ctx: &egui::Context) {
 fn set_scroll_speed(state: &mut AppState, speed: Option<f32>, ctx: &egui::Context) {
     state.prefs.scroll_speed = speed.map(refdesk_core::clamp_scroll_speed);
     apply_scroll_speed(state, ctx);
-    if let Some(paths) = &state.paths
-        && let Err(err) = state.prefs.save(&paths.prefs_file())
-    {
-        log::warn!("could not save {}: {err}", paths.prefs_file().display());
-    }
+    crate::persist::save_prefs(state);
     let label = refdesk_core::scroll_speed_label(state.scroll_speed());
     state.status_notice = Some(StatusNotice {
         text: crate::i18n::tr("status.scroll_speed").replace("{}", &label),
@@ -506,11 +502,7 @@ fn set_markdown_line_length(
     ctx: &egui::Context,
 ) {
     state.prefs.markdown_line_length = Some(line);
-    if let Some(paths) = &state.paths
-        && let Err(err) = state.prefs.save(&paths.prefs_file())
-    {
-        log::warn!("could not save {}: {err}", paths.prefs_file().display());
-    }
+    crate::persist::save_prefs(state);
     refdesk_core::set_markdown_line_length(line);
     for id in markdown_docs_to_reload(state.docs.iter(), line) {
         if let Some(handle) = state.docs.get(id) {
@@ -673,7 +665,7 @@ pub fn dispatch(state: &mut AppState, action: Action, ctx: &egui::Context) {
             });
             ctx.request_repaint();
         }
-        Action::CopySelection(tab) => copy_selection(state, tab, ctx),
+        Action::CopySelection(tab) => copy_text::copy_selection(state, tab, ctx),
         Action::Marks(action) => crate::panels::marks::dispatch(state, action, ctx),
         Action::Help(action) => crate::views::help::dispatch(state, action, ctx),
         Action::RecordSearch { query, replaces } => {
@@ -1323,23 +1315,6 @@ fn step_history(state: &mut AppState, tab: TabId, forward: bool) {
 fn mark_arrival(state: &mut AppState, tab: TabId, loc: Location) {
     if let Some(Tab::Pdf(pdf)) = state.tabs.get_mut(tab) {
         pdf.ui.links.mark_arrival(loc);
-    }
-}
-
-/// Copies the selected text of a PDF tab. Does nothing without a selection.
-fn copy_selection(state: &mut AppState, tab: TabId, ctx: &egui::Context) {
-    let AppState { docs, tabs, .. } = state;
-    // A comparison tab copies from the side in use.
-    let pdf = match tabs.get_mut(tab) {
-        Some(Tab::Pdf(pdf)) => pdf,
-        Some(Tab::Diff(diff)) => {
-            let side = diff.active;
-            diff.side_mut(side)
-        }
-        _ => return,
-    };
-    if let Some(doc) = docs.get(pdf.doc) {
-        crate::views::pdf_view::copy_selection(ctx, doc, &mut pdf.ui);
     }
 }
 

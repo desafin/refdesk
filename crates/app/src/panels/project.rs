@@ -17,8 +17,8 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
 
 use egui::{Align, Layout, RichText, Ui, UiBuilder, WidgetInfo};
 use refdesk_core::platform::{self, NameProblem};
@@ -33,6 +33,7 @@ use refdesk_core::{
 use crate::action::{self, Action, ExplorerOpen, OpenTarget};
 use crate::i18n::tr;
 use crate::state::{AppState, Tab, TabId};
+use crate::task::{Background, Poll, take_finished};
 
 // ---------------------------------------------------------------------------------------------
 // The project of the workspace
@@ -488,7 +489,9 @@ pub fn new_project_view(
 /// A look at a folder for the dialog, on a thread of its own.
 struct FolderProbe {
     path: PathBuf,
-    result: Arc<Mutex<Option<FolderState>>>,
+    task: Background<FolderState>,
+    /// What was found, once the look is over.
+    found: Option<FolderState>,
     cancel: Arc<AtomicBool>,
 }
 
@@ -500,39 +503,29 @@ impl Drop for FolderProbe {
 
 impl FolderProbe {
     fn start(path: PathBuf, ctx: &egui::Context) -> FolderProbe {
-        let result = Arc::new(Mutex::new(None));
         let cancel = Arc::new(AtomicBool::new(false));
-        let (slot, stop, dir, ctx) = (
-            Arc::clone(&result),
-            Arc::clone(&cancel),
-            path.clone(),
-            ctx.clone(),
-        );
-        let spawned = std::thread::Builder::new()
-            .name("refdesk-project-probe".into())
-            .spawn(move || {
-                let state = probe_folder(&dir, &stop);
-                if !stop.load(Ordering::Relaxed) {
-                    *slot.lock().unwrap_or_else(PoisonError::into_inner) = Some(state);
-                    ctx.request_repaint();
-                }
-            });
-        if let Err(e) = spawned {
-            log::warn!("cannot look at {}: {e}", path.display());
-            *result.lock().unwrap_or_else(PoisonError::into_inner) = Some(FolderState::Missing);
-        }
+        let (stop, dir) = (Arc::clone(&cancel), path.clone());
+        let task = Background::spawn("refdesk-project-probe", ctx, move || {
+            probe_folder(&dir, &stop)
+        });
         FolderProbe {
             path,
-            result,
+            task,
+            found: None,
             cancel,
         }
     }
 
-    fn state(&self) -> Option<FolderState> {
-        self.result
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone()
+    fn poll(&mut self) {
+        if self.found.is_some() {
+            return;
+        }
+        match self.task.poll() {
+            Poll::Running => {}
+            Poll::Done(state) => self.found = Some(state),
+            // Nothing will be known about the folder: taken as one that is not there.
+            Poll::Gone => self.found = Some(FolderState::Missing),
+        }
     }
 }
 
@@ -617,7 +610,7 @@ impl NewProjectDialog {
         self.probe
             .as_ref()
             .filter(|p| p.path == self.root())
-            .and_then(FolderProbe::state)
+            .and_then(|p| p.found.clone())
     }
 
     /// What the dialog shows now.
@@ -1120,12 +1113,6 @@ pub fn rename_start_text(rel: &Path, is_dir: bool) -> String {
 // ---------------------------------------------------------------------------------------------
 // The state
 
-/// Something a chooser or clipboard thread brought back.
-#[derive(Debug)]
-enum Incoming {
-    Action(Action),
-}
-
 /// Everything the project features keep. One for the whole application. Only `dispatch` (and
 /// the dialogs' own fields while they are drawn) change it.
 #[derive(Default)]
@@ -1159,7 +1146,8 @@ pub struct ProjectApp {
     /// After an import of several files: the first one, to be chosen in the explorer once the
     /// scan has it.
     select_after: Option<PathBuf>,
-    inbox: Arc<Mutex<Vec<Incoming>>>,
+    /// The choosers and the clipboard being asked; each ends with what to do, if anything.
+    asking: Vec<Background<Option<Action>>>,
 }
 
 impl std::fmt::Debug for ProjectApp {
@@ -1172,26 +1160,14 @@ impl ProjectApp {
     /// Runs `work` on a thread of its own; the action it returns is dispatched on a later
     /// frame.
     fn in_background(
-        &self,
+        &mut self,
         ctx: &egui::Context,
         name: &str,
         work: impl FnOnce(&ProjectServices) -> Option<Action> + Send + 'static,
     ) {
-        let (services, inbox, ctx) = (self.services.clone(), Arc::clone(&self.inbox), ctx.clone());
-        let spawned = std::thread::Builder::new()
-            .name(name.to_owned())
-            .spawn(move || {
-                if let Some(action) = work(&services) {
-                    inbox
-                        .lock()
-                        .unwrap_or_else(PoisonError::into_inner)
-                        .push(Incoming::Action(action));
-                }
-                ctx.request_repaint();
-            });
-        if let Err(e) = spawned {
-            log::error!("cannot start the {name} thread: {e}");
-        }
+        let services = self.services.clone();
+        self.asking
+            .push(Background::spawn(name, ctx, move || work(&services)));
     }
 }
 
@@ -1671,19 +1647,16 @@ fn reload_trash(state: &mut AppState) {
 // ---------------------------------------------------------------------------------------------
 // Every frame
 
-/// Takes in what the chooser and clipboard threads brought, follows the running import and the
-/// picker's survey, and finishes an import that has ended. Called once per frame from
-/// `logic()`.
+/// Takes in what the chooser and clipboard threads brought and what the new project dialog
+/// asked about its folder, follows the running import and the picker's survey, and finishes an
+/// import that has ended. Called once per frame from `logic()`.
 pub fn tick(state: &mut AppState, ctx: &egui::Context) {
-    let incoming = std::mem::take(
-        &mut *state
-            .project
-            .inbox
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner),
-    );
-    for Incoming::Action(a) in incoming {
-        state.actions.push(a);
+    let brought = take_finished(&mut state.project.asking);
+    state.actions.extend(brought.into_iter().flatten());
+    if let Some(dialog) = &mut state.project.new_dialog
+        && let Some(probe) = &mut dialog.probe
+    {
+        probe.poll();
     }
     if let Some(picker) = &mut state.project.picker {
         picker.poll();

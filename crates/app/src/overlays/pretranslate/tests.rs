@@ -736,6 +736,27 @@ fn another_model_starts_over_in_its_own_file_and_clearing_removes_them() {
     assert!(PretranslateSettings::path(&h.data()).exists());
 }
 
+/// The count of the finished documents asks for the frame that shows it: after the last document
+/// nothing else does.
+#[test]
+fn the_count_of_finished_documents_wakes_the_app() {
+    let mut h = H::new("pre-count", &[("a.pdf", 1)]);
+    // Without a workspace no scan or watcher asks for frames.
+    h.state.pretranslate.project = Some(Project {
+        root: h.root(),
+        data: h.data(),
+    });
+    // Past the frames egui asks for at the start.
+    for _ in 0..10 {
+        h.frame_at(h.time);
+    }
+    refresh_progress(&mut h.state, &h.ctx);
+    assert_eq!(h.state.pretranslate.progress, None);
+    h.repaints.wait_one("the count", Instant::now() + TIMEOUT);
+    h.frame_at(h.time);
+    assert_eq!(h.state.pretranslate.progress, Some((0, 0)));
+}
+
 #[test]
 fn translation_mode_off_keeps_the_model_while_background_translation_is_on() {
     let mut h = H::new("pre-release", &[("a.pdf", 1)]);

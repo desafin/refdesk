@@ -27,6 +27,11 @@ fn the_file_filter_offers_every_document_kind() {
 }
 
 use super::*;
+use std::sync::mpsc;
+
+use crate::action::scroll_tests::ScratchDir;
+use crate::persist::fake::FakeDisk;
+use crate::views::test_support::{Repaints, TIMEOUT, watch_repaints};
 
 /// Draws every widget of every window for a few frames without a window; nothing may panic
 /// and the widgets must not change the structure themselves.
@@ -170,20 +175,48 @@ fn no_restore_starts_with_only_the_command_line_files() {
     );
 }
 
+/// A dialog of the tests: open until the sender gives the answer, or is dropped (then its
+/// thread ends without one).
+fn dialog<T: Send + 'static>(ctx: &egui::Context) -> (mpsc::Sender<T>, Option<Background<T>>) {
+    let (answer, wait) = mpsc::channel();
+    let task = Background::spawn("test-dialog", ctx, move || {
+        wait.recv().expect("an answer (a panic on purpose)")
+    });
+    (answer, Some(task))
+}
+
+/// Runs a frame per repaint request until `poll` finds the dialog closed.
+fn until_closed<T>(
+    ctx: &egui::Context,
+    repaints: &Repaints,
+    dialog: &mut Option<T>,
+    mut poll: impl FnMut(&mut Option<T>),
+) {
+    repaints.wait_until("the end of the dialog", || {
+        ctx.run_ui(egui::RawInput::default(), |_| {})
+            .drop_without_applying_deltas();
+        poll(dialog);
+        dialog.is_none()
+    });
+}
+
 #[test]
 fn a_finished_dialog_becomes_an_open_files_action() {
-    let (tx, rx) = mpsc::channel();
-    let mut dialog = Some(rx);
+    let ctx = egui::Context::default();
+    let repaints = watch_repaints(&ctx);
+    let (answer, mut open) = dialog(&ctx);
     let mut actions = Vec::new();
 
     // Nothing yet: still waiting, nothing queued.
-    poll_file_dialog(&mut dialog, &mut actions);
-    assert!(dialog.is_some() && actions.is_empty());
+    poll_file_dialog(&mut open, &mut actions);
+    assert!(open.is_some() && actions.is_empty());
 
-    tx.send(vec![PathBuf::from(test_path!("/a.pdf"))])
-        .expect("receiver alive");
-    poll_file_dialog(&mut dialog, &mut actions);
-    assert!(dialog.is_none());
+    answer
+        .send(vec![PathBuf::from(test_path!("/a.pdf"))])
+        .expect("the dialog is open");
+    until_closed(&ctx, &repaints, &mut open, |d| {
+        poll_file_dialog(d, &mut actions);
+    });
     assert_eq!(
         actions,
         vec![Action::OpenFiles(vec![OpenTarget {
@@ -195,22 +228,28 @@ fn a_finished_dialog_becomes_an_open_files_action() {
 
 #[test]
 fn a_cancelled_dialog_queues_nothing() {
-    let (tx, rx) = mpsc::channel();
-    let mut dialog = Some(rx);
+    let ctx = egui::Context::default();
+    let repaints = watch_repaints(&ctx);
+    let (answer, mut open) = dialog(&ctx);
     let mut actions = Vec::new();
-    tx.send(Vec::new()).expect("receiver alive");
-    poll_file_dialog(&mut dialog, &mut actions);
-    assert!(dialog.is_none() && actions.is_empty());
+    answer.send(Vec::new()).expect("the dialog is open");
+    until_closed(&ctx, &repaints, &mut open, |d| {
+        poll_file_dialog(d, &mut actions);
+    });
+    assert!(actions.is_empty());
 }
 
 #[test]
 fn a_dead_dialog_thread_clears_the_dialog() {
-    let (tx, rx) = mpsc::channel::<Vec<PathBuf>>();
-    drop(tx);
-    let mut dialog = Some(rx);
+    let ctx = egui::Context::default();
+    let repaints = watch_repaints(&ctx);
+    let (answer, mut open) = dialog::<Vec<PathBuf>>(&ctx);
+    drop(answer);
     let mut actions = Vec::new();
-    poll_file_dialog(&mut dialog, &mut actions);
-    assert!(dialog.is_none() && actions.is_empty());
+    until_closed(&ctx, &repaints, &mut open, |d| {
+        poll_file_dialog(d, &mut actions);
+    });
+    assert!(actions.is_empty());
 }
 
 fn line_speed(ctx: &egui::Context) -> f32 {
@@ -412,30 +451,35 @@ fn a_folder_on_the_command_line_is_open_after_start() {
 
 #[test]
 fn a_finished_folder_dialog_becomes_an_open_folder_action() {
-    let (tx, rx) = mpsc::channel();
-    let mut dialog = Some(rx);
+    let ctx = egui::Context::default();
+    let repaints = watch_repaints(&ctx);
+    let (answer, mut open) = dialog(&ctx);
     let mut actions = Vec::new();
-    poll_folder_dialog(&mut dialog, &mut actions);
-    assert!(dialog.is_some() && actions.is_empty());
-    tx.send(Some(PathBuf::from(test_path!("/folder"))))
-        .expect("receiver alive");
-    poll_folder_dialog(&mut dialog, &mut actions);
-    assert!(dialog.is_none());
+    poll_folder_dialog(&mut open, &mut actions);
+    assert!(open.is_some() && actions.is_empty());
+    answer
+        .send(Some(PathBuf::from(test_path!("/folder"))))
+        .expect("the dialog is open");
+    until_closed(&ctx, &repaints, &mut open, |d| {
+        poll_folder_dialog(d, &mut actions);
+    });
     assert_eq!(
         actions,
         vec![Action::OpenFolder(PathBuf::from(test_path!("/folder")))]
     );
     // Cancelled, and a dead thread.
-    let (tx, rx) = mpsc::channel();
-    let mut dialog = Some(rx);
-    tx.send(None).expect("receiver alive");
-    poll_folder_dialog(&mut dialog, &mut actions);
-    assert!(dialog.is_none() && actions.len() == 1);
-    let (tx, rx) = mpsc::channel::<Option<PathBuf>>();
-    drop(tx);
-    let mut dialog = Some(rx);
-    poll_folder_dialog(&mut dialog, &mut actions);
-    assert!(dialog.is_none() && actions.len() == 1);
+    let (answer, mut open) = dialog(&ctx);
+    answer.send(None).expect("the dialog is open");
+    until_closed(&ctx, &repaints, &mut open, |d| {
+        poll_folder_dialog(d, &mut actions);
+    });
+    assert_eq!(actions.len(), 1);
+    let (answer, mut open) = dialog::<Option<PathBuf>>(&ctx);
+    drop(answer);
+    until_closed(&ctx, &repaints, &mut open, |d| {
+        poll_folder_dialog(d, &mut actions);
+    });
+    assert_eq!(actions.len(), 1);
 }
 
 #[test]
@@ -643,4 +687,180 @@ fn bringing_the_window_to_the_front_sends_focus_and_attention_commands() {
         c,
         egui::ViewportCommand::RequestUserAttention(egui::UserAttentionType::Informational)
     )));
+}
+
+// --- saving, through the whole app -------------------------------------------------------
+
+/// The app without a window. All three stores with a delayed save write to one [`FakeDisk`].
+struct AppRig {
+    ctx: egui::Context,
+    repaints: Repaints,
+    app: RefdeskApp,
+    disk: std::sync::Arc<FakeDisk>,
+    time: f64,
+}
+
+impl AppRig {
+    fn new(dir: &ScratchDir) -> AppRig {
+        let ctx = egui::Context::default();
+        let repaints = watch_repaints(&ctx);
+        let (state, saver) = initial_state(startup_at(dir), open_request(&[]), &ctx);
+        let (_remote, requests) = mpsc::channel();
+        let disk = FakeDisk::new();
+        let mut app = RefdeskApp {
+            state,
+            dialog: None,
+            folder_dialog: None,
+            remote: requests,
+            _listener: None,
+            saver,
+        };
+        app.saver.save.set_write(disk.write_fn());
+        app.state.marks.saver.set_write(disk.write_fn());
+        app.state.translate.saver.set_write(disk.write_fn());
+        let mut rig = AppRig {
+            ctx,
+            repaints,
+            app,
+            disk,
+            time: 1.0,
+        };
+        rig.until("the translation cache read", |app| {
+            app.state.translate.cache_loaded()
+        });
+        rig
+    }
+
+    /// One frame of the app, `later` seconds after the last.
+    fn frame(&mut self, later: f64) {
+        self.time += later;
+        let input = egui::RawInput {
+            time: Some(self.time),
+            ..Default::default()
+        };
+        let mut frame = eframe::Frame::_new_kittest();
+        self.ctx
+            .run_ui(input, |ui| {
+                let ctx = ui.ctx().clone();
+                eframe::App::logic(&mut self.app, &ctx, &mut frame);
+                eframe::App::ui(&mut self.app, ui, &mut frame);
+            })
+            .drop_without_applying_deltas();
+    }
+
+    /// Runs frames, one per repaint request, until `check` holds. The clock stands still.
+    fn until(&mut self, what: &str, check: impl Fn(&RefdeskApp) -> bool) {
+        let deadline = std::time::Instant::now() + TIMEOUT;
+        loop {
+            self.frame(0.0);
+            if check(&self.app) {
+                return;
+            }
+            self.repaints.wait_one(what, deadline);
+        }
+    }
+
+    fn until_written(&mut self) {
+        self.until("the writes", |app| {
+            !app.saver.save.is_writing()
+                && !app.state.marks.saver.is_writing()
+                && !app.state.translate.saver.is_writing()
+        });
+    }
+
+    /// Changes something in each store: a window, a bookmark, a translation.
+    fn change_everything(&mut self) {
+        self.app.state.actions.push(Action::NewWindow);
+        let marks = &mut self.app.state.marks;
+        marks
+            .store
+            .doc_mut(std::path::Path::new(test_path!("/a.pdf")), None, 0)
+            .add_bookmark("here", refdesk_core::Location::new(0, 0.0, 0.0), 0);
+        marks.version += 1;
+        self.app.state.translate.cache.lock().unwrap().insert(
+            "m",
+            &refdesk_core::TranslateRequest::passage("a"),
+            "A".into(),
+        );
+    }
+}
+
+#[test]
+fn what_could_not_be_written_is_written_when_the_app_ends() {
+    let dir = ScratchDir::new("exit-after-failures");
+    let mut rig = AppRig::new(&dir);
+    rig.disk.fail(u32::MAX);
+    rig.change_everything();
+    rig.frame(0.0);
+    rig.frame(0.0);
+    rig.frame(6.0);
+    rig.until_written();
+    let paths = dir.paths();
+    let files = [
+        paths.session_file(),
+        paths.documents_file(),
+        paths.annotations_file(),
+        paths.translations_file(),
+    ];
+    for file in &files {
+        assert!(!file.exists(), "{}", file.display());
+        assert!(
+            rig.disk.begun().iter().any(|(f, _)| f == file),
+            "a write of {} was tried",
+            file.display()
+        );
+    }
+
+    rig.disk.fail(0);
+    eframe::App::on_exit(&mut rig.app);
+    let session = refdesk_core::Session::load(&files[0]);
+    assert_eq!(session, session::to_session(&rig.app.state));
+    assert_eq!(session.windows.len(), 2);
+    assert!(files[1].exists());
+    let marks = refdesk_core::Annotations::load(&files[2]);
+    assert_eq!(marks.docs().len(), 1);
+    assert_eq!(refdesk_core::TranslationCache::load(&files[3]).len(), 1);
+}
+
+#[test]
+fn frames_go_on_while_the_disk_does_not_answer() {
+    let dir = ScratchDir::new("held-session");
+    let mut rig = AppRig::new(&dir);
+    rig.disk.hold();
+    rig.change_everything();
+    rig.frame(0.0);
+    rig.frame(0.0);
+    rig.frame(6.0);
+    assert!(rig.app.saver.save.is_writing());
+    // A write on the UI thread would stop here until the fake disk gives up.
+    for n in 0..5 {
+        rig.app.state.actions.push(Action::NewWindow);
+        rig.frame(3.0);
+        assert_eq!(rig.app.state.windows.len(), 3 + n, "actions are applied");
+    }
+    let session_file = dir.paths().session_file();
+    assert!(!session_file.exists());
+    assert_eq!(rig.app.saver.save.writes, 1);
+
+    rig.disk.release();
+    rig.until_written();
+    assert_eq!(
+        refdesk_core::Session::load(&session_file).windows.len(),
+        2,
+        "as it was when the write began"
+    );
+    rig.frame(2.0);
+    rig.until_written();
+    assert_eq!(
+        refdesk_core::Session::load(&session_file).windows.len(),
+        7,
+        "what changed meanwhile"
+    );
+    for thread in rig.disk.threads() {
+        let name = thread.unwrap_or_default();
+        assert!(
+            name.starts_with("refdesk-") && name.ends_with("-save"),
+            "{name}"
+        );
+    }
 }

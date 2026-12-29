@@ -1,8 +1,8 @@
 //! Session and per-document memory (`docs/ARCHITECTURE.md` §5.8, `docs/SPEC.md` §7.6).
 //!
 //! * [`to_session`] / [`restore`]: `AppState` ↔ [`Session`] (SES-1, SES-2, SES-6).
-//! * [`Saver`] with the pure [`SaveTimer`]: save two seconds after the last change, and at once
-//!   on exit (SES-5).
+//! * [`Saver`]: save two seconds after the last change, and at once on exit (SES-5), through
+//!   `crate::persist`.
 //! * [`remembered_view`], [`document_opened`], [`poll_fingerprints`], [`record_tab`]: where each
 //!   document was left, found by path or by content fingerprint (SES-3, SES-4).
 //! * [`recent_entries`], [`recent_document_paths`]: the recent documents (SES-7).
@@ -14,21 +14,23 @@
 //! Nothing here touches the disk unless `AppState::paths` is set; tests set it to a temporary
 //! directory. Times come from [`Memory`]'s clock, which tests replace.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::Duration;
 
 use refdesk_core::{
     Config, DocRecord, DocStateDb, DocStatus, DocumentHandle, FileStamp, History, Outline, Paths,
-    Place, Session, SessionTab, SessionWindow, SessionWorkspace, ViewState, fingerprint_file,
+    Place, SaveStep, Session, SessionTab, SessionWindow, SessionWorkspace, ViewState,
+    fingerprint_file,
 };
 
 use crate::action::notifier;
 use crate::i18n::tr;
 use crate::panels::toc::{TOC_WIDTH_RANGE, TocState};
+use crate::persist::{DelayedSave, FileBytes, Store};
 use crate::state::{AppState, DocId, PdfTab, Tab, TabId, WindowId, WindowState, normalize_path};
+use crate::task::{Background, Poll};
 use crate::views::pdf_view::PdfViewUiState;
 use crate::views::start_page::{RecentEntry, RecentProject, StartPage};
 use crate::windows::dock::DockLayout;
@@ -154,12 +156,6 @@ struct Hashed {
     fingerprint: String,
 }
 
-/// What a fingerprint thread reports.
-struct HashResult {
-    path: PathBuf,
-    result: Result<Hashed, String>,
-}
-
 /// A tab opened without a remembered place, waiting for its document's fingerprint to look the
 /// document up by content.
 struct Waiting {
@@ -179,19 +175,19 @@ pub struct Memory {
     last_used: HashMap<PathBuf, i64>,
     /// Fingerprints computed this run, by normalized path.
     fingerprints: HashMap<PathBuf, Hashed>,
-    /// Paths with a fingerprint thread running.
-    hashing: HashSet<PathBuf>,
+    /// The fingerprints being computed, by normalized path.
+    hashing: HashMap<PathBuf, Background<Result<Hashed, String>>>,
     /// Paths whose fingerprint thread starts at the next poll.
     to_hash: Vec<PathBuf>,
     waiting: HashMap<TabId, Waiting>,
-    hash_tx: Sender<HashResult>,
-    hash_rx: Receiver<HashResult>,
     /// The size each window is created with (restored windows; the main window from main.rs).
     initial_geom: HashMap<WindowId, WindowGeom>,
     /// The size each window had in the last frame that drew it as a real window.
     seen_geom: HashMap<WindowId, WindowGeom>,
-    /// `doc_db` changed since it was last written.
-    db_dirty: bool,
+    /// Counts the changes of `doc_db`.
+    db_revision: u64,
+    /// The `db_revision` whose content is in the file.
+    db_saved: u64,
     /// The start page's list, built once and dropped when `doc_db` changes.
     recent: Option<Arc<Vec<RecentEntry>>>,
     /// The start page's recent projects, built once and dropped when a folder is opened.
@@ -200,7 +196,6 @@ pub struct Memory {
 
 impl Default for Memory {
     fn default() -> Memory {
-        let (hash_tx, hash_rx) = mpsc::channel();
         Memory {
             clock: system_clock(),
             focus_counter: 0,
@@ -208,14 +203,13 @@ impl Default for Memory {
             last_focus: None,
             last_used: HashMap::new(),
             fingerprints: HashMap::new(),
-            hashing: HashSet::new(),
+            hashing: HashMap::new(),
             to_hash: Vec::new(),
             waiting: HashMap::new(),
-            hash_tx,
-            hash_rx,
             initial_geom: HashMap::new(),
             seen_geom: HashMap::new(),
-            db_dirty: false,
+            db_revision: 0,
+            db_saved: 0,
             recent: None,
             recent_projects: None,
         }
@@ -547,7 +541,7 @@ pub fn record_folder(state: &mut AppState, root: &Path) {
     state
         .doc_db
         .record_project_folder(root, project.as_deref(), now);
-    state.memory.db_dirty = true;
+    state.memory.db_revision += 1;
     state.memory.recent_projects = None;
 }
 
@@ -667,7 +661,7 @@ pub fn document_opened(state: &mut AppState, waiting_tab: Option<TabId>, path: &
 /// record, the recorded fingerprint is taken without reading the file.
 fn start_hashing(state: &mut AppState, path: &Path, ctx: &egui::Context) {
     let memory = &mut state.memory;
-    if memory.fingerprints.contains_key(path) || !memory.hashing.insert(path.to_path_buf()) {
+    if memory.fingerprints.contains_key(path) || memory.hashing.contains_key(path) {
         return;
     }
     let known = state
@@ -683,24 +677,9 @@ fn start_hashing(state: &mut AppState, path: &Path, ctx: &egui::Context) {
                 fingerprint,
             })
         });
-    let tx = memory.hash_tx.clone();
-    let ctx = ctx.clone();
     let owned = path.to_path_buf();
-    let spawned = std::thread::Builder::new()
-        .name("fingerprint".into())
-        .spawn(move || {
-            let result = hash_file(&owned, known);
-            // The receiver is gone only when the app is shutting down.
-            let _ = tx.send(HashResult {
-                path: owned,
-                result,
-            });
-            ctx.request_repaint();
-        });
-    if let Err(err) = spawned {
-        log::warn!("could not start a fingerprint thread: {err}");
-        memory.hashing.remove(path);
-    }
+    let task = Background::spawn("fingerprint", ctx, move || hash_file(&owned, known));
+    memory.hashing.insert(path.to_path_buf(), task);
 }
 
 /// Runs on the fingerprint thread.
@@ -728,20 +707,29 @@ pub fn poll_fingerprints(state: &mut AppState, ctx: &egui::Context) -> bool {
             start_hashing(state, &path, ctx);
         }
     }
+    let mut finished = Vec::new();
+    state.memory.hashing.retain(|path, task| {
+        match task.poll() {
+            Poll::Running => return true,
+            Poll::Done(result) => finished.push((path.clone(), result)),
+            // No fingerprint this time; opening the document again asks for it again.
+            Poll::Gone => {}
+        }
+        false
+    });
     let mut applied = false;
-    while let Ok(done) = state.memory.hash_rx.try_recv() {
-        state.memory.hashing.remove(&done.path);
+    for (path, result) in finished {
         let waiting: Vec<TabId> = state
             .memory
             .waiting
             .iter()
-            .filter(|(_, w)| w.path == done.path)
+            .filter(|(_, w)| w.path == path)
             .map(|(t, _)| *t)
             .collect();
-        let hashed = match done.result {
+        let hashed = match result {
             Ok(hashed) => hashed,
             Err(err) => {
-                log::debug!("no fingerprint for {}: {err}", done.path.display());
+                log::debug!("no fingerprint for {}: {err}", path.display());
                 for tab in waiting {
                     state.memory.waiting.remove(&tab);
                 }
@@ -750,13 +738,13 @@ pub fn poll_fingerprints(state: &mut AppState, ctx: &egui::Context) -> bool {
         };
         let record = state
             .doc_db
-            .lookup(&done.path, Some(&hashed.fingerprint))
+            .lookup(&path, Some(&hashed.fingerprint))
             .cloned();
-        if state.docs.find(&done.path).is_some() {
+        if state.docs.find(&path).is_some() {
             // The record gets the fingerprint at the next save.
-            state.memory.db_dirty = true;
+            state.memory.db_revision += 1;
         }
-        state.memory.fingerprints.insert(done.path.clone(), hashed);
+        state.memory.fingerprints.insert(path.clone(), hashed);
         for tab in waiting {
             let Some(w) = state.memory.waiting.remove(&tab) else {
                 continue;
@@ -765,7 +753,7 @@ pub fn poll_fingerprints(state: &mut AppState, ctx: &egui::Context) -> bool {
                 continue;
             };
             if untouched(&w.initial, &pdf.view) {
-                pdf.view = rebased(&rec.view, &done.path);
+                pdf.view = rebased(&rec.view, &path);
                 if !rec.toc_collapsed.is_empty() {
                     pdf.toc.set_collapsed_paths(rec.toc_collapsed.clone());
                 }
@@ -887,8 +875,11 @@ pub fn record_tab(state: &mut AppState, tab: TabId) {
         view: pdf.view.clone(),
         toc_collapsed,
     };
+    if previous.as_ref() == Some(&record) {
+        return;
+    }
     state.doc_db.record(record);
-    state.memory.db_dirty = true;
+    state.memory.db_revision += 1;
     state.memory.recent = None;
 }
 
@@ -1025,134 +1016,105 @@ pub fn start_page(state: &mut AppState) -> StartPage {
 // Saving
 // ---------------------------------------------------------------------------------------------
 
-/// What the save timer decided for this frame.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Decision {
-    /// Nothing to save.
-    Idle,
-    /// Something changed; save after this long unless it changes again.
-    Wait(Duration),
-    /// Save now.
-    Save,
-}
-
-/// Decides when to save: [`SAVE_DELAY`] after the last change, once for a run of changes. Times
-/// are seconds on any monotonic scale.
-#[derive(Clone, Debug, Default)]
-pub struct SaveTimer {
-    since: Option<f64>,
-}
-
-impl SaveTimer {
-    /// `dirty`: the state differs from what was saved. `changed`: it differs from the last call.
-    pub fn update(&mut self, dirty: bool, changed: bool, now: f64) -> Decision {
-        if !dirty {
-            self.since = None;
-            return Decision::Idle;
-        }
-        if changed || self.since.is_none() {
-            self.since = Some(now);
-        }
-        let elapsed = now - self.since.unwrap_or(now);
-        let delay = SAVE_DELAY.as_secs_f64();
-        if elapsed >= delay {
-            Decision::Save
-        } else {
-            Decision::Wait(Duration::from_secs_f64(delay - elapsed))
-        }
-    }
-
-    /// The state was saved.
-    pub fn saved(&mut self) {
-        self.since = None;
-    }
-
-    /// Saving failed: try again after another delay.
-    pub fn failed(&mut self, now: f64) {
-        self.since = Some(now);
-    }
-}
+/// What the session file and the document records hold at one moment.
+type Content = (Arc<Session>, u64);
 
 /// Saves the session and the document records when they change (SES-5).
 pub struct Saver {
-    timer: SaveTimer,
-    /// What is on disk.
-    saved: Option<Session>,
-    /// The session of the last tick.
-    seen: Option<Session>,
+    pub save: DelayedSave<Content>,
+    /// The session on disk.
+    saved: Option<Arc<Session>>,
+}
+
+/// `session.json` and `documents.json` for the saver.
+struct SessionFiles<'a> {
+    state: &'a mut AppState,
+    paths: Paths,
+    /// The session of `state` now.
+    current: Arc<Session>,
+    saved: &'a mut Option<Arc<Session>>,
+}
+
+impl Store for SessionFiles<'_> {
+    type Revision = Content;
+
+    fn revision(&self) -> Content {
+        (Arc::clone(&self.current), self.state.memory.db_revision)
+    }
+
+    fn dirty(&self) -> bool {
+        self.saved.as_ref() != Some(&self.current)
+            || self.state.memory.db_revision != self.state.memory.db_saved
+    }
+
+    /// Records the open documents first: where a document is read is noted in its record only
+    /// when the records are written.
+    fn files(&mut self) -> std::io::Result<Vec<FileBytes>> {
+        record_open_documents(self.state);
+        self.current = Arc::new(to_session(self.state));
+        Ok(vec![
+            (self.paths.session_file(), self.current.to_bytes()?),
+            (self.paths.documents_file(), self.state.doc_db.to_bytes()?),
+        ])
+    }
+
+    fn mark_saved(&mut self, (session, db_revision): Content) {
+        *self.saved = Some(session);
+        self.state.memory.db_saved = db_revision;
+    }
 }
 
 impl Saver {
     /// A saver that knows `saved` is what the session file holds.
     pub fn new(saved: Option<Session>) -> Saver {
         Saver {
-            timer: SaveTimer::default(),
-            saved,
-            seen: None,
+            save: DelayedSave::new("refdesk-session-save", SAVE_DELAY),
+            saved: saved.map(Arc::new),
         }
     }
 
-    /// Runs once per frame at time `now` (seconds). Saves when the timer says so. Returns when
-    /// the next frame is needed for a pending save; the caller schedules a repaint so the save
-    /// is not held back by a quiet screen.
-    pub fn tick(&mut self, state: &mut AppState, now: f64) -> Option<Duration> {
-        state.paths.as_ref()?;
-        note_focus(state);
-        let current = to_session(state);
-        let dirty = self.saved.as_ref() != Some(&current) || state.memory.db_dirty;
-        let changed = self.seen.as_ref() != Some(&current);
-        self.seen = Some(current);
-        match self.timer.update(dirty, changed, now) {
-            Decision::Idle => None,
-            Decision::Wait(left) => Some(left),
-            Decision::Save => {
-                if self.save_now(state) {
-                    None
-                } else {
-                    self.timer.failed(now);
-                    Some(SAVE_DELAY)
-                }
-            }
-        }
-    }
-
-    /// Records the open documents and writes `session.json` and `documents.json` now. Returns
-    /// whether both were written (false when there is nowhere to save).
-    pub fn save_now(&mut self, state: &mut AppState) -> bool {
-        let Some(paths) = state.paths.clone() else {
-            return false;
+    /// The saver, and what it saves; `None` when there is nowhere to save.
+    fn parts<'a>(
+        &'a mut self,
+        state: &'a mut AppState,
+    ) -> Option<(&'a mut DelayedSave<Content>, SessionFiles<'a>)> {
+        let paths = state.paths.clone()?;
+        let current = Arc::new(to_session(state));
+        let files = SessionFiles {
+            state,
+            paths,
+            current,
+            saved: &mut self.saved,
         };
-        record_open_documents(state);
-        let session = to_session(state);
-        let ok = save_files(&paths, &session, &state.doc_db);
-        if ok {
-            self.saved = Some(session.clone());
-            self.seen = Some(session);
-            state.memory.db_dirty = false;
-            self.timer.saved();
-        }
-        ok
+        Some((&mut self.save, files))
     }
-}
 
-/// Writes both files; logs what failed.
-fn save_files(paths: &Paths, session: &Session, db: &DocStateDb) -> bool {
-    let mut ok = true;
-    if let Err(err) = session.save(&paths.session_file()) {
-        log::warn!(
-            "could not save the session to {}: {err}",
-            paths.session_file().display()
-        );
-        ok = false;
+    /// Runs once per frame at time `now` (seconds). Starts a save when it is due, and schedules
+    /// the frame a pending save needs, so that a quiet screen does not hold it back.
+    pub fn tick(&mut self, state: &mut AppState, ctx: &egui::Context, now: f64) -> SaveStep {
+        if state.paths.is_none() {
+            return SaveStep::Idle;
+        }
+        note_focus(state);
+        match self.parts(state) {
+            Some((save, mut files)) => save.tick(&mut files, ctx, now),
+            None => SaveStep::Idle,
+        }
     }
-    if let Err(err) = db.save(&paths.documents_file()) {
-        log::warn!(
-            "could not save the document records to {}: {err}",
-            paths.documents_file().display()
-        );
-        ok = false;
+
+    /// Records the open documents and writes `session.json` and `documents.json` now if they
+    /// differ from what is on disk (at exit). Returns whether both are on disk (false when there
+    /// is nowhere to save).
+    pub fn save_now(&mut self, state: &mut AppState) -> bool {
+        if state.paths.is_none() {
+            return false;
+        }
+        record_open_documents(state);
+        match self.parts(state) {
+            Some((save, mut files)) => save.save_now(&mut files),
+            None => false,
+        }
     }
-    ok
 }
 
 // ---------------------------------------------------------------------------------------------

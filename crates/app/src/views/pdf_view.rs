@@ -1418,25 +1418,6 @@ fn paint_search(ui: &Ui, view_rect: Rect, state: &PdfViewUiState) {
     }
 }
 
-/// Copies the selected text of a view to the clipboard and announces how much was copied. Does
-/// nothing without a selection. A selection that spans pages whose text is not there yet is
-/// copied by a background thread once the text has been extracted (R-1).
-pub fn copy_selection(ctx: &egui::Context, doc: &DocumentHandle, state: &mut PdfViewUiState) {
-    let Some(sel) = state.selection.active() else {
-        return;
-    };
-    let inbox = state.selection.copy_inbox();
-    let ctx = ctx.clone();
-    selection::start_copy(doc, sel, move |text| {
-        let chars = text.chars().count();
-        if chars > 0 {
-            ctx.copy_text(text);
-            inbox.post(chars);
-        }
-        ctx.request_repaint();
-    });
-}
-
 /// Shows the "copied" notice for a moment at the bottom of the view.
 fn show_copy_notice(ui: &Ui, view_rect: Rect, state: &mut PdfViewUiState, now: f64) {
     let Some((chars, left)) = state.selection.copy_notice(now) else {

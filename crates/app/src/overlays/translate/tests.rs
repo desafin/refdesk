@@ -3,6 +3,8 @@ use std::sync::Arc;
 
 use crate::action::dispatch;
 use crate::action::scroll_tests::ScratchDir;
+use crate::persist::fake::FakeDisk;
+use crate::views::test_support::{Repaints, TIMEOUT, watch_repaints};
 use fake::Log;
 use refdesk_core::{TranslateRequest, TranslationCache};
 
@@ -536,7 +538,45 @@ fn the_two_commands_have_their_keys_and_menus_and_need_a_selection() {
     );
 }
 
+/// A thread that ends without an answer must not leave "Loading…" in the menu for ever.
+#[test]
+fn a_model_list_whose_thread_stops_is_a_failure() {
+    let ctx = egui::Context::default();
+    let repaints = watch_repaints(&ctx);
+    let mut state = AppState::new();
+    state.translate = TranslateApp::new(fake::factory(&Log::new()));
+    state.translate.models = ModelList::Loading;
+    state.translate.models_job = Some(ModelsJob {
+        cancel: Arc::default(),
+        task: Background::spawn("test-models", &ctx, || panic!("on purpose (a test)")),
+    });
+    repaints.wait_until("the failure", || {
+        tick_at(&mut state, &ctx, 1.0);
+        matches!(state.translate.models(), ModelList::Failed(_))
+    });
+}
+
 // ---- saving the cache ----
+
+/// The thread that reads the file asks for the frame that takes the cache: nothing else does
+/// when the app has just started and waits for the user.
+#[test]
+fn the_cache_read_at_start_wakes_the_app() {
+    let dir = ScratchDir::new("translate-wake");
+    let ctx = egui::Context::default();
+    let repaints = watch_repaints(&ctx);
+    // Past the frames egui asks for at the start.
+    for _ in 0..10 {
+        ctx.run_ui(egui::RawInput::default(), |_| {})
+            .drop_without_applying_deltas();
+    }
+    let mut state = state_with(&Log::new(), Some(dir.paths()), &ctx);
+    assert!(!state.translate.cache_loaded(), "taken in a frame");
+    let deadline = std::time::Instant::now() + TIMEOUT;
+    repaints.wait_one("the end of the read", deadline);
+    tick_at(&mut state, &ctx, 0.0);
+    assert!(state.translate.cache_loaded());
+}
 
 #[test]
 fn the_cache_is_saved_five_seconds_after_it_changed() {
@@ -558,16 +598,10 @@ fn the_cache_is_saved_five_seconds_after_it_changed() {
     tick_at(&mut state, &ctx, 14.9);
     assert!(!file.exists(), "not before five seconds");
     tick_at(&mut state, &ctx, 15.0);
-    assert!(!state.translate.cache.lock().unwrap().dirty());
-    // The file is written on a thread.
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
-    while TranslationCache::load(&file).is_empty() {
-        assert!(
-            std::time::Instant::now() < deadline,
-            "the file was not written"
-        );
-        std::thread::yield_now();
-    }
+    // The file is written on a thread; until that ended the cache is not saved.
+    tick_until(&mut state, &ctx, 15.0, "the file written", |s| {
+        !s.translate.cache.lock().unwrap().dirty()
+    });
     let mut back = TranslationCache::load(&file);
     assert_eq!(
         back.get(&identity, &TranslateRequest::passage("a")),
@@ -606,4 +640,114 @@ fn a_change_not_saved_yet_is_saved_at_exit_and_read_back_at_start() {
         state.translate.cache.lock().unwrap().get(&identity, &req),
         Some("강둑")
     );
+}
+
+/// A state whose cache writes go to a [`FakeDisk`], with one translation not saved yet, seen by
+/// a tick at 10 s.
+fn unsaved_cache(dir: &ScratchDir, ctx: &egui::Context) -> (AppState, Arc<FakeDisk>) {
+    let mut state = state_with(&Log::new(), Some(dir.paths()), ctx);
+    tick_until(&mut state, ctx, 0.0, "the cache read", |s| {
+        s.translate.cache_loaded()
+    });
+    let disk = FakeDisk::new();
+    state.translate.saver.set_write(disk.write_fn());
+    remember(&state, "a");
+    tick_at(&mut state, ctx, 10.0);
+    (state, disk)
+}
+
+/// Puts a translation of `text` into the cache.
+fn remember(state: &AppState, text: &str) {
+    let identity = state.translate.backend.identity();
+    state.translate.cache.lock().unwrap().insert(
+        &identity,
+        &TranslateRequest::passage(text),
+        text.to_uppercase(),
+    );
+}
+
+/// Ticks at `t` until the write in progress has ended, one frame per repaint request.
+fn until_written(state: &mut AppState, ctx: &egui::Context, repaints: &Repaints, t: f64) {
+    repaints.wait_until("the write of the cache", || {
+        tick_at(state, ctx, t);
+        !state.translate.saver.is_writing()
+    });
+}
+
+#[test]
+fn a_cache_whose_write_failed_is_written_again() {
+    let dir = ScratchDir::new("translate-retry");
+    let ctx = egui::Context::default();
+    let repaints = watch_repaints(&ctx);
+    let (mut state, disk) = unsaved_cache(&dir, &ctx);
+    let file = dir.paths().translations_file();
+    disk.fail(1);
+    tick_at(&mut state, &ctx, 15.0);
+    assert!(
+        state.translate.cache.lock().unwrap().dirty(),
+        "starting a write does not make the cache saved"
+    );
+    until_written(&mut state, &ctx, &repaints, 15.0);
+    assert!(!file.exists());
+    assert!(state.translate.cache.lock().unwrap().dirty());
+    tick_at(&mut state, &ctx, 19.9);
+    assert_eq!(disk.begun().len(), 1, "not before another five seconds");
+    tick_at(&mut state, &ctx, 20.0);
+    until_written(&mut state, &ctx, &repaints, 20.0);
+    assert_eq!(TranslationCache::load(&file).len(), 1);
+    assert!(!state.translate.cache.lock().unwrap().dirty());
+}
+
+#[test]
+fn a_cache_whose_write_failed_is_written_at_exit() {
+    let dir = ScratchDir::new("translate-retry-exit");
+    let ctx = egui::Context::default();
+    let repaints = watch_repaints(&ctx);
+    let (mut state, disk) = unsaved_cache(&dir, &ctx);
+    disk.fail(1);
+    tick_at(&mut state, &ctx, 15.0);
+    until_written(&mut state, &ctx, &repaints, 15.0);
+    let file = dir.paths().translations_file();
+    assert!(!file.exists());
+    save_now(&mut state);
+    assert_eq!(TranslationCache::load(&file).len(), 1);
+}
+
+#[test]
+fn a_translation_made_during_a_write_goes_out_with_the_next_one() {
+    let dir = ScratchDir::new("translate-during");
+    let ctx = egui::Context::default();
+    let repaints = watch_repaints(&ctx);
+    let (mut state, disk) = unsaved_cache(&dir, &ctx);
+    let file = dir.paths().translations_file();
+    disk.hold();
+    tick_at(&mut state, &ctx, 15.0);
+    remember(&state, "b");
+    for t in [16.0, 22.0, 30.0] {
+        tick_at(&mut state, &ctx, t);
+    }
+    assert_eq!(state.translate.saver.writes, 1, "one write at a time");
+    disk.release();
+    until_written(&mut state, &ctx, &repaints, 30.0);
+    assert_eq!(TranslationCache::load(&file).len(), 1);
+    assert!(state.translate.cache.lock().unwrap().dirty());
+    tick_at(&mut state, &ctx, 35.0);
+    until_written(&mut state, &ctx, &repaints, 35.0);
+    assert_eq!(TranslationCache::load(&file).len(), 2);
+    assert_eq!(disk.most_active(), 1);
+}
+
+#[test]
+fn without_a_save_path_the_cache_is_not_written() {
+    let ctx = egui::Context::default();
+    let mut state = state_with(&Log::new(), None, &ctx);
+    let disk = FakeDisk::new();
+    state.translate.saver.set_write(disk.write_fn());
+    remember(&state, "a");
+    for t in [1.0, 10.0, 20.0] {
+        tick_at(&mut state, &ctx, t);
+    }
+    save_now(&mut state);
+    assert_eq!(state.translate.saver.writes, 0);
+    assert!(disk.begun().is_empty());
 }

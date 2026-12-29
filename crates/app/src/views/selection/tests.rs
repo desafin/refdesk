@@ -1,15 +1,14 @@
 use super::*;
+use crate::task::Poll;
 use crate::views::pdf_view::{MARGIN, PAGE_GAP};
+use crate::views::test_support::watch_repaints;
 use refdesk_core::testutil::{PdfBuilder, TempPdf};
 use refdesk_core::{LayoutParams, ZoomMode};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
-use std::sync::mpsc;
 use std::time::Duration;
 
 const VIEWPORT: Size = Size { w: 800.0, h: 600.0 };
-/// Far above what a slow machine needs; only reached when something is broken.
-const TIMEOUT: Duration = Duration::from_secs(60);
 
 /// A document opened through the engine, its page texts, and a layout of it.
 struct Fixture {
@@ -677,12 +676,9 @@ fn a_copy_with_every_text_present_runs_at_once() {
         anchor: pos(0, 0),
         focus: pos(1, 5),
     };
-    let (tx, rx) = mpsc::channel();
-    let mode = start_copy(&f.doc, sel, move |t| {
-        let _ = tx.send(t);
-    });
-    assert_eq!(mode, CopyMode::Immediate);
-    let text = rx.try_recv().expect("delivered synchronously");
+    let CopyText::Now(text) = start_copy(&f.doc, sel, &egui::Context::default()) else {
+        panic!("every text is there");
+    };
     assert!(text.starts_with("First page opens here"), "{text}");
     assert!(text.ends_with("\nSecon"), "{text}");
 }
@@ -697,33 +693,40 @@ fn a_copy_over_pages_without_text_does_not_block_and_still_delivers_everything()
         anchor: pos(0, 0),
         focus: pos(1, 22),
     };
-    let (tx, rx) = mpsc::channel();
-    let mode = start_copy(&doc, sel, move |t| {
-        let _ = tx.send(t);
+    let ctx = egui::Context::default();
+    let repaints = watch_repaints(&ctx);
+    let CopyText::Later(mut task) = start_copy(&doc, sel, &ctx) else {
+        panic!("no text is there yet");
+    };
+    let mut text = Poll::Running;
+    repaints.wait_until("the copy", || {
+        ctx.run_ui(egui::RawInput::default(), |_| {})
+            .drop_without_applying_deltas();
+        text = task.poll();
+        text != Poll::Running
     });
-    assert_eq!(mode, CopyMode::Background);
-    let text = rx.recv_timeout(TIMEOUT).expect("the copy finished");
     assert_eq!(
         text,
-        "First page opens here\nFirst page ends here\nSecond page begins now"
+        Poll::Done(Some(
+            "First page opens here\nFirst page ends here\nSecond page begins now".to_owned()
+        ))
     );
 }
 
 #[test]
-fn copy_inbox_hands_a_count_over_once() {
-    let inbox = CopyInbox::default();
-    assert_eq!(inbox.take(), None);
-    inbox.post(42);
-    let other = inbox.clone();
-    assert_eq!(other.take(), Some(42));
-    assert_eq!(inbox.take(), None);
+fn a_copy_is_announced_once() {
+    let mut st = SelectionState::default();
+    st.announce_copy(42);
+    assert_eq!(st.copy_notice(1.0).map(|(chars, _)| chars), Some(42));
+    assert_eq!(st.copy_notice(1.0 + COPY_NOTICE_SECS), None);
+    assert_eq!(st.copy_notice(1.1 + COPY_NOTICE_SECS), None);
 }
 
 #[test]
 fn the_copy_notice_shows_for_a_while_and_then_goes() {
     let mut st = SelectionState::default();
     assert_eq!(st.copy_notice(1.0), None);
-    st.copy_inbox().post(12);
+    st.announce_copy(12);
     let (chars, left) = st.copy_notice(10.0).expect("notice");
     assert_eq!(chars, 12);
     assert_eq!(left, Duration::from_secs_f64(COPY_NOTICE_SECS));

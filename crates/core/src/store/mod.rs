@@ -19,6 +19,7 @@ pub mod config;
 pub mod docstate;
 pub mod paths;
 pub mod prefs;
+pub mod save_timer;
 pub mod search_history;
 pub mod session;
 
@@ -40,6 +41,7 @@ pub use prefs::{
     effective_translate_model, line_scroll_speed, multiplier_of_line_scroll_speed,
     scroll_speed_label, scroll_speed_menu, step_scroll_speed,
 };
+pub use save_timer::{SaveStep, SaveTimer};
 pub use search_history::{
     MAX_SEARCH_HISTORY, MAX_SEARCH_TEXT_CHARS, SearchHistory, SearchHistoryEntry,
     normalize_search_text,

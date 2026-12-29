@@ -519,6 +519,37 @@ fn inserted_pair() -> (Vec<String>, Vec<String>) {
     (left, right)
 }
 
+/// The file chooser itself needs a screen; a thread of the test stands in for it.
+#[test]
+fn the_file_chosen_in_the_chooser_is_taken_for_its_side_and_a_cancelled_one_changes_nothing() {
+    let ctx = egui::Context::default();
+    let repaints = watch_repaints(&ctx);
+    let (old, new) = (
+        PathBuf::from(test_path!("/a.pdf")),
+        PathBuf::from(test_path!("/b.pdf")),
+    );
+    let mut dialog = DiffDialog::new(Some(old.clone()), None);
+    let pick = |dialog: &mut DiffDialog, side, picked: Option<PathBuf>| {
+        let (answer, wait) = std::sync::mpsc::channel();
+        let task = Background::spawn("test-picker", &ctx, move || wait.recv().expect("an answer"));
+        dialog.picking = Some((side, task));
+        dialog.poll();
+        assert!(dialog.picking(), "still open");
+        answer.send(picked).expect("the chooser is open");
+        repaints.wait_until("the end of the chooser", || {
+            ctx.run_ui(egui::RawInput::default(), |_| {})
+                .drop_without_applying_deltas();
+            dialog.poll();
+            !dialog.picking()
+        });
+    };
+    pick(&mut dialog, Side::Right, Some(new.clone()));
+    assert_eq!(dialog.path(Side::Left), Some(&old));
+    assert_eq!(dialog.path(Side::Right), Some(&new));
+    pick(&mut dialog, Side::Left, None);
+    assert_eq!(dialog.path(Side::Left), Some(&old));
+}
+
 #[test]
 fn start_diff_opens_both_documents_in_a_focused_comparison_tab() {
     let ctx = egui::Context::default();

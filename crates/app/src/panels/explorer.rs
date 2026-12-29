@@ -34,6 +34,7 @@ use crate::panels::project::{self, ProjectAction};
 use crate::panels::toc::{Fold, match_ranges, scroll_target, title_job, triangle};
 use crate::session;
 use crate::state::{AppState, WatchState, WindowId, Workspace, normalize_path};
+use crate::task::{Background, Poll};
 
 /// Each level of nesting moves a row this far to the right.
 const INDENT: f32 = 12.0;
@@ -820,27 +821,43 @@ pub trait TextClipboard: Send + Sync {
     fn copy_text(&self, ctx: &egui::Context, text: String);
 }
 
-/// Called with the outcome of [`FolderOpener::open_folder`], possibly on another thread.
-pub type OpenDone = Box<dyn FnOnce(Result<(), String>) + Send>;
+/// Something being opened by a [`FolderOpener`]: ends with the outcome ([`outcome`]).
+pub type Opening = Background<Result<(), String>>;
+
+/// Takes the outcome of `opening`; `None` while there is none yet. An opening that ends without
+/// one (its thread could not start) has failed. The caller forgets `opening` afterwards.
+pub fn outcome(opening: &mut Opening) -> Option<Result<(), String>> {
+    match opening.poll() {
+        Poll::Running => None,
+        Poll::Done(result) => Some(result),
+        Poll::Gone => Some(Err(opening.start_error().map_or_else(
+            || "the thread that opens it stopped".to_owned(),
+            ToString::to_string,
+        ))),
+    }
+}
 
 /// Shows a folder in the file manager, or a web address in the browser (both go to the
 /// desktop's default program). Tests use a fake that records instead.
 pub trait FolderOpener: Send + Sync {
-    /// Opens `dir` without blocking the caller; `done` gets the outcome.
-    fn open_folder(&self, dir: &Path, done: OpenDone);
+    /// Opens `dir` without blocking the caller.
+    fn open_folder(&self, dir: &Path, ctx: &egui::Context) -> Opening;
 
-    /// Opens a web address without blocking the caller; `done` gets the outcome. The desktop's
-    /// launcher ([`crate::platform::open_with_default`]) takes addresses and folders alike.
-    fn open_url(&self, url: &str, done: OpenDone) {
-        self.open_folder(Path::new(url), done);
+    /// Opens a web address without blocking the caller. The desktop's launcher
+    /// ([`crate::platform::open_with_default`]) takes addresses and folders alike.
+    fn open_url(&self, url: &str, ctx: &egui::Context) -> Opening {
+        self.open_folder(Path::new(url), ctx)
     }
 
     /// Shows the folder of `file` without blocking the caller, the file selected where the file
-    /// manager can; `done` gets the outcome. By default the folder is opened.
-    fn show_file(&self, file: &Path, done: OpenDone) {
+    /// manager can. By default the folder is opened.
+    fn show_file(&self, file: &Path, ctx: &egui::Context) -> Opening {
         match file.parent() {
-            Some(dir) => self.open_folder(dir, done),
-            None => done(Err(format!("{} has no folder", file.display()))),
+            Some(dir) => self.open_folder(dir, ctx),
+            None => {
+                let err = format!("{} has no folder", file.display());
+                Background::spawn("refdesk-open", ctx, move || Err(err))
+            }
         }
     }
 }
@@ -859,37 +876,19 @@ impl TextClipboard for EguiClipboard {
 /// start the file manager.
 pub(crate) struct SystemOpener;
 
-impl SystemOpener {
-    /// Runs `open` with `path` on a new thread and hands its outcome to `done`.
-    fn run(path: &Path, open: fn(&Path) -> Result<(), String>, done: OpenDone) {
-        // Shared so that `done` is still there to report a thread that could not start.
-        let done = Arc::new(Mutex::new(Some(done)));
-        let finish = |slot: &Mutex<Option<OpenDone>>, result| {
-            if let Some(done) = slot.lock().unwrap_or_else(PoisonError::into_inner).take() {
-                done(result);
-            }
-        };
-        let (path, slot) = (path.to_path_buf(), Arc::clone(&done));
-        let spawned = std::thread::Builder::new()
-            .name("refdesk-open".into())
-            .spawn(move || finish(&slot, open(&path)));
-        if let Err(err) = spawned {
-            finish(&done, Err(err.to_string()));
-        }
-    }
-}
-
 impl FolderOpener for SystemOpener {
-    fn open_folder(&self, dir: &Path, done: OpenDone) {
-        Self::run(
-            dir,
-            |dir| crate::platform::open_with_default(dir.as_os_str()),
-            done,
-        );
+    fn open_folder(&self, dir: &Path, ctx: &egui::Context) -> Opening {
+        let dir = dir.to_path_buf();
+        Background::spawn("refdesk-open", ctx, move || {
+            crate::platform::open_with_default(dir.as_os_str())
+        })
     }
 
-    fn show_file(&self, file: &Path, done: OpenDone) {
-        Self::run(file, crate::platform::show_in_file_manager, done);
+    fn show_file(&self, file: &Path, ctx: &egui::Context) -> Opening {
+        let file = file.to_path_buf();
+        Background::spawn("refdesk-open", ctx, move || {
+            crate::platform::show_in_file_manager(&file)
+        })
     }
 }
 
@@ -954,7 +953,7 @@ struct LastCurrent {
 
 /// The explorer of one window. Not saved as such; the expanded folders are exported as relative
 /// paths for the session ([`ExplorerState::expanded_paths`]).
-#[derive(Clone, Debug, Default)]
+#[derive(Debug, Default)]
 pub struct ExplorerState {
     /// The text of the filter box.
     pub filter: String,
@@ -983,8 +982,8 @@ pub struct ExplorerState {
     compare_pick: Option<PathBuf>,
     /// The clipboard and the file manager.
     pub services: ExplorerServices,
-    /// Errors from the file manager, reported from its thread, shown on the next frame.
-    reveal_errors: Arc<Mutex<Vec<String>>>,
+    /// Folders the file manager was asked to show; one that it could not is reported.
+    revealing: Vec<Opening>,
     /// A name being typed: a new folder or a rename (PROJ-5).
     pub edit: Option<InlineEdit>,
 }
@@ -1089,44 +1088,30 @@ impl ExplorerState {
             }
             MenuEffect::Edit(edit) => self.edit = Some(edit),
             MenuEffect::Reveal(dir) => {
-                let done = self.reveal_done(ctx);
-                self.services.opener.open_folder(&dir, done);
+                self.revealing
+                    .push(self.services.opener.open_folder(&dir, ctx));
             }
             MenuEffect::RevealFile(file) => {
-                let done = self.reveal_done(ctx);
-                self.services.opener.show_file(&file, done);
+                self.revealing
+                    .push(self.services.opener.show_file(&file, ctx));
             }
         }
     }
 
-    /// What the file manager reports to: a failure becomes a status bar notice next frame.
-    fn reveal_done(&self, ctx: &egui::Context) -> OpenDone {
-        let (errors, ctx) = (Arc::clone(&self.reveal_errors), ctx.clone());
-        Box::new(move |result| {
+    /// Turns the file manager's errors since the last frame into status bar notices.
+    fn report_reveal_errors(&mut self, queue: &mut Vec<Action>) {
+        self.revealing.retain_mut(|opening| {
+            let Some(result) = outcome(opening) else {
+                return true;
+            };
             if let Err(err) = result {
                 log::warn!("cannot show the folder in the file manager: {err}");
-                errors
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .push(err);
-                ctx.request_repaint();
+                queue.push(Action::ShowNotice(
+                    tr("explorer.reveal_failed").replace("{}", &err),
+                ));
             }
-        })
-    }
-
-    /// Turns the file manager's errors reported since the last frame into status bar notices.
-    fn report_reveal_errors(&self, queue: &mut Vec<Action>) {
-        let errors = std::mem::take(
-            &mut *self
-                .reveal_errors
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner),
-        );
-        for err in errors {
-            queue.push(Action::ShowNotice(
-                tr("explorer.reveal_failed").replace("{}", &err),
-            ));
-        }
+            false
+        });
     }
 
     /// Moves the folding over to a new index (a rescan, or the first result): the expanded

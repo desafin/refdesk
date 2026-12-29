@@ -242,9 +242,8 @@ impl Session {
         load_with(path, "session", parse_session).normalized()
     }
 
-    /// Writes the session with [`atomic_write`]. Histories are cut to the 50 entries around the
-    /// current one.
-    pub fn save(&self, path: &Path) -> io::Result<()> {
+    /// The file's bytes. Histories are cut to the 50 entries around the current one.
+    pub fn to_bytes(&self) -> io::Result<Vec<u8>> {
         let mut out = self.clone();
         out.version = FORMAT_VERSION;
         for tab in out.tabs.values_mut() {
@@ -252,8 +251,12 @@ impl Session {
                 view.history = view.history.trimmed(SAVED_HISTORY_ENTRIES);
             }
         }
-        let bytes = serde_json::to_vec_pretty(&out).map_err(io::Error::other)?;
-        atomic_write(path, &bytes)
+        serde_json::to_vec_pretty(&out).map_err(io::Error::other)
+    }
+
+    /// Writes the session with [`atomic_write`].
+    pub fn save(&self, path: &Path) -> io::Result<()> {
+        atomic_write(path, &self.to_bytes()?)
     }
 
     /// Repairs inconsistencies so the app can trust the session:

@@ -7,7 +7,7 @@
 //! same injectable launcher as the explorer's "Show in File Manager" (`xdg-open`); a failure is
 //! reported in the status bar with the address, so it can still be copied by hand.
 
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::Arc;
 
 use egui::{Key, RichText, Ui, WidgetInfo};
 
@@ -16,7 +16,7 @@ pub use crate::commands::shortcut_label;
 use crate::action::Action;
 use crate::commands::{self, COMMANDS, MenuGroup};
 use crate::i18n::{Lang, current_lang, lookup, tr};
-use crate::panels::explorer::{FolderOpener, SystemOpener};
+use crate::panels::explorer::{FolderOpener, Opening, SystemOpener, outcome};
 use crate::state::{AppState, Tab, TabId};
 
 /// The project's home page.
@@ -100,8 +100,8 @@ pub enum HelpAction {
 pub struct HelpApp {
     /// What opens web addresses. Tests put a fake here.
     pub opener: Arc<dyn FolderOpener>,
-    /// Addresses that could not be opened, reported from the launcher's thread.
-    failures: Arc<Mutex<Vec<String>>>,
+    /// The addresses handed to the launcher that it has not answered for yet.
+    opening: Vec<(String, Opening)>,
     /// The "About refdesk" dialog is open.
     pub about_open: bool,
 }
@@ -110,7 +110,7 @@ impl Default for HelpApp {
     fn default() -> HelpApp {
         HelpApp {
             opener: Arc::new(SystemOpener),
-            failures: Arc::default(),
+            opening: Vec::new(),
             about_open: false,
         }
     }
@@ -162,46 +162,31 @@ fn show_page(state: &mut AppState, page: HelpPage, ctx: &egui::Context) {
 
 /// Hands a local file to the launcher (the desktop's default program for it); a failure comes
 /// back through [`tick`] like one of an address.
-pub fn open_path(state: &AppState, path: &std::path::Path, ctx: &egui::Context) {
+pub fn open_path(state: &mut AppState, path: &std::path::Path, ctx: &egui::Context) {
     open_url(state, &path.to_string_lossy(), ctx);
 }
 
 /// Hands `url` to the launcher; a failure comes back through [`tick`].
-fn open_url(state: &AppState, url: &str, ctx: &egui::Context) {
-    let (failures, ctx, address) = (
-        Arc::clone(&state.help.failures),
-        ctx.clone(),
-        url.to_owned(),
-    );
-    state.help.opener.open_url(
-        url,
-        Box::new(move |result| {
-            if let Err(err) = result {
-                log::warn!("cannot open {address}: {err}");
-                failures
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .push(address);
-                ctx.request_repaint();
-            }
-        }),
-    );
+fn open_url(state: &mut AppState, url: &str, ctx: &egui::Context) {
+    let opening = state.help.opener.open_url(url, ctx);
+    state.help.opening.push((url.to_owned(), opening));
 }
 
 /// Turns the addresses that could not be opened into status bar notices that show them.
 pub fn tick(state: &mut AppState) {
-    let failed = std::mem::take(
-        &mut *state
-            .help
-            .failures
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner),
-    );
-    for url in failed {
-        state.actions.push(Action::ShowNotice(
-            tr("help.open_failed").replace("{url}", &url),
-        ));
-    }
+    let AppState { help, actions, .. } = state;
+    help.opening.retain_mut(|(url, opening)| {
+        let Some(result) = outcome(opening) else {
+            return true;
+        };
+        if let Err(err) = result {
+            log::warn!("cannot open {url}: {err}");
+            actions.push(Action::ShowNotice(
+                tr("help.open_failed").replace("{url}", url),
+            ));
+        }
+        false
+    });
 }
 
 // ---------------------------------------------------------------------------------------------

@@ -166,16 +166,6 @@ pub fn theme_menus(ui: &mut Ui, state: &AppState, queue: &mut Vec<Action>) {
 /// Seconds the "theme" and "page colours" notices stay in the status bar.
 const NOTICE_SECS: f64 = 2.0;
 
-/// Saves `prefs.json` when there is a place for it. A failed save is only logged: the change
-/// still applies until exit.
-fn save_prefs(state: &AppState) {
-    if let Some(paths) = &state.paths
-        && let Err(err) = state.prefs.save(&paths.prefs_file())
-    {
-        log::warn!("could not save {}: {err}", paths.prefs_file().display());
-    }
-}
-
 fn notice(state: &mut AppState, text: String, ctx: &egui::Context) {
     state.status_notice = Some(StatusNotice {
         text,
@@ -189,7 +179,7 @@ pub(crate) fn set_theme(state: &mut AppState, theme: Theme, ctx: &egui::Context)
     state.prefs.theme = Some(theme);
     apply_theme_setting(state, ctx);
     sync_page_colors(state, ctx);
-    save_prefs(state);
+    crate::persist::save_prefs(state);
     let text = tr("status.theme").replace("{}", tr(theme_name_key(theme)));
     notice(state, text, ctx);
 }
@@ -199,7 +189,7 @@ pub(crate) fn set_theme(state: &mut AppState, theme: Theme, ctx: &egui::Context)
 pub(crate) fn set_page_colors(state: &mut AppState, pref: PageColorsPref, ctx: &egui::Context) {
     state.prefs.page_colors = Some(pref);
     sync_page_colors(state, ctx);
-    save_prefs(state);
+    crate::persist::save_prefs(state);
     let text = tr("status.page_colors").replace("{}", tr(page_colors_name_key(pref)));
     notice(state, text, ctx);
 }

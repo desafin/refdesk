@@ -1350,9 +1350,21 @@ fn cache_dirty_is_cleared_by_mark_saved() {
     let mut cache = TranslationCache::default();
     cache.insert("m", &TranslateRequest::passage("a"), "A".into());
     assert!(cache.dirty());
-    cache.mark_saved();
+    cache.mark_saved(cache.revision());
     assert!(!cache.dirty());
     // Reading does not make it dirty.
     cache.get("m", &TranslateRequest::passage("a"));
+    assert!(!cache.dirty());
+}
+
+#[test]
+fn an_entry_added_while_the_cache_is_written_is_still_unsaved() {
+    let mut cache = TranslationCache::default();
+    cache.insert("m", &TranslateRequest::passage("a"), "A".into());
+    let written = cache.revision();
+    cache.insert("m", &TranslateRequest::passage("b"), "B".into());
+    cache.mark_saved(written);
+    assert!(cache.dirty());
+    cache.mark_saved(cache.revision());
     assert!(!cache.dirty());
 }

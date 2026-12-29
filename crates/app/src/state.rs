@@ -257,7 +257,7 @@ impl TabStore {
 }
 
 /// One application window: its tab layout (`docs/ARCHITECTURE.md` §5.1, §5.4).
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub struct WindowState {
     /// The window's id.
     pub id: WindowId,
@@ -440,8 +440,10 @@ pub struct AppState {
     pub doc_db: DocStateDb,
     /// The searches made, newest first (`search_history.json`, FIND-13). Only `dispatch` changes it.
     pub search_history: SearchHistory,
-    /// Where the threads that copy the text of a section leave it (SEL-5).
-    pub range_copies: crate::views::copy_text::Inbox,
+    /// The copies of the text of a section whose text is being made (SEL-5).
+    pub range_copies: Vec<crate::views::copy_text::RangeCopy>,
+    /// The copies of selected text that wait for the text of a page (SEL-2).
+    pub selection_copies: Vec<crate::views::copy_text::SelectionCopy>,
     /// The section path line above PDF views is shown (TOC-6). Not saved.
     pub show_breadcrumb: bool,
     /// Where captures put their image. `None` uses the system clipboard; tests set a fake (WP-54).
@@ -504,7 +506,8 @@ impl AppState {
             open_confirm: None,
             doc_db: DocStateDb::default(),
             search_history: SearchHistory::default(),
-            range_copies: crate::views::copy_text::Inbox::default(),
+            range_copies: Vec::new(),
+            selection_copies: Vec::new(),
             show_breadcrumb: true,
             capture_clipboard: None,
             capture: Default::default(),

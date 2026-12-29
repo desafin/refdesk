@@ -1,10 +1,12 @@
 use super::*;
 use crate::action::{OpenTarget, dispatch};
-use crate::panels::explorer::OpenDone;
+use crate::task::Background;
+use crate::views::test_support::{Repaints, watch_repaints};
 use egui::accesskit::Role;
 use egui::{KeyboardShortcut, Modifiers, Pos2, Rect, vec2};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 /// A launcher that records what it was asked to open, and fails when told to.
 #[derive(Default)]
@@ -14,17 +16,28 @@ struct FakeOpener {
 }
 
 impl FolderOpener for FakeOpener {
-    fn open_folder(&self, dir: &Path, done: OpenDone) {
+    fn open_folder(&self, dir: &Path, ctx: &egui::Context) -> Opening {
         self.opened
             .lock()
             .expect("lock")
             .push(dir.display().to_string());
-        done(if self.fail {
+        let result = if self.fail {
             Err("no browser".to_owned())
         } else {
             Ok(())
-        });
+        };
+        Background::spawn("test-open", ctx, move || result)
     }
+}
+
+/// Runs a frame per repaint request until the launcher has answered for everything.
+fn until_answered(ctx: &egui::Context, repaints: &Repaints, state: &mut AppState) {
+    repaints.wait_until("the launcher", || {
+        ctx.run_ui(egui::RawInput::default(), |_| {})
+            .drop_without_applying_deltas();
+        tick(state);
+        state.help.opening.is_empty()
+    });
 }
 
 fn with_opener(fail: bool) -> (AppState, Arc<FakeOpener>) {
@@ -457,6 +470,7 @@ fn a_help_page_opens_once() {
 #[test]
 fn the_user_guide_opens_in_the_interface_language() {
     let ctx = egui::Context::default();
+    let repaints = watch_repaints(&ctx);
     let (mut state, opener) = with_opener(false);
     dispatch(&mut state, Action::Help(HelpAction::OpenUserGuide), &ctx);
     dispatch(&mut state, Action::Help(HelpAction::ReportIssue), &ctx);
@@ -467,17 +481,18 @@ fn the_user_guide_opens_in_the_interface_language() {
             ISSUES_URL.to_owned()
         ]
     );
-    tick(&mut state);
+    until_answered(&ctx, &repaints, &mut state);
     assert!(state.actions.is_empty(), "nothing to report");
 }
 
 #[test]
 fn an_address_that_cannot_be_opened_is_shown_in_the_status_bar() {
     let ctx = egui::Context::default();
+    let repaints = watch_repaints(&ctx);
     let (mut state, opener) = with_opener(true);
     dispatch(&mut state, Action::Help(HelpAction::ReportIssue), &ctx);
     assert_eq!(opener.opened.lock().expect("lock").len(), 1);
-    tick(&mut state);
+    until_answered(&ctx, &repaints, &mut state);
     assert!(
         matches!(&state.actions[..], [Action::ShowNotice(text)] if text.contains(ISSUES_URL)),
         "{:?}",

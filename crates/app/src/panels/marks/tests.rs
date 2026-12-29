@@ -1251,13 +1251,15 @@ fn changes_are_saved_two_seconds_later_and_are_there_after_a_restart() {
     rig.step = 0.0;
     rig.read_at(tab, loc(1, 320.0));
     rig.marks(MarksAction::AddBookmark(tab));
+    // The app runs a frame right after a dispatch; the two seconds count from there.
+    rig.frames(1);
     let file = Paths::under(&dir.0).annotations_file();
     rig.time += 1.5;
     rig.frames(5);
-    assert_eq!(rig.state.marks.saves, 0, "not yet");
+    assert_eq!(rig.state.marks.saver.writes, 0, "not yet");
     rig.time += 0.6;
     rig.frames(1);
-    assert_eq!(rig.state.marks.saves, 1);
+    assert_eq!(rig.state.marks.saver.writes, 1);
     rig.state.marks.wait_for_writer();
     assert!(file.exists());
     assert!(!rig.state.marks.is_dirty());
@@ -1283,6 +1285,112 @@ fn changes_are_saved_two_seconds_later_and_are_there_after_a_restart() {
     );
 }
 
+/// Puts a folder where `file` belongs, so that writing `file` fails until the folder is gone.
+fn block(file: &Path) {
+    std::fs::create_dir_all(file.join("in the way")).expect("mkdir");
+}
+
+/// A rig with a bookmark whose first write failed because of [`block`]; the clock stands still.
+fn rig_with_a_failed_write(dir: &Dir, pdf: &TempPdf) -> (Rig, TabId, PathBuf) {
+    let file = Paths::under(&dir.0).annotations_file();
+    let mut rig = Rig::new();
+    rig.state.paths = Some(Paths::under(&dir.0));
+    let tab = rig.open(pdf.path());
+    let doc_path = rig.doc(tab).path().to_path_buf();
+    rig.frames_until("the fingerprint", |rig| {
+        rig.state.memory.fingerprint_of(&doc_path).is_some()
+    });
+    rig.step = 0.0;
+    block(&file);
+    rig.marks(MarksAction::AddBookmark(tab));
+    rig.frames(1);
+    rig.time += 2.1;
+    rig.frames(1);
+    rig.state.marks.wait_for_writer();
+    assert!(file.is_dir(), "the write failed");
+    std::fs::remove_dir_all(&file).expect("rmdir");
+    (rig, tab, file)
+}
+
+/// Bookmark names, in the order of their places.
+fn bookmarks_in(file: &Path, doc: &Path) -> Vec<String> {
+    let read = Annotations::load(file);
+    read.doc(doc, None)
+        .map(|r| r.bookmarks().iter().map(|b| b.name.clone()).collect())
+        .unwrap_or_default()
+}
+
+#[test]
+fn marks_whose_write_failed_are_written_again_without_another_change() {
+    let dir = Dir::new("retry");
+    let pdf = spec_doc("wp110-retry");
+    let (mut rig, tab, file) = rig_with_a_failed_write(&dir, &pdf);
+    rig.frames(1);
+    rig.time += 2.1;
+    rig.frames(1);
+    rig.state.marks.wait_for_writer();
+    let doc = rig.doc(tab).path().to_path_buf();
+    assert_eq!(
+        bookmarks_in(&file, &doc).len(),
+        1,
+        "written the second time"
+    );
+}
+
+#[test]
+fn marks_whose_write_failed_are_written_at_exit() {
+    let dir = Dir::new("retry-exit");
+    let pdf = spec_doc("wp110-retry-exit");
+    let (mut rig, tab, file) = rig_with_a_failed_write(&dir, &pdf);
+    save_now(&mut rig.state);
+    let doc = rig.doc(tab).path().to_path_buf();
+    assert_eq!(bookmarks_in(&file, &doc).len(), 1, "written at exit");
+}
+
+#[test]
+fn a_bookmark_added_during_a_write_goes_out_with_the_next_one() {
+    let dir = Dir::new("during");
+    let pdf = spec_doc("wp110-during");
+    let mut rig = Rig::new();
+    let disk = crate::persist::fake::FakeDisk::new();
+    rig.state.marks.saver.set_write(disk.write_fn());
+    rig.state.paths = Some(Paths::under(&dir.0));
+    let file = Paths::under(&dir.0).annotations_file();
+    let tab = rig.open(pdf.path());
+    let doc = rig.doc(tab).path().to_path_buf();
+    rig.frames_until("the fingerprint", |rig| {
+        rig.state.memory.fingerprint_of(&doc).is_some()
+    });
+    rig.step = 0.0;
+    disk.hold();
+    rig.marks(MarksAction::AddBookmark(tab));
+    rig.frames(1);
+    // A little past the delay: the clock is a float, and `(t + 2.0) - t` can come out under 2.
+    rig.time += 2.1;
+    rig.frames(1);
+    assert!(rig.state.marks.saver.is_writing());
+    rig.read_at(tab, loc(2, 100.0));
+    rig.marks(MarksAction::AddBookmark(tab));
+    for _ in 0..5 {
+        rig.time += 2.1;
+        rig.frames(1);
+    }
+    assert_eq!(rig.state.marks.saver.writes, 1, "one write at a time");
+    disk.release();
+    rig.frames_until("the first write", |rig| !rig.state.marks.saver.is_writing());
+    assert_eq!(bookmarks_in(&file, &doc).len(), 1);
+    assert!(rig.state.marks.is_dirty(), "the second one is not saved");
+    rig.time += 2.1;
+    rig.frames(1);
+    rig.frames_until("the second write", |rig| {
+        !rig.state.marks.saver.is_writing()
+    });
+    assert_eq!(bookmarks_in(&file, &doc).len(), 2);
+    assert!(!rig.state.marks.is_dirty());
+    assert_eq!(rig.state.marks.saver.writes, 2);
+    assert_eq!(disk.most_active(), 1);
+}
+
 #[test]
 fn without_a_save_path_marks_work_and_nothing_is_written() {
     let pdf = spec_doc("wp74-nopath");
@@ -1291,8 +1399,9 @@ fn without_a_save_path_marks_work_and_nothing_is_written() {
     rig.marks(MarksAction::AddBookmark(tab));
     rig.time += 3.0;
     rig.frames(2);
-    assert_eq!(rig.state.marks.saves, 0);
-    assert!(!rig.state.marks.is_dirty());
+    assert_eq!(rig.state.marks.saver.writes, 0);
+    // Not on disk, and not taken for saved.
+    assert!(rig.state.marks.is_dirty());
     save_now(&mut rig.state);
     assert_eq!(rig.record(tab).map(|r| r.bookmarks().len()), Some(1));
 }

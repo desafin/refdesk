@@ -44,7 +44,10 @@ pub struct TranslationCache {
     entries: HashMap<String, Entry>,
     clock: u64,
     capacity: usize,
-    dirty: bool,
+    /// Counts the entries added.
+    revision: u64,
+    /// The revision on disk.
+    saved_revision: u64,
 }
 
 impl Default for TranslationCache {
@@ -78,7 +81,8 @@ impl TranslationCache {
             entries: HashMap::new(),
             clock: 0,
             capacity: capacity.max(1),
-            dirty: false,
+            revision: 0,
+            saved_revision: 0,
         }
     }
 
@@ -94,12 +98,17 @@ impl TranslationCache {
 
     /// Whether entries were added since the cache was loaded or last marked saved.
     pub fn dirty(&self) -> bool {
-        self.dirty
+        self.revision != self.saved_revision
     }
 
-    /// Records that the current content is on disk.
-    pub fn mark_saved(&mut self) {
-        self.dirty = false;
+    /// A number that changes whenever an entry is added.
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    /// Records that the content of `revision` is on disk. Entries added since are not.
+    pub fn mark_saved(&mut self, revision: u64) {
+        self.saved_revision = revision;
     }
 
     /// The translation of `req` by `identity`, if remembered. Counts as a use.
@@ -134,7 +143,7 @@ impl TranslationCache {
             context: context.to_string(),
             translation: text,
         });
-        self.dirty = true;
+        self.revision += 1;
     }
 
     fn put(&mut self, stored: StoredEntry) {
@@ -192,7 +201,7 @@ impl TranslationCache {
     }
 
     /// Writes the cache with [`atomic_write`]. Does not clear [`TranslationCache::dirty`]; the
-    /// caller does that with [`TranslationCache::mark_saved`] (it may write on another thread
+    /// caller marks the revision it wrote with [`TranslationCache::mark_saved`] (it may write on another thread
     /// from the bytes of [`TranslationCache::to_bytes`]).
     pub fn save(&self, path: &Path) -> io::Result<()> {
         atomic_write(path, &self.to_bytes()?)
