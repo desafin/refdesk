@@ -36,6 +36,16 @@ All notable changes to refdesk are listed here. The format follows
   before that lost them; it now tries again every few seconds and once more when you quit. The same
   goes for remembered translations.
 
+### For developers
+
+- `docs/OVERVIEW.md` shows how refdesk is built in ten diagrams, from the two crates and the
+  threads to the build and release. It is in Korean, like `docs/ARCHITECTURE.md`.
+  `scripts/render-diagrams.sh` redraws the diagrams from their Mermaid sources.
+- The session, the marks and the remembered translations are saved by one implementation
+  (`crates/app/src/persist.rs`), and work that runs once on a thread and hands back one result
+  goes through `crates/app/src/task.rs`. The tests of a long source file are now in a file next
+  to it (`foo/tests.rs`). Apart from the fix above, refdesk behaves as before.
+
 ## [0.6.0] - 2026-12-18
 
 ### Capture
