@@ -1,0 +1,17 @@
+flowchart TB
+  pr["PR"]
+  subgraph ci["CI · ci.yml"]
+    lin["Linux<br/>fmt, clippy, test"]
+    winc["Windows<br/>fmt, clippy, test"]
+    vk["Windows<br/>Vulkan 빌드"]
+  end
+  merge["main 에 병합 — main 에서 CI 한 번 더"]
+  tag["태그 v*"]
+  subgraph rel["릴리스 · release.yml"]
+    passed["그 커밋의 CI 통과 확인<br/>wait-for-ci.sh"]
+    bl["Linux 묶음<br/>.deb, tar.gz"]
+    bw["Windows 묶음<br/>설치 프로그램, zip"]
+  end
+  pub["GitHub 릴리스 게시<br/>파일과 SHA256SUMS"]
+
+  pr --> ci --> merge --> tag --> rel --> pub

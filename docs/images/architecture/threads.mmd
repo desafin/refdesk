@@ -1,0 +1,13 @@
+flowchart TB
+  ui(["UI 스레드"]):::ui
+  w["작업 스레드<br/>문서 작업자, 찾기, 번역 …"]:::work
+  box[("결과<br/>끝난 렌더, 스냅숏")]:::file
+
+  ui -- "1 요청 — 바로 돌아온다" --> w
+  w -- "2 결과를 놓는다" --> box
+  w -. "3 다시 그리기 요청" .-> ui
+  box -- "4 다음 프레임에 꺼낸다" --> ui
+
+  classDef ui fill:#e7f0fa,stroke:#3d6fa8,color:#1b2a3a
+  classDef work fill:#eaf5ea,stroke:#4b8a4b,color:#1b2a1b
+  classDef file fill:#fff8e1,stroke:#b08a2e,color:#3a2e10

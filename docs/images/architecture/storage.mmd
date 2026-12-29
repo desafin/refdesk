@@ -1,0 +1,12 @@
+flowchart TB
+  subgraph write["쓸 때"]
+    direction LR
+    w1["임시 파일에 쓴다"] --> w2["디스크에 내린다"] --> w3["이름을 바꿔<br/>제자리에 넣는다"]
+  end
+  subgraph read["읽을 때"]
+    direction LR
+    r1["파일을 읽는다"] --> r2{"읽히는가"}
+    r2 -- "예" --> r3["그 값으로 뜬다"]
+    r2 -- "아니오" --> r4["기본값으로 뜨고<br/>원본은 .bad 로 남긴다"]
+  end
+  write ~~~ read
