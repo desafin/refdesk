@@ -1,0 +1,17 @@
+flowchart TB
+  others["다른 모듈<br/>store, ipc, link, translate, views …"]
+  cmod["core::platform<br/>경로, 파이프, 글꼴, 판단 함수"]
+  amod["app::platform<br/>다른 프로그램, 클립보드, 창"]
+  cunix["unix.rs<br/>Linux"]:::os
+  cwin["windows.rs<br/>Windows"]:::os
+  aunix["unix.rs<br/>Linux"]:::os
+  awin["windows.rs<br/>Windows"]:::os
+
+  others --> cmod
+  others --> amod
+  cmod --> cunix
+  cmod --> cwin
+  amod --> aunix
+  amod --> awin
+
+  classDef os fill:#ffffff,stroke:#888888,stroke-dasharray:4 3,color:#333333

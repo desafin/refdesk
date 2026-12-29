@@ -1,0 +1,17 @@
+sequenceDiagram
+  autonumber
+  participant U as UI 스레드
+  participant K as 문서 작업자 · MuPDF
+  participant T as 텍스처 캐시
+
+  U-)K: open(경로)
+  Note over U: 기다리지 않는다
+  K--)U: 준비됨 — 쪽 크기, 목차
+  loop 프레임마다
+    U-)K: request_render(쪽, 배율, 우선순위)
+    K->>K: 쪽을 그린다
+    K--)U: 다시 그리기 요청
+    U->>K: poll_rendered()
+    U->>T: 텍스처로 올린다
+    T-->>U: 없으면 미리보기를 늘려 그린다
+  end

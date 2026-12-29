@@ -1,0 +1,12 @@
+flowchart LR
+  pdf[".pdf"]:::file
+  mdfile[".md"]:::file
+  tohtml["markdown::to_html<br/>HTML 로 바꾼다"]
+  backend["backend.rs<br/>MuPDF"]
+  pages["쪽 · 글 · 링크 · 목차"]:::ui
+
+  pdf --> backend
+  mdfile --> tohtml --> backend --> pages
+
+  classDef ui fill:#e7f0fa,stroke:#3d6fa8,color:#1b2a3a
+  classDef file fill:#fff8e1,stroke:#b08a2e,color:#3a2e10

@@ -1,0 +1,14 @@
+sequenceDiagram
+  participant B as 새로 실행한 refdesk
+  participant L as 실행 중인 refdesk<br/>IPC 수신 스레드
+  participant U as 실행 중인 refdesk<br/>UI 스레드
+
+  B->>L: 요청 — 한 줄 JSON
+  alt 듣는 refdesk 가 있다
+    L-)U: 채널 + 다시 그리기 요청
+    L-->>B: 응답
+    Note over B: 창 없이 끝낸다
+    Note over U: 요청을 Action 으로 바꾸고<br/>창을 앞으로 가져온다
+  else 없다
+    Note over B: 듣기 시작하고 창을 띄운다
+  end

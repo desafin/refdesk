@@ -1,0 +1,13 @@
+{
+  "look": "classic",
+  "theme": "neutral",
+  "fontFamily": "\"Noto Sans CJK KR\", \"Noto Sans KR\", sans-serif",
+  "themeVariables": {
+    "noteBkgColor": "#fff8e1",
+    "noteBorderColor": "#b08a2e",
+    "noteTextColor": "#3a2e10"
+  },
+  "themeCSS": ".edgeLabel, .labelBkg { background-color: #ffffff !important; } .edgeLabel rect { fill: #ffffff !important; opacity: 1 !important; }",
+  "flowchart": { "wrappingWidth": 420, "nodeSpacing": 24, "rankSpacing": 40, "padding": 8, "diagramPadding": 4 },
+  "sequence": { "actorMargin": 40, "messageMargin": 30, "mirrorActors": false, "height": 64, "actorFontSize": 14 }
+}

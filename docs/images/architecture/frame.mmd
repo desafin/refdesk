@@ -1,0 +1,19 @@
+flowchart TB
+  outside["바깥에서 온 것<br/>IPC 요청, 폴더 변경, 작업 결과"]:::work
+  subgraph frame["한 프레임 · UI 스레드"]
+    logic["1 logic()<br/>바깥 일을 Action 으로 바꾸고<br/>끝난 렌더를 텍스처로 올린다"]:::ui
+    draw["2 ui()<br/>모든 창을 그린다<br/>위젯은 Action 을 큐에 넣는다"]:::ui
+    disp["3 dispatch<br/>큐의 Action 을 차례로 적용한다<br/>앱 구조는 여기서만 바뀐다"]:::ui
+    logic --> draw --> disp
+  end
+  state[("AppState<br/>문서, 탭, 창, 포커스")]:::file
+  workers["작업 스레드"]:::work
+
+  outside --> frame
+  draw -. "읽는다" .- state
+  disp -- "고친다" --> state
+  disp -- "문서 열기, 작업 시작" --> workers
+
+  classDef ui fill:#e7f0fa,stroke:#3d6fa8,color:#1b2a3a
+  classDef work fill:#eaf5ea,stroke:#4b8a4b,color:#1b2a1b
+  classDef file fill:#fff8e1,stroke:#b08a2e,color:#3a2e10

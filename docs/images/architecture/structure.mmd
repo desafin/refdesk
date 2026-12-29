@@ -1,0 +1,40 @@
+block-beta
+  columns 3
+  apptitle["refdesk · crates/app — 화면과 입력 · egui 로 그린다"]:3
+  shell["main · cli · app<br/>시작과 프레임"]
+  act["state · action · commands<br/>상태, Action, 명령 표"]
+  win["windows<br/>창과 도킹"]
+  view["views<br/>문서 뷰"]
+  panel["panels · overlays<br/>사이드바, 팝업"]
+  aplat["platform<br/>클립보드, 다른 프로그램"]
+  space
+  down<["core 를 쓴다"]>(down)
+  space
+  coretitle["refdesk-core · crates/core — 판단과 작업 · egui 를 모른다"]:3
+  geo["layout · nav<br/>배치, 이동"]
+  content["outline · link · text<br/>목차, 링크, 글"]
+  jobs["search · diff<br/>찾기, 비교"]
+  md["markdown<br/>Markdown → HTML"]
+  store["store · project · workspace<br/>설정, 세션, 프로젝트, 폴더"]
+  ipc["ipc<br/>단일 인스턴스"]
+  engine["engine<br/>문서 작업자"]
+  tr["translate<br/>번역, 미리 번역"]
+  cplat["platform<br/>경로, 파이프, 글꼴"]
+  space:3
+  mupdf["MuPDF"]
+  llm["Ollama · OpenAI 호환 서버<br/>llama.cpp"]
+  os["Linux · Windows"]
+  engine --> mupdf
+  tr --> llm
+  cplat --> os
+
+  classDef apphead fill:#3d6fa8,stroke:#3d6fa8,color:#ffffff
+  classDef corehead fill:#4b8a4b,stroke:#4b8a4b,color:#ffffff
+  classDef ui fill:#e7f0fa,stroke:#3d6fa8,color:#1c2f45
+  classDef work fill:#eaf5ea,stroke:#4b8a4b,color:#1f3a1f
+  classDef ext fill:#ffffff,stroke:#888888,stroke-dasharray:4 3,color:#333333
+  class apptitle apphead
+  class coretitle corehead
+  class shell,act,win,view,panel,aplat ui
+  class geo,content,jobs,md,store,ipc,engine,tr,cplat work
+  class mupdf,llm,os ext

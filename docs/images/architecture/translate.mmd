@@ -1,0 +1,24 @@
+flowchart TB
+  popup["번역 팝업<br/>낱말, 선택한 글"]:::ui
+  pre["미리 번역<br/>프로젝트 문서의 문장"]:::ui
+  cache[("번역 기억")]:::file
+  job["번역 작업 스레드"]:::work
+  be{"backend 설정"}
+  ollama["Ollama 서버"]:::ext
+  openai["OpenAI 호환 서버"]:::ext
+  emb["내장 엔진<br/>llama.cpp + .gguf 모델"]:::work
+
+  popup -. "있으면 바로 쓴다" .- cache
+  popup --> job
+  pre --> job
+  job --> be
+  be -- "ollama (기본)" --> ollama
+  be -- "openai" --> openai
+  be -- "embedded" --> emb
+  ollama -. "닿지 않으면" .-> emb
+  openai -. "닿지 않으면" .-> emb
+
+  classDef ui fill:#e7f0fa,stroke:#3d6fa8,color:#1b2a3a
+  classDef work fill:#eaf5ea,stroke:#4b8a4b,color:#1b2a1b
+  classDef file fill:#fff8e1,stroke:#b08a2e,color:#3a2e10
+  classDef ext fill:#ffffff,stroke:#888888,stroke-dasharray:4 3,color:#333333
