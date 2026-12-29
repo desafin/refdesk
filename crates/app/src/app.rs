@@ -9,7 +9,7 @@
 //! At start the last session is restored (`session::start`); on exit it is saved.
 
 use std::path::PathBuf;
-use std::sync::mpsc::{self, Receiver, TryRecvError};
+use std::sync::mpsc::Receiver;
 
 use egui::Ui;
 use refdesk_core::{IpcListener, IpcRequest, Prefs, Theme};
@@ -21,6 +21,7 @@ use crate::panels::explorer;
 use crate::panels::global_search;
 use crate::session::{self, Saver, Startup};
 use crate::state::AppState;
+use crate::task::{Background, Poll};
 use crate::theme;
 use crate::views::{preload, textures};
 use crate::windows;
@@ -28,10 +29,10 @@ use crate::windows;
 /// The application.
 pub struct RefdeskApp {
     state: AppState,
-    /// Receives the files chosen in the dialog. `Some` while a dialog is open.
-    dialog: Option<Receiver<Vec<PathBuf>>>,
-    /// Receives the folder chosen in the folder dialog. `Some` while it is open (WS-1).
-    folder_dialog: Option<Receiver<Option<PathBuf>>>,
+    /// The files chosen in the dialog. `Some` while a dialog is open.
+    dialog: Option<Background<Vec<PathBuf>>>,
+    /// The folder chosen in the folder dialog. `Some` while it is open (WS-1).
+    folder_dialog: Option<Background<Option<PathBuf>>>,
     /// Requests from other `refdesk` processes (`refdesk_core::ipc`).
     remote: Receiver<IpcRequest>,
     /// Keeps the socket open for as long as the app lives.
@@ -225,38 +226,25 @@ fn bring_to_front(ctx: &egui::Context) {
 /// matches them case by case, so the usual spellings are listed.
 pub const DOCUMENT_EXTENSIONS: &[&str] = &["pdf", "PDF", "md", "MD", "markdown", "MARKDOWN"];
 
-/// Opens the file chooser on its own thread so the UI never waits for it (rule R-1). The result
-/// arrives on the returned channel; the thread then asks for a new frame.
-fn spawn_file_dialog(ctx: &egui::Context) -> Receiver<Vec<PathBuf>> {
-    let (tx, rx) = mpsc::channel();
-    let ctx = ctx.clone();
-    let spawned = std::thread::Builder::new()
-        .name("file-dialog".into())
-        .spawn(move || {
-            let picked = rfd::FileDialog::new()
-                .set_title(tr("dialog.title"))
-                .add_filter(tr("dialog.filter"), DOCUMENT_EXTENSIONS)
-                .pick_files()
-                .unwrap_or_default();
-            // The receiver is gone only when the app is shutting down.
-            let _ = tx.send(picked);
-            ctx.request_repaint();
-        });
-    if let Err(err) = spawned {
-        // `tx` was dropped with the closure; the poll sees a closed channel and gives up.
-        log::error!("could not start the file dialog thread: {err}");
-    }
-    rx
+/// Opens the file chooser on its own thread so the UI never waits for it (rule R-1).
+fn spawn_file_dialog(ctx: &egui::Context) -> Background<Vec<PathBuf>> {
+    Background::spawn("file-dialog", ctx, || {
+        rfd::FileDialog::new()
+            .set_title(tr("dialog.title"))
+            .add_filter(tr("dialog.filter"), DOCUMENT_EXTENSIONS)
+            .pick_files()
+            .unwrap_or_default()
+    })
 }
 
 /// Checks (without blocking) whether the dialog has finished and queues `OpenFiles` for its
 /// result. Clears `dialog` once it is finished or its thread is gone.
-fn poll_file_dialog(dialog: &mut Option<Receiver<Vec<PathBuf>>>, actions: &mut Vec<Action>) {
-    let Some(rx) = dialog else {
+fn poll_file_dialog(dialog: &mut Option<Background<Vec<PathBuf>>>, actions: &mut Vec<Action>) {
+    let Some(task) = dialog else {
         return;
     };
-    match rx.try_recv() {
-        Ok(paths) => {
+    match task.poll() {
+        Poll::Done(paths) => {
             *dialog = None;
             if !paths.is_empty() {
                 let targets = paths
@@ -266,46 +254,35 @@ fn poll_file_dialog(dialog: &mut Option<Receiver<Vec<PathBuf>>>, actions: &mut V
                 actions.push(Action::OpenFiles(targets));
             }
         }
-        Err(TryRecvError::Empty) => {}
-        Err(TryRecvError::Disconnected) => *dialog = None,
+        Poll::Running => {}
+        Poll::Gone => *dialog = None,
     }
 }
 
 /// Opens the folder chooser on its own thread (rule R-1), like [`spawn_file_dialog`].
-fn spawn_folder_dialog(ctx: &egui::Context) -> Receiver<Option<PathBuf>> {
-    let (tx, rx) = mpsc::channel();
-    let ctx = ctx.clone();
-    let spawned = std::thread::Builder::new()
-        .name("folder-dialog".into())
-        .spawn(move || {
-            let picked = rfd::FileDialog::new()
-                .set_title(tr("dialog.folder_title"))
-                .pick_folder();
-            // The receiver is gone only when the app is shutting down.
-            let _ = tx.send(picked);
-            ctx.request_repaint();
-        });
-    if let Err(err) = spawned {
-        log::error!("could not start the folder dialog thread: {err}");
-    }
-    rx
+fn spawn_folder_dialog(ctx: &egui::Context) -> Background<Option<PathBuf>> {
+    Background::spawn("folder-dialog", ctx, || {
+        rfd::FileDialog::new()
+            .set_title(tr("dialog.folder_title"))
+            .pick_folder()
+    })
 }
 
 /// Checks (without blocking) whether the folder dialog has finished and queues `OpenFolder` for
 /// its result. Clears `dialog` once it is finished or its thread is gone.
-fn poll_folder_dialog(dialog: &mut Option<Receiver<Option<PathBuf>>>, actions: &mut Vec<Action>) {
-    let Some(rx) = dialog else {
+fn poll_folder_dialog(dialog: &mut Option<Background<Option<PathBuf>>>, actions: &mut Vec<Action>) {
+    let Some(task) = dialog else {
         return;
     };
-    match rx.try_recv() {
-        Ok(picked) => {
+    match task.poll() {
+        Poll::Done(picked) => {
             *dialog = None;
             if let Some(path) = picked {
                 actions.push(Action::OpenFolder(path));
             }
         }
-        Err(TryRecvError::Empty) => {}
-        Err(TryRecvError::Disconnected) => *dialog = None,
+        Poll::Running => {}
+        Poll::Gone => *dialog = None,
     }
 }
 

@@ -9,7 +9,8 @@ use crate::action::dispatch;
 use crate::action::scroll_tests::ScratchDir;
 use crate::commands::{self, MenuGroup};
 use crate::overlays::translate::{self, Readiness, TranslateApp, fake};
-use crate::panels::explorer::{FolderOpener, OpenDone};
+use crate::panels::explorer::{FolderOpener, Opening};
+use crate::task::Background;
 
 const BYTES: usize = 2 * 1024 * 1024 + 77;
 
@@ -18,9 +19,9 @@ const BYTES: usize = 2 * 1024 * 1024 + 77;
 struct Opener(Mutex<Vec<String>>);
 
 impl FolderOpener for Opener {
-    fn open_folder(&self, dir: &Path, done: OpenDone) {
+    fn open_folder(&self, dir: &Path, ctx: &egui::Context) -> Opening {
         self.0.lock().expect("lock").push(dir.display().to_string());
-        done(Ok(()));
+        Background::spawn("test-open", ctx, || Ok(()))
     }
 }
 

@@ -136,9 +136,9 @@ fn a_link_to_a_heading_of_another_document_waits_in_its_tab() {
 struct Recorder(std::sync::Mutex<Vec<PathBuf>>);
 
 impl crate::panels::explorer::FolderOpener for Recorder {
-    fn open_folder(&self, dir: &Path, done: crate::panels::explorer::OpenDone) {
+    fn open_folder(&self, dir: &Path, ctx: &egui::Context) -> crate::panels::explorer::Opening {
         self.0.lock().expect("lock").push(dir.to_path_buf());
-        done(Ok(()));
+        crate::task::Background::spawn("test-open", ctx, || Ok(()))
     }
 }
 

@@ -6,27 +6,30 @@
 //! * The text of a section or of a whole chapter: the range comes from the table of contents
 //!   (`refdesk_core::scope_choices`, the same ranges the search bar offers), the text is made
 //!   with the rules of a selection copy ([`COPY_OPTIONS`]). The pages may not have their text
-//!   extracted yet, so a background thread makes it and leaves it in an [`Inbox`]; the next
-//!   frame puts it on the clipboard and tells the user how much was copied ([`finish_pending`]).
+//!   extracted yet, so a background thread makes it ([`start_range_copy`]); the next frame puts
+//!   it on the clipboard and tells the user how much was copied ([`finish_pending`]).
+//! * The selected text of a view ([`copy_selection`], SEL-2), at once or, when the text of a page
+//!   is not there yet, in the same way.
 //!
 //! What is decided is plain code, tested without a window (rule R-10); the functions that take
 //! the application state only look things up and call those.
 
 use std::path::Path;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use refdesk_core::{
-    DocumentHandle, Location, Outline, PageText, ScopeChoice, SearchScope, Selection, TextPos,
-    scope_choices, selection_text,
+    DocumentHandle, Location, Outline, PageText, ScopeChoice, SearchScope, Selection, Side,
+    TextPos, scope_choices, selection_text,
 };
 
 use crate::action::{Action, dispatch};
 use crate::i18n::tr;
 use crate::panels::breadcrumb::SEPARATOR;
 use crate::panels::toc::reading_location;
-use crate::state::{AppState, PdfTab, TabId};
+use crate::state::{AppState, PdfTab, Tab, TabId};
+use crate::task::{Background, Poll, take_finished};
 use crate::views::links::page_label;
-use crate::views::selection::COPY_OPTIONS;
+use crate::views::selection::{COPY_OPTIONS, CopyText, start_copy};
 
 /// A range of more than this many pages is copied all the same, and the notice says how many
 /// pages it was.
@@ -219,85 +222,54 @@ pub struct Finished {
     pub pages: u32,
 }
 
-/// Where the copy threads leave what they made, for [`finish_pending`] to take. Shared between
-/// the threads and the application.
-#[derive(Clone, Debug, Default)]
-pub struct Inbox(Arc<Mutex<Vec<Finished>>>);
-
-impl Inbox {
-    fn post(&self, done: Finished) {
-        if let Ok(mut list) = self.0.lock() {
-            list.push(done);
-        }
-    }
-
-    /// Takes everything that is there, oldest first.
-    pub fn take(&self) -> Vec<Finished> {
-        self.0
-            .lock()
-            .map(|mut list| std::mem::take(&mut *list))
-            .unwrap_or_default()
-    }
-}
+/// A range copy: `None` when the document was reloaded in the meantime (R-7).
+pub type RangeCopy = Background<Option<Finished>>;
 
 /// Makes the text of the range in `choice` on a background thread (the pages whose text is not
-/// extracted yet are waited for there, rule R-1) and posts it to `inbox`, then asks for a new
-/// frame. A document that was reloaded meanwhile makes nothing (R-7). Returns false when
-/// nothing was started: the document is not open, the choice has no range, or the thread could
-/// not be created.
+/// extracted yet are waited for there, rule R-1), for [`finish_pending`] to take. A document
+/// that was reloaded meanwhile makes nothing (R-7). `None` when there is nothing to start: the
+/// document is not open, or the choice has no range.
 pub fn start_range_copy(
     doc: &DocumentHandle,
     choice: &ScopeChoice,
-    inbox: Inbox,
-    ctx: egui::Context,
-) -> bool {
-    let (Some(scope), Some(info)) = (choice.scope, doc.info()) else {
-        return false;
-    };
+    ctx: &egui::Context,
+) -> Option<RangeCopy> {
+    let (scope, info) = (choice.scope?, doc.info()?);
     let page_count = u32::try_from(info.page_sizes.len()).unwrap_or(u32::MAX);
     let generation = info.generation;
     let title = choice.title.clone();
     let doc = doc.clone();
-    let spawned = std::thread::Builder::new()
-        .name("copy-range".into())
-        .spawn(move || {
-            let pages = scope.pages(page_count);
-            let mut have: Vec<(u32, Option<Arc<PageText>>)> = Vec::new();
-            for page in pages.clone() {
-                match doc.page_text_wait(page) {
-                    Ok(text) => have.push((page, Some(text))),
-                    Err(e) => log::warn!("copy: no text for page {page}: {e}"),
-                }
+    Some(Background::spawn("copy-range", ctx, move || {
+        let pages = scope.pages(page_count);
+        let mut have: Vec<(u32, Option<Arc<PageText>>)> = Vec::new();
+        for page in pages.clone() {
+            match doc.page_text_wait(page) {
+                Ok(text) => have.push((page, Some(text))),
+                Err(e) => log::warn!("copy: no text for page {page}: {e}"),
             }
-            if doc.info().map(|i| i.generation) != Some(generation) {
-                log::debug!("copy: the document was reloaded, text dropped");
-                return;
-            }
-            let text = scope_text(&scope, page_count, |p| {
-                have.iter()
-                    .find(|(n, _)| *n == p)
-                    .and_then(|(_, t)| t.clone())
-            });
-            inbox.post(Finished {
-                title,
-                text,
-                pages: pages.end - pages.start,
-            });
-            ctx.request_repaint();
-        });
-    match spawned {
-        Ok(_) => true,
-        Err(e) => {
-            log::error!("could not start the copy thread: {e}");
-            false
         }
-    }
+        if doc.info().map(|i| i.generation) != Some(generation) {
+            log::debug!("copy: the document was reloaded, text dropped");
+            return None;
+        }
+        let text = scope_text(&scope, page_count, |p| {
+            have.iter()
+                .find(|(n, _)| *n == p)
+                .and_then(|(_, t)| t.clone())
+        });
+        Some(Finished {
+            title,
+            text,
+            pages: pages.end - pages.start,
+        })
+    }))
 }
 
 /// Puts what the copy threads finished on the clipboard and tells the user, once per frame
 /// (called by `dispatch_queued`).
 pub fn finish_pending(state: &mut AppState, ctx: &egui::Context) {
-    for done in state.range_copies.take() {
+    finish_selection_copies(state, ctx);
+    for done in take_finished(&mut state.range_copies).into_iter().flatten() {
         let chars = done.text.chars().count();
         let notice = if chars == 0 {
             tr("status.range_empty").replace("{title}", &one_line(&done.title))
@@ -306,6 +278,89 @@ pub fn finish_pending(state: &mut AppState, ctx: &egui::Context) {
             copied_notice(&done.title, chars, done.pages)
         };
         dispatch(state, Action::ShowNotice(notice), ctx);
+    }
+}
+
+// ------------------------------------------------------------------------------------------------
+// The selected text
+// ------------------------------------------------------------------------------------------------
+
+/// A selection copy whose text a background thread makes. The application keeps it, not the
+/// view: the text goes to the clipboard even when the view is closed or hidden by then.
+#[derive(Debug)]
+pub struct SelectionCopy {
+    /// The tab that announces the copy.
+    tab: TabId,
+    /// Its side, for a comparison tab.
+    side: Option<Side>,
+    task: Background<Option<String>>,
+}
+
+/// The view `tab` shows, or the one on `side` of a comparison tab.
+fn view_mut(state: &mut AppState, tab: TabId, side: Option<Side>) -> Option<&mut PdfTab> {
+    match (state.tabs.get_mut(tab)?, side) {
+        (Tab::Pdf(pdf), None) => Some(pdf),
+        (Tab::Diff(diff), Some(side)) => Some(diff.side_mut(side)),
+        _ => None,
+    }
+}
+
+/// `CopySelection`: copies the selected text of a PDF tab (of the side in use for a comparison
+/// tab) to the clipboard and announces how much was copied. Does nothing without a selection. A
+/// selection that spans pages whose text is not there yet is copied once a background thread has
+/// it (R-1).
+pub fn copy_selection(state: &mut AppState, tab: TabId, ctx: &egui::Context) {
+    // A comparison tab copies from the side in use.
+    let side = match state.tabs.get(tab) {
+        Some(Tab::Diff(diff)) => Some(diff.active),
+        _ => None,
+    };
+    let Some((sel, doc)) =
+        view_mut(state, tab, side).and_then(|pdf| Some((pdf.ui.selection.active()?, pdf.doc)))
+    else {
+        return;
+    };
+    let Some(doc) = state.docs.get(doc) else {
+        return;
+    };
+    match start_copy(doc, sel, ctx) {
+        CopyText::Now(text) => selection_copied(state, tab, side, text, ctx),
+        CopyText::Later(task) => state
+            .selection_copies
+            .push(SelectionCopy { tab, side, task }),
+    }
+}
+
+/// Puts the text of a selection on the clipboard; its view, when it is still there, says so.
+fn selection_copied(
+    state: &mut AppState,
+    tab: TabId,
+    side: Option<Side>,
+    text: String,
+    ctx: &egui::Context,
+) {
+    let chars = text.chars().count();
+    if chars > 0 {
+        ctx.copy_text(text);
+        if let Some(pdf) = view_mut(state, tab, side) {
+            pdf.ui.selection.announce_copy(chars);
+        }
+    }
+    ctx.request_repaint();
+}
+
+fn finish_selection_copies(state: &mut AppState, ctx: &egui::Context) {
+    let mut done = Vec::new();
+    state.selection_copies.retain_mut(|copy| {
+        match copy.task.poll() {
+            Poll::Running => return true,
+            Poll::Done(text) => done.extend(text.map(|text| (copy.tab, copy.side, text))),
+            Poll::Gone => {}
+        }
+        false
+    });
+    for (tab, side, text) in done {
+        selection_copied(state, tab, side, text, ctx);
     }
 }
 
@@ -377,15 +432,14 @@ fn copy_range(
     doc: &DocumentHandle,
     choice: Option<ScopeChoice>,
 ) {
-    let started = choice.is_some_and(|choice| {
-        start_range_copy(doc, &choice, state.range_copies.clone(), ctx.clone())
-    });
-    if !started {
-        dispatch(
+    let copy = choice.and_then(|choice| start_range_copy(doc, &choice, ctx));
+    match copy.filter(|copy| copy.start_error().is_none()) {
+        Some(copy) => state.range_copies.push(copy),
+        None => dispatch(
             state,
             Action::ShowNotice(tr("status.no_section").into()),
             ctx,
-        );
+        ),
     }
 }
 

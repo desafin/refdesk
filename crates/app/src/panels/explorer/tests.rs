@@ -1124,10 +1124,26 @@ struct FakeOpener {
 }
 
 impl FolderOpener for FakeOpener {
-    fn open_folder(&self, dir: &Path, done: OpenDone) {
+    fn open_folder(&self, dir: &Path, ctx: &egui::Context) -> Opening {
         self.opened.lock().expect("lock").push(dir.to_path_buf());
-        done(self.fail.clone().map_or(Ok(()), Err));
+        let result = self.fail.clone().map_or(Ok(()), Err);
+        Background::spawn("test-open", ctx, move || result)
     }
+}
+
+/// Runs a frame per repaint request until the file manager has answered for everything.
+fn until_answered(
+    ctx: &egui::Context,
+    repaints: &Repaints,
+    explorer: &mut ExplorerState,
+    queue: &mut Vec<Action>,
+) {
+    repaints.wait_until("the file manager", || {
+        ctx.run_ui(egui::RawInput::default(), |_| {})
+            .drop_without_applying_deltas();
+        explorer.report_reveal_errors(queue);
+        explorer.revealing.is_empty()
+    });
 }
 
 fn fake_services(fail: Option<&str>) -> (Arc<FakeClipboard>, Arc<FakeOpener>, ExplorerServices) {
@@ -1349,6 +1365,7 @@ fn a_picked_file_is_compared_as_the_older_side_and_the_current_document_too() {
 #[test]
 fn copying_goes_to_the_clipboard_and_showing_to_the_file_manager() {
     let ctx = egui::Context::default();
+    let repaints = watch_repaints(&ctx);
     let (clipboard, opener, services) = fake_services(None);
     let mut explorer = ExplorerState {
         services,
@@ -1384,7 +1401,7 @@ fn copying_goes_to_the_clipboard_and_showing_to_the_file_manager() {
         opener.opened.lock().expect("lock").last(),
         Some(&PathBuf::from(test_abs!("/ws/specs")))
     );
-    explorer.report_reveal_errors(&mut queue);
+    until_answered(&ctx, &repaints, &mut explorer, &mut queue);
     assert!(queue.is_empty(), "no failure, no notice");
     explorer.apply(
         MenuEffect::Pick(PathBuf::from(test_abs!("/ws/a.pdf"))),
@@ -1400,6 +1417,7 @@ fn copying_goes_to_the_clipboard_and_showing_to_the_file_manager() {
 #[test]
 fn a_file_manager_that_fails_is_reported_in_the_status_bar() {
     let ctx = egui::Context::default();
+    let repaints = watch_repaints(&ctx);
     let (_, opener, services) = fake_services(Some("no xdg-open"));
     let mut explorer = ExplorerState {
         services,
@@ -1412,7 +1430,7 @@ fn a_file_manager_that_fails_is_reported_in_the_status_bar() {
         &mut queue,
     );
     assert_eq!(opener.opened.lock().expect("lock").len(), 1);
-    explorer.report_reveal_errors(&mut queue);
+    until_answered(&ctx, &repaints, &mut explorer, &mut queue);
     assert!(
         matches!(&queue[..], [Action::ShowNotice(text)] if text.contains("no xdg-open")),
         "{queue:?}"

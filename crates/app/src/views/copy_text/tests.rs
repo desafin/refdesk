@@ -638,3 +638,55 @@ fn the_location_is_in_the_tab_menu_and_the_view_menu() {
     assert!((view.enabled)(&tab_state));
     assert_eq!((view.action)(tab), Action::CopyLocation(tab));
 }
+
+// --- the selected text ---------------------------------------------------------------------
+
+/// Selects from page 2 to page 4 of [`spec_doc`]. No page text was asked for before: the frames
+/// of [`Rig`] draw no widgets, so a copy has to wait for them.
+fn select_unread_pages(rig: &mut Rig, tab: TabId) -> String {
+    let sel = Selection {
+        anchor: TextPos { page: 1, ch: 0 },
+        focus: TextPos { page: 3, ch: 10 },
+    };
+    rig.pdf_mut(tab).ui.selection.set_for_test(sel);
+    let doc = rig.doc(tab);
+    dispatch(&mut rig.state, Action::CopySelection(tab), &rig.ctx);
+    assert_eq!(rig.state.selection_copies.len(), 1, "made on a thread");
+    assert!(rig.copied.is_empty());
+    let texts: Vec<_> = (1..4)
+        .map(|p| (p, doc.page_text_wait(p).expect("text")))
+        .collect();
+    selection_text(
+        &sel,
+        |p| texts.iter().find(|(n, _)| *n == p).map(|(_, t)| t.clone()),
+        COPY_OPTIONS,
+    )
+}
+
+#[test]
+fn a_selection_over_pages_without_text_is_copied_later_and_announced() {
+    let pdf = spec_doc("wp111-sel");
+    let mut rig = Rig::new();
+    let tab = rig.open(&pdf);
+    let expected = select_unread_pages(&mut rig, tab);
+    rig.frames_until("the copy", |rig| !rig.copied.is_empty());
+    assert_eq!(rig.copied, std::slice::from_ref(&expected));
+    assert!(rig.state.selection_copies.is_empty());
+    let notice = rig.pdf_mut(tab).ui.selection.copy_notice(0.0);
+    assert_eq!(
+        notice.map(|(chars, _)| chars),
+        Some(expected.chars().count())
+    );
+}
+
+#[test]
+fn a_selection_copy_reaches_the_clipboard_after_its_tab_was_closed() {
+    let pdf = spec_doc("wp111-sel-closed");
+    let mut rig = Rig::new();
+    let tab = rig.open(&pdf);
+    let expected = select_unread_pages(&mut rig, tab);
+    dispatch(&mut rig.state, Action::CloseTab(tab), &rig.ctx);
+    assert!(rig.state.tabs.pdf(tab).is_none());
+    rig.frames_until("the copy", |rig| !rig.copied.is_empty());
+    assert_eq!(rig.copied, [expected]);
+}

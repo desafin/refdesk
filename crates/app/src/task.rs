@@ -4,6 +4,7 @@
 //! [`Background`] is for a task given once with one result. The thread puts the result down
 //! first and asks for a new frame after that (§8), so the frame it wakes finds the result.
 
+use std::io;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
 
@@ -24,8 +25,8 @@ pub enum Poll<T> {
 #[derive(Debug)]
 pub struct Background<T> {
     slot: Arc<Mutex<Poll<T>>>,
-    /// `None` when the thread could not be started.
-    thread: Option<JoinHandle<()>>,
+    /// The error when the thread could not be started.
+    thread: io::Result<JoinHandle<()>>,
 }
 
 /// Runs when the thread ends, by returning or by a panic in the work: without a result the slot
@@ -55,10 +56,12 @@ impl<T: Send + 'static> Background<T> {
         ctx: &egui::Context,
         work: impl FnOnce() -> T + Send + 'static,
     ) -> Background<T> {
-        Background::spawn_with(std::thread::Builder::new().name(name.into()), ctx, work)
+        let builder = std::thread::Builder::new().name(name.into());
+        Background::spawn_with(name, builder, ctx, work)
     }
 
     fn spawn_with(
+        name: &str,
         builder: std::thread::Builder,
         ctx: &egui::Context,
         work: impl FnOnce() -> T + Send + 'static,
@@ -70,54 +73,63 @@ impl<T: Send + 'static> Background<T> {
             slot: Arc::clone(&slot),
             ctx: ctx.clone(),
         };
-        let spawned = builder.spawn(move || {
+        let thread = builder.spawn(move || {
             let end = end;
             let result = work();
             *end.slot.lock().unwrap_or_else(PoisonError::into_inner) = Poll::Done(result);
         });
-        let thread = match spawned {
-            Ok(thread) => Some(thread),
-            Err(e) => {
-                log::warn!("could not start a thread: {e}");
-                None
-            }
-        };
+        if let Err(e) = &thread {
+            log::warn!("could not start the {name} thread: {e}");
+        }
         Background { slot, thread }
     }
 
     /// Takes the result if it is there. Never waits.
     pub fn poll(&mut self) -> Poll<T> {
-        self.take()
+        take(&self.slot)
     }
 
-    fn take(&self) -> Poll<T> {
-        let mut slot = self.slot.lock().unwrap_or_else(PoisonError::into_inner);
-        match *slot {
-            Poll::Running => Poll::Running,
-            Poll::Done(_) | Poll::Gone => std::mem::replace(&mut *slot, Poll::Gone),
-        }
-    }
-
-    /// Whether the result is not there yet and may still come.
-    #[cfg_attr(not(test), allow(dead_code))] // for the tasks that move here with WP-111
-    pub fn is_running(&self) -> bool {
-        matches!(
-            *self.slot.lock().unwrap_or_else(PoisonError::into_inner),
-            Poll::Running
-        )
+    /// Why the thread could not be started; `None` when it was. The task is [`Poll::Gone`] then:
+    /// this is for telling the user.
+    pub fn start_error(&self) -> Option<&io::Error> {
+        self.thread.as_ref().err()
     }
 
     /// Waits for the end of the task and takes its result. Only for the end of the app (R-1).
-    pub fn join(mut self) -> Option<T> {
-        if let Some(thread) = self.thread.take() {
+    pub fn join(self) -> Option<T> {
+        let Background { slot, thread } = self;
+        if let Ok(thread) = thread {
             // A panic was reported by the panic hook; it leaves no result.
             let _ = thread.join();
         }
-        match self.take() {
+        match take(&slot) {
             Poll::Done(result) => Some(result),
             Poll::Running | Poll::Gone => None,
         }
     }
+}
+
+fn take<T>(slot: &Mutex<Poll<T>>) -> Poll<T> {
+    let mut slot = slot.lock().unwrap_or_else(PoisonError::into_inner);
+    match *slot {
+        Poll::Running => Poll::Running,
+        Poll::Done(_) | Poll::Gone => std::mem::replace(&mut *slot, Poll::Gone),
+    }
+}
+
+/// Takes the results that are there, in the order the tasks were given, and removes the tasks
+/// that are over, with or without a result. Never waits.
+pub fn take_finished<T: Send + 'static>(tasks: &mut Vec<Background<T>>) -> Vec<T> {
+    let mut results = Vec::new();
+    tasks.retain_mut(|task| match task.poll() {
+        Poll::Running => true,
+        Poll::Done(result) => {
+            results.push(result);
+            false
+        }
+        Poll::Gone => false,
+    });
+    results
 }
 
 #[cfg(test)]
@@ -157,14 +169,13 @@ mod tests {
             let _ = wait.recv();
             std::thread::current().name().map(str::to_owned)
         });
-        assert!(task.is_running());
         assert_eq!(task.poll(), Poll::Running, "does not wait");
+        assert!(task.start_error().is_none());
         go.send(()).expect("the thread waits");
         assert_eq!(
             poll_until_over(&ctx, &repaints, &mut task),
             Poll::Done(Some("test-task".to_owned()))
         );
-        assert!(!task.is_running());
         assert_eq!(task.poll(), Poll::Gone, "the result is given once");
         assert_eq!(task.join(), None);
     }
@@ -175,7 +186,7 @@ mod tests {
         let mut task: Background<u32> =
             Background::spawn("test-panic", &ctx, || panic!("on purpose (a test)"));
         assert_eq!(poll_until_over(&ctx, &repaints, &mut task), Poll::Gone);
-        assert!(!task.is_running());
+        assert!(task.start_error().is_none(), "it did start");
         assert_eq!(task.join(), None);
     }
 
@@ -184,10 +195,68 @@ mod tests {
         let (ctx, repaints) = watched();
         // No system gives a thread a stack this large.
         let builder = std::thread::Builder::new().stack_size(usize::MAX / 4);
-        let mut task = Background::spawn_with(builder, &ctx, || 1);
-        assert!(!task.is_running());
+        let mut task = Background::spawn_with("test-start", builder, &ctx, || 1);
+        assert!(task.start_error().is_some());
         assert_eq!(poll_until_over(&ctx, &repaints, &mut task), Poll::Gone);
         assert_eq!(task.join(), None);
+    }
+
+    /// The order of §8: whoever is woken by the request finds the result. The callback runs
+    /// inside `request_repaint`, so nothing the thread does afterwards can help it.
+    #[test]
+    fn the_result_is_there_before_the_app_is_woken() {
+        type Task = Background<u32>;
+        let ctx = egui::Context::default();
+        let task: Arc<Mutex<Option<Task>>> = Arc::default();
+        let (seen, woken) = mpsc::channel();
+        let (slot, seen) = (Arc::clone(&task), Mutex::new(seen));
+        ctx.set_request_repaint_callback(move |_| {
+            if let Some(task) = slot.lock().expect("lock").as_mut() {
+                let _ = seen.lock().expect("lock").send(task.poll());
+            }
+        });
+        let (go, wait) = mpsc::channel::<()>();
+        *task.lock().expect("lock") = Some(Background::spawn("test-order", &ctx, move || {
+            let _ = wait.recv();
+            5
+        }));
+        go.send(()).expect("the thread waits");
+        let first = woken.recv_timeout(crate::views::test_support::TIMEOUT);
+        assert_eq!(first.expect("a request"), Poll::Done(5));
+    }
+
+    #[test]
+    fn finished_tasks_are_taken_in_their_order_and_the_others_stay() {
+        let (ctx, repaints) = watched();
+        let (go, wait) = mpsc::channel::<()>();
+        let mut tasks = vec![
+            Background::spawn("test-a", &ctx, || 1),
+            Background::spawn("test-b", &ctx, move || {
+                let _ = wait.recv();
+                2
+            }),
+            Background::spawn("test-c", &ctx, || panic!("on purpose (a test)")),
+            Background::spawn("test-d", &ctx, || 4),
+        ];
+        // The first and the last end in any order; both results are waited for in place.
+        repaints.wait_until("the threads that do not wait", || {
+            ctx.run_ui(egui::RawInput::default(), |_| {})
+                .drop_without_applying_deltas();
+            [0, 2, 3].into_iter().all(|i| {
+                let slot = tasks[i].slot.lock().expect("lock");
+                !matches!(*slot, Poll::Running)
+            })
+        });
+        assert_eq!(take_finished(&mut tasks), [1, 4]);
+        assert_eq!(tasks.len(), 1, "the panicked one is removed too");
+        assert_eq!(take_finished(&mut tasks), Vec::<i32>::new());
+        go.send(()).expect("the thread waits");
+        repaints.wait_until("the last one", || {
+            ctx.run_ui(egui::RawInput::default(), |_| {})
+                .drop_without_applying_deltas();
+            take_finished(&mut tasks) == [2]
+        });
+        assert!(tasks.is_empty());
     }
 
     #[test]

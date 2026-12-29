@@ -665,7 +665,7 @@ pub fn dispatch(state: &mut AppState, action: Action, ctx: &egui::Context) {
             });
             ctx.request_repaint();
         }
-        Action::CopySelection(tab) => copy_selection(state, tab, ctx),
+        Action::CopySelection(tab) => copy_text::copy_selection(state, tab, ctx),
         Action::Marks(action) => crate::panels::marks::dispatch(state, action, ctx),
         Action::Help(action) => crate::views::help::dispatch(state, action, ctx),
         Action::RecordSearch { query, replaces } => {
@@ -1315,23 +1315,6 @@ fn step_history(state: &mut AppState, tab: TabId, forward: bool) {
 fn mark_arrival(state: &mut AppState, tab: TabId, loc: Location) {
     if let Some(Tab::Pdf(pdf)) = state.tabs.get_mut(tab) {
         pdf.ui.links.mark_arrival(loc);
-    }
-}
-
-/// Copies the selected text of a PDF tab. Does nothing without a selection.
-fn copy_selection(state: &mut AppState, tab: TabId, ctx: &egui::Context) {
-    let AppState { docs, tabs, .. } = state;
-    // A comparison tab copies from the side in use.
-    let pdf = match tabs.get_mut(tab) {
-        Some(Tab::Pdf(pdf)) => pdf,
-        Some(Tab::Diff(diff)) => {
-            let side = diff.active;
-            diff.side_mut(side)
-        }
-        _ => return,
-    };
-    if let Some(doc) = docs.get(pdf.doc) {
-        crate::views::pdf_view::copy_selection(ctx, doc, &mut pdf.ui);
     }
 }
 

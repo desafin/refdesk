@@ -45,6 +45,7 @@ use crate::i18n::tr;
 use crate::overlays::translate::{FailureHint, Readiness, error_text};
 use crate::panels::toc::reading_location;
 use crate::state::{AppState, StatusNotice, Tab, normalize_path};
+use crate::task::{Background, Poll};
 
 /// Seconds after the app starts (or a project opens) before a job that was on goes on.
 pub const RESUME_DELAY: f64 = 10.0;
@@ -459,10 +460,9 @@ struct Loaded {
     complete: bool,
 }
 
-type LoadResult = Arc<Mutex<Option<Option<Loaded>>>>;
-
 enum SlotState {
-    Loading(LoadResult),
+    /// Being read; ends with `None` when the document cannot be read.
+    Loading(Background<Option<Loaded>>),
     Ready(Loaded),
     Failed,
 }
@@ -517,8 +517,12 @@ pub struct PretranslateApp {
     reading: Option<(PathBuf, u32)>,
     /// The last snapshot and its document, for the status bar between jobs.
     last: Option<(PathBuf, Arc<PretranslateSnapshot>)>,
-    progress: Arc<Mutex<Option<(usize, usize)>>>,
-    clearing: Option<Arc<AtomicBool>>,
+    /// Documents done and all documents of the project, as last counted.
+    progress: Option<(usize, usize)>,
+    /// The count that will replace `progress`.
+    counting: Option<Background<(usize, usize)>>,
+    /// The removal of the project's translations, while it runs.
+    clearing: Option<Background<()>>,
     power: Option<PowerWatch>,
 }
 
@@ -550,7 +554,8 @@ impl Default for PretranslateApp {
             reporter_doc: None,
             reading: None,
             last: None,
-            progress: Arc::default(),
+            progress: None,
+            counting: None,
             clearing: None,
             power: None,
         }
@@ -608,7 +613,8 @@ impl PretranslateApp {
         self.urgent.clear();
         self.last = None;
         self.lookup_dirty = true;
-        *self.progress.lock().unwrap_or_else(PoisonError::into_inner) = None;
+        self.progress = None;
+        self.counting = None;
     }
 
     fn pause(&self, allow_on_battery: bool) -> Option<PauseReason> {
@@ -752,26 +758,16 @@ pub fn clear(state: &mut AppState, confirmed: bool, ctx: &egui::Context) {
         hub: Arc::clone(&p.hub),
         stores: Arc::default(),
     };
-    let done = Arc::new(AtomicBool::new(false));
-    p.clearing = Some(Arc::clone(&done));
-    let wake = ctx.clone();
-    let spawned = std::thread::Builder::new()
-        .name("refdesk-pretranslate-clear".into())
-        .spawn(move || {
-            let started = std::time::Instant::now();
-            while held.iter().any(|w| w.strong_count() > 0) && started.elapsed() < CLEAR_WAIT {
-                std::thread::sleep(Duration::from_millis(20));
-            }
-            if let Err(e) = remove_all(&project.data) {
-                log::warn!("could not remove the translations made ahead: {e}");
-            }
-            done.store(true, Ordering::Release);
-            wake.request_repaint();
-        });
-    if let Err(e) = spawned {
-        log::warn!("cannot remove the translations made ahead: {e}");
-        p.clearing = None;
-    }
+    let task = Background::spawn("refdesk-pretranslate-clear", ctx, move || {
+        let started = std::time::Instant::now();
+        while held.iter().any(|w| w.strong_count() > 0) && started.elapsed() < CLEAR_WAIT {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        if let Err(e) = remove_all(&project.data) {
+            log::warn!("could not remove the translations made ahead: {e}");
+        }
+    });
+    p.clearing = Some(task);
     notice(state, tr("status.pretranslate_cleared").to_owned(), ctx);
 }
 
@@ -813,12 +809,13 @@ pub fn tick(state: &mut AppState, ctx: &egui::Context) {
         state.pretranslate.identity = identity;
     }
     update_busy(state);
-    if let Some(done) = &state.pretranslate.clearing
-        && done.load(Ordering::Acquire)
+    if let Some(task) = &mut state.pretranslate.clearing
+        && !matches!(task.poll(), Poll::Running)
     {
         state.pretranslate.clearing = None;
         state.pretranslate.reset();
     }
+    take_progress(&mut state.pretranslate);
     if state.pretranslate.project.is_none() {
         rebuild_lookup(state);
         return;
@@ -986,31 +983,29 @@ fn sync_slots(state: &mut AppState, desired: Option<&Path>, ctx: &egui::Context)
                 // Not open in a tab: the job opens it in the background (one at a time).
                 None => DocumentHandle::open(&doc, notifier(ctx)),
             };
-            let result = load_store(&handle, &doc, &project.data, &p.identity, ctx);
+            let task = load_store(&handle, &doc, &project.data, &p.identity, ctx);
             p.slots.insert(
                 doc.clone(),
                 Slot {
                     handle,
                     generation,
-                    state: SlotState::Loading(result),
+                    state: SlotState::Loading(task),
                 },
             );
             changed = true;
         }
     }
     for slot in p.slots.values_mut() {
-        if let SlotState::Loading(result) = &slot.state {
-            let taken = result.lock().unwrap_or_else(PoisonError::into_inner).take();
-            if let Some(loaded) = taken {
-                slot.state = match loaded {
-                    Some(l) => SlotState::Ready(l),
-                    None => SlotState::Failed,
-                };
-                if slot.generation == 0 {
-                    slot.generation = slot.handle.info().map_or(0, |i| i.generation);
-                }
-                changed = true;
+        if let SlotState::Loading(task) = &mut slot.state {
+            slot.state = match task.poll() {
+                Poll::Running => continue,
+                Poll::Done(Some(l)) => SlotState::Ready(l),
+                Poll::Done(None) | Poll::Gone => SlotState::Failed,
+            };
+            if slot.generation == 0 {
+                slot.generation = slot.handle.info().map_or(0, |i| i.generation);
             }
+            changed = true;
         }
     }
     if changed {
@@ -1025,44 +1020,30 @@ fn load_store(
     data: &Path,
     identity: &str,
     ctx: &egui::Context,
-) -> LoadResult {
-    let result: LoadResult = Arc::default();
-    let (slot, handle, doc, data, identity, wake) = (
-        Arc::clone(&result),
+) -> Background<Option<Loaded>> {
+    let (handle, doc, data, identity) = (
         handle.clone(),
         doc.to_path_buf(),
         data.to_path_buf(),
         identity.to_string(),
-        ctx.clone(),
     );
-    let spawned = std::thread::Builder::new()
-        .name("refdesk-pretranslate-load".into())
-        .spawn(move || {
-            let loaded = (|| {
-                let fingerprint = fingerprint_file(&doc)
-                    .map_err(|e| log::warn!("cannot read {}: {e}", doc.display()))
-                    .ok()?;
-                let pages = PageSource::page_count(&handle)?;
-                // A Markdown document laid out at another line length is another document.
-                let line_length = handle.info().and_then(|i| i.line_length);
-                let fingerprint = document_key(&fingerprint, line_length);
-                let path = store_path(&data, &fingerprint, &identity);
-                let store = PretranslateStore::open(&path, &fingerprint, &identity, pages);
-                let complete = store.is_complete();
-                Some(Loaded {
-                    store: Arc::new(std::sync::RwLock::new(store)),
-                    path,
-                    complete,
-                })
-            })();
-            *slot.lock().unwrap_or_else(PoisonError::into_inner) = Some(loaded);
-            wake.request_repaint();
-        });
-    if let Err(e) = spawned {
-        log::warn!("cannot read the translations made ahead: {e}");
-        *result.lock().unwrap_or_else(PoisonError::into_inner) = Some(None);
-    }
-    result
+    Background::spawn("refdesk-pretranslate-load", ctx, move || {
+        let fingerprint = fingerprint_file(&doc)
+            .map_err(|e| log::warn!("cannot read {}: {e}", doc.display()))
+            .ok()?;
+        let pages = PageSource::page_count(&handle)?;
+        // A Markdown document laid out at another line length is another document.
+        let line_length = handle.info().and_then(|i| i.line_length);
+        let fingerprint = document_key(&fingerprint, line_length);
+        let path = store_path(&data, &fingerprint, &identity);
+        let store = PretranslateStore::open(&path, &fingerprint, &identity, pages);
+        let complete = store.is_complete();
+        Some(Loaded {
+            store: Arc::new(std::sync::RwLock::new(store)),
+            path,
+            complete,
+        })
+    })
 }
 
 /// The stores the views see: the open documents', under the paths their handles have.
@@ -1170,7 +1151,7 @@ fn drive(state: &mut AppState, desired: Option<PathBuf>, ctx: &egui::Context) {
             PretranslateStatus::Finished | PretranslateStatus::NoDocument => {
                 p.finished.insert(r.doc.clone());
                 p.running = None;
-                refresh_progress(state);
+                refresh_progress(state, ctx);
                 return;
             }
             PretranslateStatus::Stopped => {
@@ -1212,7 +1193,7 @@ fn start_job(state: &mut AppState, doc: &Path, ctx: &egui::Context) {
     };
     if loaded.complete {
         p.finished.insert(doc.to_path_buf());
-        refresh_progress(state);
+        refresh_progress(state, ctx);
         return;
     }
     let order = PretranslateOrder::new();
@@ -1247,30 +1228,41 @@ fn start_job(state: &mut AppState, doc: &Path, ctx: &egui::Context) {
         stopping: false,
         paused,
     });
-    refresh_progress(state);
+    refresh_progress(state, ctx);
 }
 
 /// Counts, on a thread, the project's documents whose translations are complete.
-fn refresh_progress(state: &mut AppState) {
+fn refresh_progress(state: &mut AppState, ctx: &egui::Context) {
     let total = project_files(state).len();
-    let p = &state.pretranslate;
+    let p = &mut state.pretranslate;
     let Some(project) = p.project.clone() else {
         return;
     };
     let identity = p.identity.clone();
-    let slot = Arc::clone(&p.progress);
-    let spawned = std::thread::Builder::new()
-        .name("refdesk-pretranslate-progress".into())
-        .spawn(move || {
+    p.counting = Some(Background::spawn(
+        "refdesk-pretranslate-progress",
+        ctx,
+        move || {
             let done = list(&project.data)
                 .iter()
                 .filter(|s| s.identity == identity && s.pages_done == s.page_count)
                 .count();
-            *slot.lock().unwrap_or_else(PoisonError::into_inner) = Some((done.min(total), total));
-        });
-    if let Err(e) = spawned {
-        log::warn!("cannot count the documents translated ahead: {e}");
+            (done.min(total), total)
+        },
+    ));
+}
+
+/// Takes the count of [`refresh_progress`]. Without one, the last count stays.
+fn take_progress(p: &mut PretranslateApp) {
+    let Some(task) = &mut p.counting else {
+        return;
+    };
+    match task.poll() {
+        Poll::Running => return,
+        Poll::Done(count) => p.progress = Some(count),
+        Poll::Gone => {}
     }
+    p.counting = None;
 }
 
 // ------------------------------------------------------------------------------------------------
@@ -1294,8 +1286,7 @@ pub fn status_indicator(ui: &mut Ui, state: &AppState, queue: &mut Vec<Action>) 
         None => (None, None),
     };
     let all_done = p.running.is_none() && p.resume_at.is_none() && p.clearing.is_none() && {
-        let progress = *p.progress.lock().unwrap_or_else(PoisonError::into_inner);
-        progress.is_some_and(|(done, total)| done >= total)
+        p.progress.is_some_and(|(done, total)| done >= total)
     };
     let hint = state.translate.hint();
     let shown = shown(snap.as_deref(), pause, all_done, &hint);
@@ -1313,7 +1304,7 @@ pub fn status_indicator(ui: &mut Ui, state: &AppState, queue: &mut Vec<Action>) 
         rate: snap.as_ref().and_then(|s| s.rate),
         remaining: snap.as_ref().and_then(|s| s.remaining),
         shown: shown.clone(),
-        project: *p.progress.lock().unwrap_or_else(PoisonError::into_inner),
+        project: p.progress,
         paused: p.settings.paused,
     };
     ui.separator();

@@ -12,13 +12,15 @@
 //! asynchronously. A page whose text is not there yet is "pending": the request has been queued
 //! by the function and the state machine tries again on the next frame.
 
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
 
 use refdesk_core::{
     CopyOptions, DocumentHandle, Location, PageLayout, PageText, Point, Rect, Selection, Size,
     TextPos, selection_text,
 };
+
+use crate::task::Background;
 
 /// How selected text is turned into a string (SEL-2). A constant for now; a setting later.
 pub const COPY_OPTIONS: CopyOptions = CopyOptions {
@@ -242,8 +244,8 @@ pub struct SelectionState {
     generation: Option<u32>,
     drag: Option<Drag>,
     clicks: ClickTracker,
-    /// Where a finished copy leaves its character count.
-    copy_inbox: CopyInbox,
+    /// The character count of a finished copy that was not announced yet.
+    copied: Option<usize>,
     /// The "copied" notice being shown: the character count and when it appeared (seconds).
     notice: Option<(usize, f64)>,
 }
@@ -287,15 +289,15 @@ impl SelectionState {
         self.selection = Some(selection);
     }
 
-    /// The inbox a copy of this selection reports to; clones share it.
-    pub fn copy_inbox(&self) -> CopyInbox {
-        self.copy_inbox.clone()
+    /// A copy put `chars` characters on the clipboard: the view announces it.
+    pub fn announce_copy(&mut self, chars: usize) {
+        self.copied = Some(chars);
     }
 
     /// The "copied" notice to show at time `now` (seconds): the number of characters copied and
     /// how long the notice stays. `None` when there is none or it has run out.
     pub fn copy_notice(&mut self, now: f64) -> Option<(usize, Duration)> {
-        if let Some(chars) = self.copy_inbox.take() {
+        if let Some(chars) = self.copied.take() {
             self.notice = Some((chars, now));
         }
         let (chars, since) = self.notice?;
@@ -520,24 +522,21 @@ pub fn selection_string(sel: &Selection, texts: PageTexts) -> String {
     selection_text(sel, texts, COPY_OPTIONS)
 }
 
-/// How [`start_copy`] delivered the text.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum CopyMode {
-    /// Every page text was there: `done` has already run.
-    Immediate,
-    /// Some page text had to be fetched: `done` runs on a background thread when it is complete.
-    Background,
+/// What [`start_copy`] made.
+#[derive(Debug)]
+pub enum CopyText {
+    /// Every page text was there: this is the text.
+    Now(String),
+    /// Some page text had to be fetched: a background thread makes the text. `None` when the
+    /// document was reloaded in the meantime (R-7).
+    Later(Background<Option<String>>),
 }
 
-/// Builds the text of `sel` and hands it to `done`. It never blocks the caller (rule R-1): when
-/// every page text is there it runs `done` right away, else a background thread waits for the
-/// missing pages (`page_text_wait`) and runs `done` afterwards. If the document was reloaded in
-/// the meantime the text is dropped (R-7).
-pub fn start_copy(
-    doc: &DocumentHandle,
-    sel: Selection,
-    done: impl FnOnce(String) + Send + 'static,
-) -> CopyMode {
+/// Builds the text of `sel`. It never blocks the caller (rule R-1): when every page text is
+/// there the text is made right away, else a background thread waits for the missing pages
+/// (`page_text_wait`) and makes it afterwards. If the document was reloaded in the meantime the
+/// text is dropped (R-7).
+pub fn start_copy(doc: &DocumentHandle, sel: Selection, ctx: &egui::Context) -> CopyText {
     let pages: Vec<u32> = sel.pages().collect();
     let mut have: Vec<(u32, Option<Arc<PageText>>)> =
         pages.iter().map(|p| (*p, doc.page_text(*p))).collect();
@@ -547,57 +546,30 @@ pub fn start_copy(
                 .find(|(n, _)| *n == p)
                 .and_then(|(_, t)| t.clone())
         });
-        done(text);
-        return CopyMode::Immediate;
+        return CopyText::Now(text);
     }
     let generation = doc.info().map(|i| i.generation);
     let doc = doc.clone();
-    let spawned = std::thread::Builder::new()
-        .name("copy-selection".into())
-        .spawn(move || {
-            for (page, text) in &mut have {
-                if text.is_none() {
-                    match doc.page_text_wait(*page) {
-                        Ok(t) => *text = Some(t),
-                        Err(e) => log::warn!("copy: no text for page {page}: {e}"),
-                    }
+    CopyText::Later(Background::spawn("copy-selection", ctx, move || {
+        for (page, text) in &mut have {
+            if text.is_none() {
+                match doc.page_text_wait(*page) {
+                    Ok(t) => *text = Some(t),
+                    Err(e) => log::warn!("copy: no text for page {page}: {e}"),
                 }
             }
-            // Without a generation at the start the document was still opening: nothing to compare.
-            if generation.is_some() && doc.info().map(|i| i.generation) != generation {
-                log::debug!("copy: the document was reloaded, text dropped");
-                return;
-            }
-            let text = selection_string(&sel, &|p| {
-                have.iter()
-                    .find(|(n, _)| *n == p)
-                    .and_then(|(_, t)| t.clone())
-            });
-            done(text);
-        });
-    if let Err(e) = spawned {
-        log::error!("could not start the copy thread: {e}");
-    }
-    CopyMode::Background
-}
-
-/// Where a finished copy leaves the number of copied characters for the view to announce.
-/// Shared between the copy (possibly on a background thread) and the view.
-#[derive(Clone, Debug, Default)]
-pub struct CopyInbox(Arc<Mutex<Option<usize>>>);
-
-impl CopyInbox {
-    /// Records that `chars` characters were copied.
-    pub fn post(&self, chars: usize) {
-        if let Ok(mut slot) = self.0.lock() {
-            *slot = Some(chars);
         }
-    }
-
-    /// Takes the pending announcement, if any.
-    pub fn take(&self) -> Option<usize> {
-        self.0.lock().ok().and_then(|mut slot| slot.take())
-    }
+        // Without a generation at the start the document was still opening: nothing to compare.
+        if generation.is_some() && doc.info().map(|i| i.generation) != generation {
+            log::debug!("copy: the document was reloaded, text dropped");
+            return None;
+        }
+        Some(selection_string(&sel, &|p| {
+            have.iter()
+                .find(|(n, _)| *n == p)
+                .and_then(|(_, t)| t.clone())
+        }))
+    }))
 }
 
 /// How long the "copied" notice stays visible, in seconds.

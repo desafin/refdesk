@@ -1260,16 +1260,23 @@ impl<T: Send + 'static> Background<T> {
     /// `name` 이라는 스레드에서 `work` 를 돌린다. 끝나면 결과를 놓고, 그다음에 `ctx.request_repaint()` 를 부른다(§8).
     pub fn spawn(name: &str, ctx: &egui::Context, work: impl FnOnce() -> T + Send + 'static) -> Background<T>;
     pub fn poll(&mut self) -> Poll<T>;   // 블록하지 않는다. `Done` 은 한 번만 나온다
-    pub fn is_running(&self) -> bool;    // 결과가 아직 없고 올 수 있다
+    pub fn start_error(&self) -> Option<&io::Error>;   // 스레드를 띄우지 못했으면 그 이유
     pub fn join(self) -> Option<T>;      // 끝날 때까지 기다린다. 앱을 끝낼 때만 쓴다(R-1)
 }
+/// 끝난 작업들의 결과를 시킨 순서대로 꺼내고, 끝난 작업(`Gone` 포함)을 목록에서 뺀다.
+pub fn take_finished<T: Send + 'static>(tasks: &mut Vec<Background<T>>) -> Vec<T>;
 ```
 
 - `Gone` 은 결과가 오지 않는다는 뜻이다: 스레드를 띄우지 못했거나, `work` 가 패닉했거나, 결과를 이미 꺼냈다. 어느 경우에도 `Running` 이 끝없이 이어지지 않는다.
+  띄우지 못한 것을 사용자에게 알리는 곳은 `start_error` 로 구별한다.
+- 결과는 작업을 시킨 쪽이 `Background` 를 가지고 있다가 프레임마다 `poll` 해서 받는다. 여러 개가 함께 돌 수 있으면 `Vec` 에 두고 `take_finished` 로 받는다.
+  결과를 콜백이나 따로 만든 채널·슬롯으로 전하지 않는다. 앱의 다른 것을 바꾸는 일(클립보드, 알림, 액션)은 결과를 받은 UI 스레드가 한다.
 - 값을 버려도(drop) 블록하지 않는다. 스레드는 끝까지 돌고 결과는 버려진다.
 - 스레드 이름은 호출하는 곳이 정한다. 있던 이름은 그대로 둔다([OVERVIEW.md](OVERVIEW.md) 2절의 표와 디버깅에 쓰인다).
 - 쓰지 않는 곳: 오래 도는 스레드(작업 폴더 감시, 전원 감시), core 가 가진 스레드(문서 작업자, 찾기·비교·번역 작업, IPC 수신),
-  캡처가 `wl-copy` 의 표준 입력에 쓰는 스레드. 이들은 요청과 결과를 여러 번 주고받는 자기 규약이 있다.
+  캡처의 스레드(찍기 `capture`, 저장 줄 `capture-save`, `wl-copy` 의 표준 입력에 쓰는 스레드). 이들은 요청과 결과를 여러 번 주고받는 자기 규약이 있다.
+  캡처 하나는 결과를 둘 낸다: 찍은 것(`Captured`)과 저장한 것(`Saved`). 저장은 찍은 스레드가 줄에 넣고 탭이 닫혀도 이루어지며, 두 결과의 순서는
+  한 inbox 가 지킨다. 결과가 없는 스레드(옛 번역 백엔드를 버리는 `refdesk-translate-drop`)도 쓰지 않는다.
 
 **지연 저장** — 판단은 core 의 `crates/core/src/store/save_timer.rs`(R-10), 쓰기는 app 의 `crates/app/src/persist.rs`.
 

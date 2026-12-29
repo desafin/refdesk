@@ -23,7 +23,7 @@ use std::ffi::OsStr;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, SendError, Sender};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
@@ -36,6 +36,7 @@ use refdesk_core::{
 use crate::action::Action;
 use crate::i18n::tr;
 use crate::state::{AppState, Tab, TabId};
+use crate::task::{Background, Poll, take_finished};
 use crate::views::selection;
 
 /// A side of the dragged rectangle shorter than this many logical pixels cancels the capture.
@@ -1159,17 +1160,16 @@ impl CaptureDesktop for SystemDesktop {
     }
 }
 
-/// The capture parts of the app that are not one view's: the save line, the desktop, and the
-/// actions their threads leave for the next frame. Only `dispatch` changes it.
+/// The capture parts of the app that are not one view's: the save line, the desktop, and what
+/// was asked of it. Only `dispatch` changes it.
 pub struct CaptureApp {
     /// Every capture file goes through here.
     pub line: SaveLine,
     desktop: Arc<dyn CaptureDesktop>,
-    /// Actions from the threads (a picked folder, a folder that would not open), taken by
-    /// [`take_actions`].
-    outbox: Arc<Mutex<Vec<Action>>>,
-    /// The folder chooser is open.
-    picking: Arc<AtomicBool>,
+    /// The folder chooser, while it is open.
+    picking: Option<Background<Option<PathBuf>>>,
+    /// Folders on their way to the file manager; the error is told by [`take_actions`].
+    opening: Vec<Background<Result<(), String>>>,
 }
 
 impl Default for CaptureApp {
@@ -1184,33 +1184,9 @@ impl CaptureApp {
         CaptureApp {
             line: SaveLine::default(),
             desktop,
-            outbox: Arc::default(),
-            picking: Arc::default(),
+            picking: None,
+            opening: Vec::new(),
         }
-    }
-
-    /// Runs `work` on a thread of its own; the actions it returns are dispatched in a coming
-    /// frame.
-    fn spawn(
-        &self,
-        name: &str,
-        ctx: &egui::Context,
-        work: impl FnOnce(&dyn CaptureDesktop) -> Vec<Action> + Send + 'static,
-    ) -> std::io::Result<()> {
-        let desktop = Arc::clone(&self.desktop);
-        let outbox = Arc::clone(&self.outbox);
-        let ctx = ctx.clone();
-        std::thread::Builder::new()
-            .name(name.to_string())
-            .spawn(move || {
-                let actions = work(desktop.as_ref());
-                outbox
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .extend(actions);
-                ctx.request_repaint();
-            })
-            .map(|_| ())
     }
 }
 
@@ -1220,15 +1196,29 @@ impl std::fmt::Debug for CaptureApp {
     }
 }
 
-/// Moves what the capture threads left (a picked folder, a status message) into the action
-/// queue. Called at the start of every dispatch of the queue.
+/// Turns what the desktop answered (a picked folder, a folder that would not open) into actions
+/// on the queue. Called at the start of every dispatch of the queue.
 pub fn take_actions(state: &mut AppState) {
-    let mut outbox = state
-        .capture
-        .outbox
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
-    state.actions.extend(outbox.drain(..));
+    let AppState {
+        capture, actions, ..
+    } = state;
+    if let Some(task) = &mut capture.picking {
+        match task.poll() {
+            Poll::Running => {}
+            Poll::Done(picked) => {
+                capture.picking = None;
+                actions.extend(picked.map(Action::SetCaptureDir));
+            }
+            Poll::Gone => capture.picking = None,
+        }
+    }
+    let opened = take_finished(&mut capture.opening);
+    actions.extend(
+        opened
+            .into_iter()
+            .filter_map(Result::err)
+            .map(|e| Action::ShowNotice(tr("status.capture_folder_failed").replace("{}", &e))),
+    );
 }
 
 // ------------------------------------------------------------------------------------------------
@@ -1488,20 +1478,14 @@ pub fn pick_folder(state: &mut AppState, ctx: &egui::Context) {
     let Some(start) = capture_dir(state) else {
         return;
     };
-    let picking = Arc::clone(&state.capture.picking);
-    if picking.swap(true, Ordering::SeqCst) {
+    if state.capture.picking.is_some() {
         return; // One chooser at a time.
     }
-    let done = Arc::clone(&picking);
-    let spawned = state.capture.spawn("capture-folder", ctx, move |desktop| {
-        let picked = desktop.pick_folder(tr("dialog.capture_folder_title"), &start);
-        done.store(false, Ordering::SeqCst);
-        picked.map(Action::SetCaptureDir).into_iter().collect()
+    let desktop = Arc::clone(&state.capture.desktop);
+    let task = Background::spawn("capture-folder", ctx, move || {
+        desktop.pick_folder(tr("dialog.capture_folder_title"), &start)
     });
-    if let Err(e) = spawned {
-        picking.store(false, Ordering::SeqCst);
-        log::error!("could not start the folder dialog thread: {e}");
-    }
+    state.capture.picking = Some(task);
 }
 
 /// A capture folder was picked: remembered in `prefs.json`, said in the status bar.
@@ -1518,24 +1502,19 @@ pub fn open_folder(state: &mut AppState, ctx: &egui::Context) {
     let Some(dir) = capture_dir(state) else {
         return;
     };
-    let spawned = state.capture.spawn("capture-open", ctx, move |desktop| {
-        let opened = std::fs::create_dir_all(&dir)
+    let desktop = Arc::clone(&state.capture.desktop);
+    let task = Background::spawn("capture-open", ctx, move || {
+        std::fs::create_dir_all(&dir)
             .map_err(|e| e.to_string())
-            .and_then(|()| desktop.open_folder(&dir));
-        match opened {
-            Ok(()) => Vec::new(),
-            Err(e) => {
-                log::warn!("could not open {}: {e}", dir.display());
-                vec![Action::ShowNotice(
-                    tr("status.capture_folder_failed").replace("{}", &e),
-                )]
-            }
-        }
+            .and_then(|()| desktop.open_folder(&dir))
+            .inspect_err(|e| log::warn!("could not open {}: {e}", dir.display()))
     });
-    if let Err(e) = spawned {
+    if let Some(e) = task.start_error() {
         let text = tr("status.capture_folder_failed").replace("{}", &e.to_string());
         crate::action::dispatch(state, Action::ShowNotice(text), ctx);
+        return;
     }
+    state.capture.opening.push(task);
 }
 
 // ------------------------------------------------------------------------------------------------

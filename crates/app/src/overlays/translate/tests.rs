@@ -4,7 +4,7 @@ use std::sync::Arc;
 use crate::action::dispatch;
 use crate::action::scroll_tests::ScratchDir;
 use crate::persist::fake::FakeDisk;
-use crate::views::test_support::{Repaints, watch_repaints};
+use crate::views::test_support::{Repaints, TIMEOUT, watch_repaints};
 use fake::Log;
 use refdesk_core::{TranslateRequest, TranslationCache};
 
@@ -538,7 +538,45 @@ fn the_two_commands_have_their_keys_and_menus_and_need_a_selection() {
     );
 }
 
+/// A thread that ends without an answer must not leave "Loading…" in the menu for ever.
+#[test]
+fn a_model_list_whose_thread_stops_is_a_failure() {
+    let ctx = egui::Context::default();
+    let repaints = watch_repaints(&ctx);
+    let mut state = AppState::new();
+    state.translate = TranslateApp::new(fake::factory(&Log::new()));
+    state.translate.models = ModelList::Loading;
+    state.translate.models_job = Some(ModelsJob {
+        cancel: Arc::default(),
+        task: Background::spawn("test-models", &ctx, || panic!("on purpose (a test)")),
+    });
+    repaints.wait_until("the failure", || {
+        tick_at(&mut state, &ctx, 1.0);
+        matches!(state.translate.models(), ModelList::Failed(_))
+    });
+}
+
 // ---- saving the cache ----
+
+/// The thread that reads the file asks for the frame that takes the cache: nothing else does
+/// when the app has just started and waits for the user.
+#[test]
+fn the_cache_read_at_start_wakes_the_app() {
+    let dir = ScratchDir::new("translate-wake");
+    let ctx = egui::Context::default();
+    let repaints = watch_repaints(&ctx);
+    // Past the frames egui asks for at the start.
+    for _ in 0..10 {
+        ctx.run_ui(egui::RawInput::default(), |_| {})
+            .drop_without_applying_deltas();
+    }
+    let mut state = state_with(&Log::new(), Some(dir.paths()), &ctx);
+    assert!(!state.translate.cache_loaded(), "taken in a frame");
+    let deadline = std::time::Instant::now() + TIMEOUT;
+    repaints.wait_one("the end of the read", deadline);
+    tick_at(&mut state, &ctx, 0.0);
+    assert!(state.translate.cache_loaded());
+}
 
 #[test]
 fn the_cache_is_saved_five_seconds_after_it_changed() {

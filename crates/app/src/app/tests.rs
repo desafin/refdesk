@@ -27,6 +27,7 @@ fn the_file_filter_offers_every_document_kind() {
 }
 
 use super::*;
+use std::sync::mpsc;
 
 use crate::action::scroll_tests::ScratchDir;
 use crate::persist::fake::FakeDisk;
@@ -174,20 +175,48 @@ fn no_restore_starts_with_only_the_command_line_files() {
     );
 }
 
+/// A dialog of the tests: open until the sender gives the answer, or is dropped (then its
+/// thread ends without one).
+fn dialog<T: Send + 'static>(ctx: &egui::Context) -> (mpsc::Sender<T>, Option<Background<T>>) {
+    let (answer, wait) = mpsc::channel();
+    let task = Background::spawn("test-dialog", ctx, move || {
+        wait.recv().expect("an answer (a panic on purpose)")
+    });
+    (answer, Some(task))
+}
+
+/// Runs a frame per repaint request until `poll` finds the dialog closed.
+fn until_closed<T>(
+    ctx: &egui::Context,
+    repaints: &Repaints,
+    dialog: &mut Option<T>,
+    mut poll: impl FnMut(&mut Option<T>),
+) {
+    repaints.wait_until("the end of the dialog", || {
+        ctx.run_ui(egui::RawInput::default(), |_| {})
+            .drop_without_applying_deltas();
+        poll(dialog);
+        dialog.is_none()
+    });
+}
+
 #[test]
 fn a_finished_dialog_becomes_an_open_files_action() {
-    let (tx, rx) = mpsc::channel();
-    let mut dialog = Some(rx);
+    let ctx = egui::Context::default();
+    let repaints = watch_repaints(&ctx);
+    let (answer, mut open) = dialog(&ctx);
     let mut actions = Vec::new();
 
     // Nothing yet: still waiting, nothing queued.
-    poll_file_dialog(&mut dialog, &mut actions);
-    assert!(dialog.is_some() && actions.is_empty());
+    poll_file_dialog(&mut open, &mut actions);
+    assert!(open.is_some() && actions.is_empty());
 
-    tx.send(vec![PathBuf::from(test_path!("/a.pdf"))])
-        .expect("receiver alive");
-    poll_file_dialog(&mut dialog, &mut actions);
-    assert!(dialog.is_none());
+    answer
+        .send(vec![PathBuf::from(test_path!("/a.pdf"))])
+        .expect("the dialog is open");
+    until_closed(&ctx, &repaints, &mut open, |d| {
+        poll_file_dialog(d, &mut actions);
+    });
     assert_eq!(
         actions,
         vec![Action::OpenFiles(vec![OpenTarget {
@@ -199,22 +228,28 @@ fn a_finished_dialog_becomes_an_open_files_action() {
 
 #[test]
 fn a_cancelled_dialog_queues_nothing() {
-    let (tx, rx) = mpsc::channel();
-    let mut dialog = Some(rx);
+    let ctx = egui::Context::default();
+    let repaints = watch_repaints(&ctx);
+    let (answer, mut open) = dialog(&ctx);
     let mut actions = Vec::new();
-    tx.send(Vec::new()).expect("receiver alive");
-    poll_file_dialog(&mut dialog, &mut actions);
-    assert!(dialog.is_none() && actions.is_empty());
+    answer.send(Vec::new()).expect("the dialog is open");
+    until_closed(&ctx, &repaints, &mut open, |d| {
+        poll_file_dialog(d, &mut actions);
+    });
+    assert!(actions.is_empty());
 }
 
 #[test]
 fn a_dead_dialog_thread_clears_the_dialog() {
-    let (tx, rx) = mpsc::channel::<Vec<PathBuf>>();
-    drop(tx);
-    let mut dialog = Some(rx);
+    let ctx = egui::Context::default();
+    let repaints = watch_repaints(&ctx);
+    let (answer, mut open) = dialog::<Vec<PathBuf>>(&ctx);
+    drop(answer);
     let mut actions = Vec::new();
-    poll_file_dialog(&mut dialog, &mut actions);
-    assert!(dialog.is_none() && actions.is_empty());
+    until_closed(&ctx, &repaints, &mut open, |d| {
+        poll_file_dialog(d, &mut actions);
+    });
+    assert!(actions.is_empty());
 }
 
 fn line_speed(ctx: &egui::Context) -> f32 {
@@ -416,30 +451,35 @@ fn a_folder_on_the_command_line_is_open_after_start() {
 
 #[test]
 fn a_finished_folder_dialog_becomes_an_open_folder_action() {
-    let (tx, rx) = mpsc::channel();
-    let mut dialog = Some(rx);
+    let ctx = egui::Context::default();
+    let repaints = watch_repaints(&ctx);
+    let (answer, mut open) = dialog(&ctx);
     let mut actions = Vec::new();
-    poll_folder_dialog(&mut dialog, &mut actions);
-    assert!(dialog.is_some() && actions.is_empty());
-    tx.send(Some(PathBuf::from(test_path!("/folder"))))
-        .expect("receiver alive");
-    poll_folder_dialog(&mut dialog, &mut actions);
-    assert!(dialog.is_none());
+    poll_folder_dialog(&mut open, &mut actions);
+    assert!(open.is_some() && actions.is_empty());
+    answer
+        .send(Some(PathBuf::from(test_path!("/folder"))))
+        .expect("the dialog is open");
+    until_closed(&ctx, &repaints, &mut open, |d| {
+        poll_folder_dialog(d, &mut actions);
+    });
     assert_eq!(
         actions,
         vec![Action::OpenFolder(PathBuf::from(test_path!("/folder")))]
     );
     // Cancelled, and a dead thread.
-    let (tx, rx) = mpsc::channel();
-    let mut dialog = Some(rx);
-    tx.send(None).expect("receiver alive");
-    poll_folder_dialog(&mut dialog, &mut actions);
-    assert!(dialog.is_none() && actions.len() == 1);
-    let (tx, rx) = mpsc::channel::<Option<PathBuf>>();
-    drop(tx);
-    let mut dialog = Some(rx);
-    poll_folder_dialog(&mut dialog, &mut actions);
-    assert!(dialog.is_none() && actions.len() == 1);
+    let (answer, mut open) = dialog(&ctx);
+    answer.send(None).expect("the dialog is open");
+    until_closed(&ctx, &repaints, &mut open, |d| {
+        poll_folder_dialog(d, &mut actions);
+    });
+    assert_eq!(actions.len(), 1);
+    let (answer, mut open) = dialog::<Option<PathBuf>>(&ctx);
+    drop(answer);
+    until_closed(&ctx, &repaints, &mut open, |d| {
+        poll_folder_dialog(d, &mut actions);
+    });
+    assert_eq!(actions.len(), 1);
 }
 
 #[test]

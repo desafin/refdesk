@@ -6,6 +6,7 @@ use crate::panels::explorer::{
 use crate::views::test_support::{Repaints, watch_repaints};
 use refdesk_core::Paths;
 use refdesk_core::testutil::PdfBuilder;
+use std::sync::Mutex;
 use std::sync::atomic::AtomicU32;
 
 // --- helpers ---------------------------------------------------------------------------
@@ -1040,12 +1041,7 @@ fn pasting_nothing_does_nothing_and_text_paths_are_used_without_a_file_list() {
         text: Some("just some words".into()),
     });
     // The clipboard thread ends without an action; nothing starts.
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
-    while Arc::strong_count(&env.state.project.inbox) > 1 {
-        assert!(std::time::Instant::now() < deadline);
-        std::thread::yield_now();
-    }
-    tick(&mut env.state, &env.ctx);
+    env.settle("the end of the paste", |s| s.project.asking.is_empty());
     assert!(env.state.actions.is_empty());
     assert!(env.state.project.import.is_none());
 

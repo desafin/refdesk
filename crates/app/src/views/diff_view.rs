@@ -22,7 +22,6 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::mpsc::{self, Receiver, TryRecvError};
 
 use egui::{Color32, Sense, Stroke, StrokeKind, Ui, UiBuilder, pos2, vec2};
 use refdesk_core::diff::{MAX_MARGIN, MarginSide, Margins};
@@ -36,6 +35,7 @@ use crate::commands;
 use crate::i18n::tr;
 use crate::panels::changes::{self, ChangesState, Overview, PanelContent, STRIP_WIDTH};
 use crate::state::{AppState, DocId, DocStore, PdfTab, TabId};
+use crate::task::{Background, Poll};
 use crate::views::pdf_view::{self, PdfViewUiState, ViewContext, anchor_at};
 
 /// The reference line of synchronized scrolling, as a fraction of the viewport height from its
@@ -1427,7 +1427,7 @@ pub struct DiffDialog {
     /// The newer document.
     pub right: Option<PathBuf>,
     /// The file chooser that is open, for which side.
-    picking: Option<(Side, Receiver<Option<PathBuf>>)>,
+    picking: Option<(Side, Background<Option<PathBuf>>)>,
 }
 
 impl DiffDialog {
@@ -1476,40 +1476,30 @@ impl DiffDialog {
 
     /// Opens the file chooser for a side on its own thread (rule R-1).
     fn pick_file(&mut self, side: Side, ctx: &egui::Context) {
-        let (tx, rx) = mpsc::channel();
-        let ctx = ctx.clone();
-        let spawned = std::thread::Builder::new()
-            .name("diff-file-dialog".into())
-            .spawn(move || {
-                let picked = rfd::FileDialog::new()
-                    .set_title(tr("diff.dialog_file_title"))
-                    .add_filter(tr("dialog.filter"), crate::app::DOCUMENT_EXTENSIONS)
-                    .pick_file();
-                // The receiver is gone only when the dialog was closed meanwhile.
-                let _ = tx.send(picked);
-                ctx.request_repaint();
-            });
-        match spawned {
-            Ok(_) => self.picking = Some((side, rx)),
-            Err(err) => log::error!("could not start the file dialog thread: {err}"),
-        }
+        let task = Background::spawn("diff-file-dialog", ctx, || {
+            rfd::FileDialog::new()
+                .set_title(tr("diff.dialog_file_title"))
+                .add_filter(tr("dialog.filter"), crate::app::DOCUMENT_EXTENSIONS)
+                .pick_file()
+        });
+        self.picking = Some((side, task));
     }
 
     /// Takes the file chosen in the file chooser, without waiting.
     pub fn poll(&mut self) {
-        let Some((side, rx)) = &self.picking else {
+        let Some((side, task)) = &mut self.picking else {
             return;
         };
         let side = *side;
-        match rx.try_recv() {
-            Ok(picked) => {
+        match task.poll() {
+            Poll::Done(picked) => {
                 self.picking = None;
                 if let Some(path) = picked {
                     self.set(side, path);
                 }
             }
-            Err(TryRecvError::Empty) => {}
-            Err(TryRecvError::Disconnected) => self.picking = None,
+            Poll::Running => {}
+            Poll::Gone => self.picking = None,
         }
     }
 }

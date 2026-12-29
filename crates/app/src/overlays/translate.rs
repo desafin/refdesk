@@ -26,6 +26,7 @@ use crate::action::{Action, notifier};
 use crate::i18n::tr;
 use crate::persist::{DelayedSave, FileBytes, Store};
 use crate::state::{AppState, StatusNotice, Tab, TabId};
+use crate::task::{Background, Poll};
 
 pub use super::translate_popup::ViewEnv;
 
@@ -281,7 +282,7 @@ type ModelsResult = Result<Vec<String>, TranslateError>;
 /// A model list fetched on its own thread.
 struct ModelsJob {
     cancel: Arc<AtomicBool>,
-    result: Arc<Mutex<Option<ModelsResult>>>,
+    task: Background<ModelsResult>,
 }
 
 impl Drop for ModelsJob {
@@ -293,30 +294,24 @@ impl Drop for ModelsJob {
 impl ModelsJob {
     fn start(backend: Arc<dyn TranslateBackend>, ctx: &egui::Context) -> ModelsJob {
         let cancel = Arc::new(AtomicBool::new(false));
-        let result: Arc<Mutex<Option<ModelsResult>>> = Arc::default();
-        let (c, r, wake) = (Arc::clone(&cancel), Arc::clone(&result), notifier(ctx));
-        let spawned = std::thread::Builder::new()
-            .name("refdesk-translate-models".into())
-            .spawn(move || {
-                let got = backend.models(&c);
-                *r.lock().unwrap_or_else(PoisonError::into_inner) = Some(got);
-                if !c.load(Ordering::Relaxed) {
-                    wake();
-                }
-            });
-        if let Err(e) = spawned {
-            *result.lock().unwrap_or_else(PoisonError::into_inner) = Some(Err(
-                TranslateError::Protocol(format!("cannot start a thread: {e}")),
-            ));
-        }
-        ModelsJob { cancel, result }
+        let c = Arc::clone(&cancel);
+        let task = Background::spawn("refdesk-translate-models", ctx, move || backend.models(&c));
+        ModelsJob { cancel, task }
     }
 
-    fn take(&self) -> Option<ModelsResult> {
-        self.result
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .take()
+    /// The list, once it is there.
+    fn take(&mut self) -> Option<ModelsResult> {
+        match self.task.poll() {
+            Poll::Running => None,
+            Poll::Done(result) => Some(result),
+            Poll::Gone => {
+                let why = match self.task.start_error() {
+                    Some(e) => format!("cannot start a thread: {e}"),
+                    None => "the thread that asks for the list stopped".to_owned(),
+                };
+                Some(Err(TranslateError::Protocol(why)))
+            }
+        }
     }
 }
 
@@ -341,8 +336,8 @@ pub struct TranslateApp {
     models_job: Option<ModelsJob>,
     /// Writes the cache after a change.
     pub saver: DelayedSave<u64>,
-    /// Set once the cache file has been read (it is read on a thread at start).
-    cache_loaded: Arc<AtomicBool>,
+    /// The cache file being read (on a thread at start); `None` once it has been.
+    cache_read: Option<Background<TranslationCache>>,
     /// Downloading the model (WP-107): one for the app.
     pub download: super::model_download::ModelDownloadApp,
 }
@@ -369,7 +364,7 @@ impl TranslateApp {
             models: ModelList::NotLoaded,
             models_job: None,
             saver: DelayedSave::new("refdesk-translations-save", CACHE_SAVE_DELAY),
-            cache_loaded: Arc::new(AtomicBool::new(true)),
+            cache_read: None,
             download: Default::default(),
         }
     }
@@ -403,7 +398,7 @@ impl TranslateApp {
 
     /// Whether the cache file has been read.
     pub fn cache_loaded(&self) -> bool {
-        self.cache_loaded.load(Ordering::Acquire)
+        self.cache_read.is_none()
     }
 
     fn start_warm_up(&mut self, ctx: &egui::Context) {
@@ -457,7 +452,12 @@ pub fn start(state: &mut AppState, ctx: &egui::Context) {
     t.rebuild(&config, &prefs);
     t.mode = effective_translate_mode(&prefs);
     if let Some(paths) = &state.paths {
-        load_cache(t, paths.translations_file());
+        let file = paths.translations_file();
+        t.cache_read = Some(Background::spawn(
+            "refdesk-translations-load",
+            ctx,
+            move || TranslationCache::load(&file),
+        ));
     }
     if t.mode {
         t.start_warm_up(ctx);
@@ -467,23 +467,22 @@ pub fn start(state: &mut AppState, ctx: &egui::Context) {
     }
 }
 
-/// Reads the cache file on a thread and puts it in place when done.
-fn load_cache(t: &mut TranslateApp, path: std::path::PathBuf) {
-    let loaded = Arc::new(AtomicBool::new(false));
-    t.cache_loaded = Arc::clone(&loaded);
-    let cache = Arc::clone(&t.cache);
-    let spawned = std::thread::Builder::new()
-        .name("refdesk-translations-load".into())
-        .spawn(move || {
-            let read = TranslationCache::load(&path);
-            let mut slot = cache.lock().unwrap_or_else(PoisonError::into_inner);
+/// Puts the cache in place once its file has been read.
+fn take_cache(t: &mut TranslateApp) {
+    let Some(task) = &mut t.cache_read else {
+        return;
+    };
+    match task.poll() {
+        Poll::Running => {}
+        Poll::Done(read) => {
             // Translations made in the first moments are dropped rather than the whole file.
-            *slot = read;
-            loaded.store(true, Ordering::Release);
-        });
-    if let Err(e) = spawned {
-        log::warn!("cannot read the translation cache: {e}");
-        t.cache_loaded.store(true, Ordering::Release);
+            *t.cache.lock().unwrap_or_else(PoisonError::into_inner) = read;
+            t.cache_read = None;
+        }
+        // Without a thread the app goes on with an empty cache.
+        Poll::Gone if task.start_error().is_some() => t.cache_read = None,
+        // A read that panicked never counts as done, so the file is not written over.
+        Poll::Gone => {}
     }
 }
 
@@ -639,8 +638,8 @@ pub fn refresh_models(state: &mut AppState, ctx: &egui::Context) {
     state.translate.start_models(ctx);
 }
 
-/// Per frame, in `logic()`: takes the end of the warm-up and of the model list, and saves the
-/// cache [`CACHE_SAVE_DELAY`] after it last changed (on a thread).
+/// Per frame, in `logic()`: takes the cache once it was read and the end of the warm-up and of
+/// the model list, and saves the cache [`CACHE_SAVE_DELAY`] after it last changed (on a thread).
 pub fn tick(state: &mut AppState, ctx: &egui::Context) {
     let now = ctx.input(|i| i.time);
     let t = &mut state.translate;
@@ -658,7 +657,8 @@ pub fn tick(state: &mut AppState, ctx: &egui::Context) {
             }
         }
     }
-    if let Some(result) = t.models_job.as_ref().and_then(ModelsJob::take) {
+    take_cache(t);
+    if let Some(result) = t.models_job.as_mut().and_then(ModelsJob::take) {
         t.models = match result {
             Ok(names) => ModelList::Loaded(names),
             Err(e) => ModelList::Failed(e),

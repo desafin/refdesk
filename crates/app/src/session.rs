@@ -14,10 +14,9 @@
 //! Nothing here touches the disk unless `AppState::paths` is set; tests set it to a temporary
 //! directory. Times come from [`Memory`]'s clock, which tests replace.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::Duration;
 
 use refdesk_core::{
@@ -31,6 +30,7 @@ use crate::i18n::tr;
 use crate::panels::toc::{TOC_WIDTH_RANGE, TocState};
 use crate::persist::{DelayedSave, FileBytes, Store};
 use crate::state::{AppState, DocId, PdfTab, Tab, TabId, WindowId, WindowState, normalize_path};
+use crate::task::{Background, Poll};
 use crate::views::pdf_view::PdfViewUiState;
 use crate::views::start_page::{RecentEntry, RecentProject, StartPage};
 use crate::windows::dock::DockLayout;
@@ -156,12 +156,6 @@ struct Hashed {
     fingerprint: String,
 }
 
-/// What a fingerprint thread reports.
-struct HashResult {
-    path: PathBuf,
-    result: Result<Hashed, String>,
-}
-
 /// A tab opened without a remembered place, waiting for its document's fingerprint to look the
 /// document up by content.
 struct Waiting {
@@ -181,13 +175,11 @@ pub struct Memory {
     last_used: HashMap<PathBuf, i64>,
     /// Fingerprints computed this run, by normalized path.
     fingerprints: HashMap<PathBuf, Hashed>,
-    /// Paths with a fingerprint thread running.
-    hashing: HashSet<PathBuf>,
+    /// The fingerprints being computed, by normalized path.
+    hashing: HashMap<PathBuf, Background<Result<Hashed, String>>>,
     /// Paths whose fingerprint thread starts at the next poll.
     to_hash: Vec<PathBuf>,
     waiting: HashMap<TabId, Waiting>,
-    hash_tx: Sender<HashResult>,
-    hash_rx: Receiver<HashResult>,
     /// The size each window is created with (restored windows; the main window from main.rs).
     initial_geom: HashMap<WindowId, WindowGeom>,
     /// The size each window had in the last frame that drew it as a real window.
@@ -204,7 +196,6 @@ pub struct Memory {
 
 impl Default for Memory {
     fn default() -> Memory {
-        let (hash_tx, hash_rx) = mpsc::channel();
         Memory {
             clock: system_clock(),
             focus_counter: 0,
@@ -212,11 +203,9 @@ impl Default for Memory {
             last_focus: None,
             last_used: HashMap::new(),
             fingerprints: HashMap::new(),
-            hashing: HashSet::new(),
+            hashing: HashMap::new(),
             to_hash: Vec::new(),
             waiting: HashMap::new(),
-            hash_tx,
-            hash_rx,
             initial_geom: HashMap::new(),
             seen_geom: HashMap::new(),
             db_revision: 0,
@@ -672,7 +661,7 @@ pub fn document_opened(state: &mut AppState, waiting_tab: Option<TabId>, path: &
 /// record, the recorded fingerprint is taken without reading the file.
 fn start_hashing(state: &mut AppState, path: &Path, ctx: &egui::Context) {
     let memory = &mut state.memory;
-    if memory.fingerprints.contains_key(path) || !memory.hashing.insert(path.to_path_buf()) {
+    if memory.fingerprints.contains_key(path) || memory.hashing.contains_key(path) {
         return;
     }
     let known = state
@@ -688,24 +677,9 @@ fn start_hashing(state: &mut AppState, path: &Path, ctx: &egui::Context) {
                 fingerprint,
             })
         });
-    let tx = memory.hash_tx.clone();
-    let ctx = ctx.clone();
     let owned = path.to_path_buf();
-    let spawned = std::thread::Builder::new()
-        .name("fingerprint".into())
-        .spawn(move || {
-            let result = hash_file(&owned, known);
-            // The receiver is gone only when the app is shutting down.
-            let _ = tx.send(HashResult {
-                path: owned,
-                result,
-            });
-            ctx.request_repaint();
-        });
-    if let Err(err) = spawned {
-        log::warn!("could not start a fingerprint thread: {err}");
-        memory.hashing.remove(path);
-    }
+    let task = Background::spawn("fingerprint", ctx, move || hash_file(&owned, known));
+    memory.hashing.insert(path.to_path_buf(), task);
 }
 
 /// Runs on the fingerprint thread.
@@ -733,20 +707,29 @@ pub fn poll_fingerprints(state: &mut AppState, ctx: &egui::Context) -> bool {
             start_hashing(state, &path, ctx);
         }
     }
+    let mut finished = Vec::new();
+    state.memory.hashing.retain(|path, task| {
+        match task.poll() {
+            Poll::Running => return true,
+            Poll::Done(result) => finished.push((path.clone(), result)),
+            // No fingerprint this time; opening the document again asks for it again.
+            Poll::Gone => {}
+        }
+        false
+    });
     let mut applied = false;
-    while let Ok(done) = state.memory.hash_rx.try_recv() {
-        state.memory.hashing.remove(&done.path);
+    for (path, result) in finished {
         let waiting: Vec<TabId> = state
             .memory
             .waiting
             .iter()
-            .filter(|(_, w)| w.path == done.path)
+            .filter(|(_, w)| w.path == path)
             .map(|(t, _)| *t)
             .collect();
-        let hashed = match done.result {
+        let hashed = match result {
             Ok(hashed) => hashed,
             Err(err) => {
-                log::debug!("no fingerprint for {}: {err}", done.path.display());
+                log::debug!("no fingerprint for {}: {err}", path.display());
                 for tab in waiting {
                     state.memory.waiting.remove(&tab);
                 }
@@ -755,13 +738,13 @@ pub fn poll_fingerprints(state: &mut AppState, ctx: &egui::Context) -> bool {
         };
         let record = state
             .doc_db
-            .lookup(&done.path, Some(&hashed.fingerprint))
+            .lookup(&path, Some(&hashed.fingerprint))
             .cloned();
-        if state.docs.find(&done.path).is_some() {
+        if state.docs.find(&path).is_some() {
             // The record gets the fingerprint at the next save.
             state.memory.db_revision += 1;
         }
-        state.memory.fingerprints.insert(done.path.clone(), hashed);
+        state.memory.fingerprints.insert(path.clone(), hashed);
         for tab in waiting {
             let Some(w) = state.memory.waiting.remove(&tab) else {
                 continue;
@@ -770,7 +753,7 @@ pub fn poll_fingerprints(state: &mut AppState, ctx: &egui::Context) -> bool {
                 continue;
             };
             if untouched(&w.initial, &pdf.view) {
-                pdf.view = rebased(&rec.view, &done.path);
+                pdf.view = rebased(&rec.view, &path);
                 if !rec.toc_collapsed.is_empty() {
                     pdf.toc.set_collapsed_paths(rec.toc_collapsed.clone());
                 }

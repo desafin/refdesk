@@ -17,7 +17,7 @@
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::Arc;
 use std::time::Duration;
 
 use egui::{
@@ -41,6 +41,7 @@ use crate::persist::{DelayedSave, FileBytes, Store};
 use crate::state::{
     AppState, DocId, DocStore, KeyGrab, StatusNotice, Tab, TabId, TabStore, WindowId,
 };
+use crate::task::{Background, take_finished};
 use crate::views::copy_text::reading_place;
 use crate::views::highlights::{self, DocView, HighlightEnv, MarkGrab};
 use crate::views::links::page_label;
@@ -210,7 +211,8 @@ pub struct MarksApp {
     saved_version: u64,
     /// When the wait for a mark letter began (egui time).
     grab_started: Option<f64>,
-    pending: Arc<Mutex<Vec<Pending>>>,
+    /// Highlights whose page texts are being fetched.
+    pending: Vec<Background<Pending>>,
     last_jump: Option<LastJump>,
     /// Snapshots of the highlights of each open document, by path.
     views: HashMap<PathBuf, (u64, Arc<DocView>)>,
@@ -229,7 +231,7 @@ impl Default for MarksApp {
             saver: DelayedSave::new("refdesk-marks-save", SAVE_DELAY),
             saved_version: 0,
             grab_started: None,
-            pending: Arc::default(),
+            pending: Vec::new(),
             last_jump: None,
             views: HashMap::new(),
             keys: HashMap::new(),
@@ -1308,40 +1310,30 @@ fn highlight_selection(
         return;
     }
     let generation = doc.info().map(|i| i.generation);
-    let pending = Arc::clone(&state.marks.pending);
-    let ctx = ctx.clone();
-    let spawned = std::thread::Builder::new()
-        .name("refdesk-highlight-text".into())
-        .spawn(move || {
-            let mut texts = Vec::new();
-            for page in sel.pages() {
-                match doc.page_text_wait(page) {
-                    Ok(t) => texts.push((page, t)),
-                    Err(e) => log::warn!("highlight: no text for page {page}: {e}"),
-                }
+    let task = Background::spawn("refdesk-highlight-text", ctx, move || {
+        let mut texts = Vec::new();
+        for page in sel.pages() {
+            match doc.page_text_wait(page) {
+                Ok(t) => texts.push((page, t)),
+                Err(e) => log::warn!("highlight: no text for page {page}: {e}"),
             }
-            let lookup = |p: u32| {
-                texts
-                    .iter()
-                    .find(|(n, _)| *n == p)
-                    .map(|(_, t)| Arc::clone(t))
-            };
-            let pieces = selection_pieces(&sel, &lookup).unwrap_or_default();
-            pending
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .push(Pending {
-                    path,
-                    generation,
-                    color,
-                    pieces,
-                    texts,
-                });
-            ctx.request_repaint();
-        });
-    if let Err(e) = spawned {
-        log::warn!("could not start the highlight thread: {e}");
-    }
+        }
+        let lookup = |p: u32| {
+            texts
+                .iter()
+                .find(|(n, _)| *n == p)
+                .map(|(_, t)| Arc::clone(t))
+        };
+        let pieces = selection_pieces(&sel, &lookup).unwrap_or_default();
+        Pending {
+            path,
+            generation,
+            color,
+            pieces,
+            texts,
+        }
+    });
+    state.marks.pending.push(task);
 }
 
 /// Copies every highlight of the document of `tab` with its page and note.
@@ -1427,14 +1419,7 @@ pub fn tick(state: &mut AppState, ctx: &egui::Context) {
 }
 
 fn take_pending(state: &mut AppState, ctx: &egui::Context) {
-    let done: Vec<Pending> = std::mem::take(
-        &mut *state
-            .marks
-            .pending
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner),
-    );
-    for p in done {
+    for p in take_finished(&mut state.marks.pending) {
         // The document must still be open in the generation the selection was made in (R-7).
         let Some(doc) = state.docs.find(&p.path).and_then(|id| state.docs.get(id)) else {
             continue;
