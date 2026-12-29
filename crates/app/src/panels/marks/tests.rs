@@ -1365,13 +1365,14 @@ fn a_bookmark_added_during_a_write_goes_out_with_the_next_one() {
     disk.hold();
     rig.marks(MarksAction::AddBookmark(tab));
     rig.frames(1);
-    rig.time += 2.0;
+    // A little past the delay: the clock is a float, and `(t + 2.0) - t` can come out under 2.
+    rig.time += 2.1;
     rig.frames(1);
     assert!(rig.state.marks.saver.is_writing());
     rig.read_at(tab, loc(2, 100.0));
     rig.marks(MarksAction::AddBookmark(tab));
     for _ in 0..5 {
-        rig.time += 2.0;
+        rig.time += 2.1;
         rig.frames(1);
     }
     assert_eq!(rig.state.marks.saver.writes, 1, "one write at a time");
@@ -1379,7 +1380,7 @@ fn a_bookmark_added_during_a_write_goes_out_with_the_next_one() {
     rig.frames_until("the first write", |rig| !rig.state.marks.saver.is_writing());
     assert_eq!(bookmarks_in(&file, &doc).len(), 1);
     assert!(rig.state.marks.is_dirty(), "the second one is not saved");
-    rig.time += 2.0;
+    rig.time += 2.1;
     rig.frames(1);
     rig.frames_until("the second write", |rig| {
         !rig.state.marks.saver.is_writing()
