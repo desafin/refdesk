@@ -1293,6 +1293,10 @@ pub fn dispatch(state: &mut AppState, action: Action, ctx: &egui::Context);
 ## 8. 테스트 규약
 
 - core: 모듈 옆 단위 테스트 + `crates/core/tests/` 통합 테스트. PDF 가 필요하면 `testutil::PdfBuilder`.
+- 한 파일의 테스트 모듈(`#[cfg(test)] mod …`, 테스트용 도우미 모듈 `fake`·`test_support` 포함)이 합쳐서 200줄을 넘으면
+  모두 옆 파일로 뺀다. `foo.rs` 와 `foo/mod.rs` 의 `mod tests` 는 `foo/tests.rs`, `main.rs` 의 것은 `src/<모듈 이름>.rs` 다.
+  원래 파일에는 `#[cfg(test)] mod tests;` 만 남는다. 200줄 이하면 그 파일 안에 둔다. 모듈 경로는 같으므로
+  `use super::*` 와 다른 모듈에서 부르는 경로(`views::test_support::…`)는 그대로다.
 - app: `dispatch` 와 상태 변환은 창 없이 테스트. 위젯은 `egui_kittest` 로 상호작용과 화면을 검증.
 - 테스트는 창을 띄우지 않고, 네트워크와 사용자 홈 디렉터리를 건드리지 않는다(경로는 임시 디렉터리로 주입).
 - 버그를 고칠 때는 그 버그를 재현하는 테스트를 먼저 넣는다.
